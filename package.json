@@ -12,6 +12,7 @@
     "bootstrap": "node --import tsx scripts/bootstrap.ts",
     "doctor": "node --import tsx scripts/doctor.ts",
     "doctor:complete": "node --import tsx scripts/doctor.ts --profile complete",
+    "check:clean-room": "bash scripts/clean-room-check.sh",
     "eval:approval": "node --import tsx evals/approval-flow.ts",
     "eval:pipeline": "node --import tsx evals/pipeline-run.ts",
     "eval:oracle": "node --import tsx evals/oracle-acionamento.ts",
