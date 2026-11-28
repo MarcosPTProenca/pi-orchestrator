@@ -20,4 +20,8 @@ test("clean-room check is exposed and runs setup, complete doctor, and essential
   }
   assert.match(script, /\.pi\/agent/);
   assert.match(script, /mktemp/);
+  assert.ok(script.includes('OLD_HOME="$HOME"'));
+  assert.ok(script.includes('"$OLD_HOME/.local/bin/gh.real"'));
+  assert.ok(script.includes('ln -s "$OLD_HOME/.local/bin/gh.real"'));
+  assert.ok(script.includes('PATH="$GH_BIN:$PATH"'));
 });

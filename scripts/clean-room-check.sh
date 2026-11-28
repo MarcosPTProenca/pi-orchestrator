@@ -2,13 +2,24 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-CLEAN_HOME="$(mktemp -d "${TMPDIR:-/tmp}/pi-factory-clean-home.XXXXXX")"
-trap 'rm -rf "$CLEAN_HOME"' EXIT
+OLD_HOME="$HOME"
+CLEAN_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/pi-factory-clean-room.XXXXXX")"
+CLEAN_HOME="$CLEAN_ROOT/home"
+GH_BIN="$CLEAN_ROOT/bin"
+mkdir -p "$CLEAN_HOME" "$GH_BIN"
+trap 'rm -rf "$CLEAN_ROOT"' EXIT
+
+if [[ -x "$OLD_HOME/.local/bin/gh.real" ]]; then
+  ln -s "$OLD_HOME/.local/bin/gh.real" "$GH_BIN/gh"
+  export PATH="$GH_BIN:$PATH"
+fi
 
 export HOME="$CLEAN_HOME"
 export XDG_CONFIG_HOME="$CLEAN_HOME/.config"
 export XDG_DATA_HOME="$CLEAN_HOME/.local/share"
 export XDG_CACHE_HOME="$CLEAN_HOME/.cache"
+export npm_config_cache="$CLEAN_ROOT/npm-cache"
+export npm_config_userconfig=/dev/null
 
 run_step() {
   echo "+ $*"
