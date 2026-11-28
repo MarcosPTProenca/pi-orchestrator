@@ -15,15 +15,16 @@ function project(): string {
 const base = { role: "a", request: "x", objective: "y" };
 
 test("local-only não é mais um modo de lançamento", () => {
-  assert.deepEqual([...MODES], ["report", "direct-pr", "design"]);
+  assert.deepEqual([...MODES], ["report", "direct-pr", "direct-push", "design"]);
   assert.throws(
     () => buildIntake({ ...base, project_path: project(), mode: "local-only" as never }),
     /mode inválido: local-only/,
   );
 });
 
-test("direct-pr e report continuam aceitos", () => {
+test("direct-pr, direct-push e report continuam aceitos", () => {
   assert.equal(buildIntake({ ...base, project_path: project(), mode: "direct-pr" }).mode, "direct-pr");
+  assert.equal(buildIntake({ ...base, project_path: project(), mode: "direct-push" }).mode, "direct-push");
   assert.equal(buildIntake({ ...base, project_path: project(), mode: "report" }).mode, "report");
 });
 

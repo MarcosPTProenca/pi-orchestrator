@@ -5,6 +5,7 @@ const BASE_TOOLS: Record<Mode, string[]> = {
   report: ["read", "bash", "grep", "find", "ls"],
   design: ["read", "bash", "grep", "find", "ls"],
   "direct-pr": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+  "direct-push": ["read", "bash", "edit", "write", "grep", "find", "ls"],
 };
 
 const ORCH_TOOLS = ["orch_report", "orch_ask", "orch_mark_tdd", "orch_submit_plan"];

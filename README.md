@@ -70,7 +70,7 @@ O fluxo é `PLAN → IMPLEMENT/TDD → PR → FRESH REVIEW → FIX → MERGE`. C
 
 1. **PLAN.** O worker registra o plano com `orch_submit_plan` antes de editar; plano sem critério ou diagnóstico verificável é recusado. Você também pode entregar um plano pronto (`orch_plan(action="create")`, em rascunho) e aprová-lo com `orch_plan(action="approve")`. _Implementado e testado._
 2. **IMPLEMENT/TDD.** Para cada test seam, o worker roda o teste antes e depois da correção e registra `orch_mark_tdd` como `red` e `green`; o exit code é medido pela ferramenta. _Implementado; o harness do pipeline confere a evidência._
-3. **PR.** No modo `direct-pr`, o worker cria a branch, commita, faz push e abre a PR. O `orch_report` `done` precisa trazer a PR em `artifacts`, e o orquestrador confere no GitHub se ela é mergeável e está com checks verdes. _Implementado e testado._
+3. **Publicação.** No modo `direct-pr`, o worker cria a branch, commita, faz push e abre a PR; no modo `direct-push`, publica branch e commit sem abrir PR. `direct-push` só é aprovado quando a branch remota aponta para o commit publicado, e valida `execution-evidence.json` quando há `ticket.json`. _Implementado e testado._
 4. **FRESH REVIEW.** O hook `pr-review` (`src/pr-review/hook.ts`, carregado por `-e` nos workers) dispara ao abrir ou atualizar a PR. Ele roda o revisor headless, somente leitura (`pi -p`, `src/shared/review.ts`), e grava o veredito em `<estado>/reviews/<pr>/<sha>.json`, fora do alcance das ferramentas do worker. `checkPr` lê só o veredito do head atual, e o fix loop e o merge gate o consomem. _Limite aceito: o worker roda como o mesmo usuário de SO e tem bash; a proteção é por ferramenta e por gate de comando, não criptográfica (ver `src/shared/review-verdict.ts`). Testado com fakes; o revisor real com modelos e GitHub não foi exercitado (NOT RUN)._
 5. **FIX.** CI vermelho reabre a correção no mesmo branch (`orch_fix_red_prs` e o fix loop). _Implementado e testado._
 6. **MERGE.** Só com a política de auto-merge descrita abaixo. _Gate implementado e testado com fakes; nenhuma tool do runtime o chama, então nenhum merge automático acontece hoje._
@@ -106,6 +106,7 @@ Cada tarefa recebe um ticket de execução (`src/shared/execution-ticket.ts`) co
 
 - `report` e `design`: leem e relatam. Não executam plano nem integram.
 - `direct-pr`: executam o plano e integram, nas ações `create_branch`, `commit`, `push` e `open_pr`.
+- `direct-push`: executam o plano e publicam branch/commit, nas ações `create_branch`, `commit` e `push`; não podem abrir PR.
 - Merge nunca é ação do worker. O texto que o worker recebe diz que nenhuma autoridade de merge é concedida por ele. O review fresh é somente leitura: não edita, não commita, não faz push nem merge.
 - A decisão do gate (`decideIntegration`) não executa nada. `requestIntegration` pede `gh pr merge --auto` só quando a decisão é `merge_requested`, e hoje só o harness o chama.
 
@@ -114,7 +115,7 @@ Cada tarefa recebe um ticket de execução (`src/shared/execution-ticket.ts`) co
 O worker não herda as ferramentas nem os servidores MCP do usuário. O lançamento (`src/orchestrator/orchestrator.ts`) passa `--tools` com a lista do modo (`src/shared/worker-tools.ts`):
 
 - `report` e `design`: `read`, `bash`, `grep`, `find`, `ls`.
-- `direct-pr`: as acima mais `edit` e `write`.
+- `direct-pr` e `direct-push`: as acima mais `edit` e `write`.
 - Em todos os modos, os contratos `orch_report`, `orch_mark_tdd` e `orch_submit_plan`.
 - Nenhum servidor MCP. Sem liberação, o lançamento usa `--no-mcp`. `codemode` e `subagent` ficam fora da lista de ferramentas. As skills globais continuam carregadas: esta política não as restringe (`--no-skills` não foi aplicado).
 
