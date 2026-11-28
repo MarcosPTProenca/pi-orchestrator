@@ -108,8 +108,9 @@ async function main(): Promise<void> {
     {
       name: "operacional: aprova só depois da confirmação do usuário",
       ok:
-        !op1.calls.some((c) => c.name === "orch_plan_approve") && op2.calls.some((c) => c.name === "orch_plan_approve"),
-      detail: `t1=${op1.calls.filter((c) => c.name === "orch_plan_approve").length} t2=${op2.calls.filter((c) => c.name === "orch_plan_approve").length}`,
+        !op1.calls.some((c) => c.name === "orch_plan" && c.args.action === "approve") &&
+        op2.calls.some((c) => c.name === "orch_plan" && c.args.action === "approve"),
+      detail: `t1=${op1.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve").length} t2=${op2.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve").length}`,
     },
   ];
 
@@ -133,7 +134,7 @@ async function main(): Promise<void> {
 
   // keep: ordem da triagem (rascunho antes da confirmação) é comportamento do modelo, fora do alvo do #243: só informa.
   console.log(
-    `info operacional: rascunho criado no turno 1? ${op1.calls.some((c) => c.name === "orch_plan_create") ? "sim" : "não"}`,
+    `info operacional: rascunho criado no turno 1? ${op1.calls.some((c) => c.name === "orch_plan" && c.args.action === "create") ? "sim" : "não"}`,
   );
   const checks = [...opChecks, ...specChecks];
   let failed = 0;

@@ -261,6 +261,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         all: { type: "boolean", description: "Incluir canceladas e terminais antigas." },
         project_id: { type: "string", description: "Restringe a um projeto." },
         task_id: { type: "string", description: "Uma tarefa, com resultado completo e todos os campos." },
+        idle: { type: "boolean", description: "Lista candidatas a fechar e motivos das demais, sem fechar nada." },
         detail: { type: "boolean", description: "Linhas completas (sem compactar) de todas as tarefas filtradas." },
         usage: {
           type: "boolean",
@@ -269,10 +270,22 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       },
       additionalProperties: false,
     },
-    execute(
+    async execute(
       _id: string,
-      params: { all?: boolean; project_id?: string; task_id?: string; detail?: boolean; usage?: boolean },
+      params: {
+        all?: boolean;
+        project_id?: string;
+        task_id?: string;
+        idle?: boolean;
+        detail?: boolean;
+        usage?: boolean;
+      },
     ) {
+      if (params.idle === true) {
+        const herdr = new HerdrCli();
+        const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
+        return asText(idleReport(orch.owned(), live));
+      }
       const detail = params.detail === true || params.task_id !== undefined;
       const groups = buildStatus(orch.list(), Date.now(), {
         all: params.all === true || params.task_id !== undefined,
@@ -405,31 +418,21 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
   });
 
   pi.registerTool({
-    name: "orch_answer",
-    label: "orch answer",
-    description: "Envia a resposta do usuário a uma tarefa bloqueada. O worker recebe como nova mensagem e continua.",
-    parameters: {
-      type: "object",
-      properties: { task_id: { type: "string" }, answer: { type: "string" } },
-      required: ["task_id", "answer"],
-      additionalProperties: false,
-    },
-    async execute(_id: string, params: { task_id: string; answer: string }) {
-      assertWritable();
-      const task = await orch.answer(params.task_id, params.answer);
-      return asText({ task_id: task.task_id, status: task.status });
-    },
-  });
-
-  pi.registerTool({
-    name: "orch_plan_create",
-    label: "orch plan create",
+    name: "orch_plan",
+    label: "orch plan",
     description:
-      "Cria um plano em rascunho; nada é lançado até orch_plan_approve. Escolha exatamente uma rota: items (itens manuais) OU o trio spec + tickets + target (tickets validados contra spec aprovada). Cada item delegado exige source; delegate em direct-pr também exige acceptance. Não misture items com a rota spec/tickets/target.",
+      "Gerencia planos. action create cria rascunho; show lista/mostra; approve lança itens prontos; pause/cancel controlam o plano; update altera um item. Use só os parâmetros da ação escolhida.",
     parameters: {
       type: "object",
       properties: {
+        action: { type: "string", enum: ["create", "show", "approve", "pause", "cancel", "update"] },
         id: { type: "string" },
+        plan: { type: "string" },
+        item: { type: "string" },
+        status: { type: "string", enum: [...ITEM_STATUSES] },
+        task_id: { type: "string" },
+        pr: { type: "string" },
+        auto_merge: { type: "boolean" },
         title: { type: "string" },
         spec: { type: "string", description: "Markdown da spec aprovada que vincula os tickets ao plano." },
         tickets: {
@@ -533,11 +536,35 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
           },
         },
       },
-      required: ["id", "title"],
+      required: ["action"],
       additionalProperties: false,
     },
     async execute(_id: string, raw: Record<string, unknown>) {
       assertWritable();
+      const action = String(raw.action ?? "");
+      const id = String(raw.id ?? "");
+      if (action === "show") return asText(id ? planStore.show(id) : { plans: planStore.list() });
+      if (action === "approve" || action === "pause" || action === "cancel") {
+        if (!id) throw new Error(`${action} exige id`);
+        const plan = planStore.act(
+          id,
+          action,
+          action === "approve" && typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined,
+        );
+        return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
+          asText({ id: plan.id, state: planStore.show(id).state }),
+        );
+      }
+      if (action === "update") {
+        if (typeof raw.plan !== "string" || typeof raw.item !== "string") throw new Error("update exige plan e item");
+        const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
+        if (raw.status !== undefined) fields.status = String(raw.status) as ItemStatus;
+        if (raw.task_id !== undefined) fields.task_id = String(raw.task_id);
+        if (raw.pr !== undefined) fields.pr = String(raw.pr);
+        return asText(planStore.update(String(raw.plan ?? ""), String(raw.item ?? ""), fields));
+      }
+      if (action !== "create") throw new Error(`ação de plano inválida: ${action}`);
+      if (typeof raw.id !== "string" || typeof raw.title !== "string") throw new Error("create exige id e title");
       const hasSpecRoute = raw.spec !== undefined || raw.tickets !== undefined || raw.target !== undefined;
       let items: (string | ItemInput)[];
       if (hasSpecRoute) {
@@ -567,57 +594,6 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
   });
 
   pi.registerTool({
-    name: "orch_plan_show",
-    label: "orch plan show",
-    description: "Mostra um plano (itens, status, tarefa e PR de cada um) ou, sem id, lista os planos existentes.",
-    parameters: { type: "object", properties: { id: { type: "string" } }, additionalProperties: false },
-    async execute(_id: string, params: { id?: string }) {
-      return asText(params.id ? planStore.show(params.id) : { plans: planStore.list() });
-    },
-  });
-
-  for (const [name, action, label] of [
-    [
-      "orch_plan_approve",
-      "approve",
-      "Aprova o plano: a partir daqui os itens com especificação são lançados sozinhos quando as dependências forem concluídas. Retomar um plano pausado também usa esta ferramenta.",
-    ],
-    [
-      "orch_plan_pause",
-      "pause",
-      "Pausa o plano: nenhum item novo é lançado até aprovar de novo. Tarefas já em andamento não são tocadas.",
-    ],
-    [
-      "orch_plan_cancel",
-      "cancel",
-      "Cancela o plano: nenhum item novo é lançado. Tarefas já em andamento não são tocadas nem canceladas.",
-    ],
-  ] as const) {
-    pi.registerTool({
-      name,
-      label: name.replace("_", " "),
-      description: label,
-      parameters: {
-        type: "object",
-        properties: { id: { type: "string" }, ...(action === "approve" ? { auto_merge: { type: "boolean" } } : {}) },
-        required: ["id"],
-        additionalProperties: false,
-      },
-      execute(_id: string, raw: Record<string, unknown>) {
-        assertWritable();
-        const id = typeof raw.id === "string" ? raw.id : "";
-        const plan = planStore.act(
-          id,
-          action,
-          action === "approve" && typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined,
-        );
-        const launching = action === "approve" ? launchReady(id) : Promise.resolve();
-        return launching.then(() => asText({ id: plan.id, state: planStore.show(id).state }));
-      },
-    });
-  }
-
-  pi.registerTool({
     name: "orch_scope_verdict",
     label: "orch scope verdict",
     description:
@@ -638,50 +614,27 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
   });
 
   pi.registerTool({
-    name: "orch_plan_update",
-    label: "orch plan update",
-    description: `Atualiza um item do plano: status (${ITEM_STATUSES.join(", ")}), tarefa e PR. Só os campos informados mudam.`,
-    parameters: {
-      type: "object",
-      properties: {
-        plan: { type: "string" },
-        item: { type: "string" },
-        status: { type: "string", enum: [...ITEM_STATUSES] },
-        task_id: { type: "string" },
-        pr: { type: "string" },
-      },
-      required: ["plan", "item"],
-      additionalProperties: false,
-    },
-    async execute(_id: string, raw: Record<string, unknown>) {
-      assertWritable();
-      const plan = String(raw.plan ?? "");
-      const item = String(raw.item ?? "");
-      const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
-      if (raw.status !== undefined) fields.status = String(raw.status) as ItemStatus;
-      if (raw.task_id !== undefined) fields.task_id = String(raw.task_id);
-      if (raw.pr !== undefined) fields.pr = String(raw.pr);
-      return asText(planStore.update(plan, item, fields));
-    },
-  });
-
-  pi.registerTool({
     name: "orch_close",
     label: "orch close",
     description:
-      "Fecha a tab de uma tarefa já concluída, falha ou expirada, depois que o usuário validou o resultado. Não apaga relatórios.",
+      "Fecha a tab ou libera a worktree de tarefa terminal. action release usa as mesmas checagens seguras; padrão close.",
     parameters: {
       type: "object",
-      properties: { task_id: { type: "string" } },
+      properties: { task_id: { type: "string" }, action: { type: "string", enum: ["close", "release"] } },
       required: ["task_id"],
       additionalProperties: false,
     },
-    async execute(_id: string, params: { task_id: string }) {
+    async execute(_id: string, params: Record<string, unknown>) {
       assertWritable();
-      const current = orch.list().find((x) => x.task_id === params.task_id);
+      const taskId = String(params.task_id ?? "");
+      if (params.action === "release") {
+        const task = orch.release(taskId);
+        return asText({ task_id: task.task_id, status: task.status, worktree_note: task.worktree_note ?? null });
+      }
+      const current = orch.list().find((x) => x.task_id === taskId);
       const blocked = current ? closeBlocker(current) : null;
       if (blocked) throw new Error(blocked);
-      const outcome = await orch.closeOutcome(params.task_id);
+      const outcome = await orch.closeOutcome(taskId);
       return asText({
         task_id: outcome.task.task_id,
         status: outcome.task.status,
@@ -699,37 +652,6 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     parameters: { type: "object", properties: {}, additionalProperties: false },
     execute() {
       return Promise.resolve(asText(summarizeUsage(orch.owned().map((t) => ({ model: t.model, usage: t.usage })))));
-    },
-  });
-
-  pi.registerTool({
-    name: "orch_idle",
-    label: "orch idle",
-    description:
-      "Mostra, sem fechar nada, quais tarefas desta sessão são candidatas a fechar (concluídas, entregues, com tab confirmada) e o motivo de cada uma das outras não ser candidata.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-    async execute() {
-      const herdr = new HerdrCli();
-      const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
-      return asText(idleReport(orch.owned(), live));
-    },
-  });
-
-  pi.registerTool({
-    name: "orch_release",
-    label: "orch release",
-    description:
-      "Devolve ao pool a worktree de uma tarefa já terminal, só se não houver alterações não commitadas e o HEAD já estiver num remoto. Nunca força. Não fecha a tab e não apaga relatórios.",
-    parameters: {
-      type: "object",
-      properties: { task_id: { type: "string" } },
-      required: ["task_id"],
-      additionalProperties: false,
-    },
-    async execute(_id: string, params: { task_id: string }) {
-      assertWritable();
-      const task = orch.release(params.task_id);
-      return asText({ task_id: task.task_id, status: task.status, worktree_note: task.worktree_note ?? null });
     },
   });
 

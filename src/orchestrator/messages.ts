@@ -73,7 +73,7 @@ export function askMessageFor(e: WatchEvent): string {
     "1. Responda você mesmo, sem subagent, só se a spec, o VISION.md ou o pedido do usuário sustentarem a orientação. Leia o que precisar, em modo somente leitura.",
     `2. Se sustentar: orch_send(task_id="${e.task_id}", ask_id="${askId}", text=<orientação>). Uma resposta por pergunta.`,
     "3. Se não sustentar ou não der para confirmar: não responda ao worker. Informe o usuário da pergunta e do task_id; a pergunta segue pendente até a decisão dele.",
-    "4. Não use orch_answer: a tarefa não está bloqueada.",
+    "4. Para decisão humana de tarefa blocked, use orch_send(task_id, text) sem ask_id.",
   );
   return lines.join("\n");
 }

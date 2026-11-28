@@ -145,7 +145,10 @@ test("#239 integração: plano sem delegate.source de issue é recusado antes de
   try {
     const items = plannedItems([224], h.project);
     (items[0].delegate as { source?: string }).source = undefined;
-    await assert.rejects(h.f.call("orch_plan_create", { id: "sem-origem", title: "Sem origem", items }), /source/);
+    await assert.rejects(
+      h.f.call("orch_plan", { action: "create", id: "sem-origem", title: "Sem origem", items }),
+      /source/,
+    );
     assert.equal(existsSync(join(h.stateDir, "plans", "sem-origem.json")), false, "nada é gravado");
   } finally {
     h.restore();
@@ -165,7 +168,7 @@ test("#239 integração: seleção → plano com uma unidade por issue → deleg
       assert.notEqual(issue.number, 229);
     }
 
-    await h.f.call("orch_plan_create", { id: "visuais-herdr", title: "Visuais do Herdr", items });
+    await h.f.call("orch_plan", { action: "create", id: "visuais-herdr", title: "Visuais do Herdr", items });
     const store = new PlanStore(join(h.stateDir, "plans"));
     assert.deepEqual(
       store.show("visuais-herdr").items.map((i) => i.delegate?.source),
@@ -173,7 +176,7 @@ test("#239 integração: seleção → plano com uma unidade por issue → deleg
       "uma unidade por issue, na ordem das dependências",
     );
 
-    await h.f.call("orch_plan_approve", { id: "visuais-herdr" });
+    await h.f.call("orch_plan", { action: "approve", id: "visuais-herdr" });
     assert.equal(h.tasks().length, 1, "só o item sem dependência é lançado");
     const first = readFileSync(h.tasks()[0].brief_path, "utf8");
     assert.match(first, /#224/);
@@ -181,8 +184,8 @@ test("#239 integração: seleção → plano com uma unidade por issue → deleg
 
     const taskId = h.tasks()[0].task_id;
     store.markMerged(taskId);
-    await h.f.call("orch_plan_pause", { id: "visuais-herdr" });
-    await h.f.call("orch_plan_approve", { id: "visuais-herdr" });
+    await h.f.call("orch_plan", { action: "pause", id: "visuais-herdr" });
+    await h.f.call("orch_plan", { action: "approve", id: "visuais-herdr" });
     assert.equal(h.tasks().length, 2, "#225 é lançada após o merge de #224");
     const second = h.tasks().find((t) => t.task_id !== taskId);
     assert.ok(second);
@@ -235,7 +238,7 @@ const acceptanceDelegate = (project: string, overrides: Record<string, unknown> 
 test("schema de orch_plan_create declara acceptance em delegate (todas as chaves aceitas estão no schema)", () => {
   const h = setup();
   try {
-    const itemSchema = h.f.schemaOf("orch_plan_create") as {
+    const itemSchema = h.f.schemaOf("orch_plan") as {
       properties: {
         items: { items: { anyOf: { properties?: Record<string, { properties?: Record<string, unknown> }> }[] } };
       };
@@ -255,11 +258,12 @@ test("schema de orch_plan_create declara acceptance em delegate (todas as chaves
 test("orch_plan_create aceita spec + tickets + target e mantém origem e acceptance", async () => {
   const h = setup();
   try {
-    const schema = h.f.schemaOf("orch_plan_create") as { properties: Record<string, unknown> };
+    const schema = h.f.schemaOf("orch_plan") as { properties: Record<string, unknown> };
     assert.ok("spec" in schema.properties);
     assert.ok("tickets" in schema.properties);
     assert.ok("target" in schema.properties);
-    await h.f.call("orch_plan_create", {
+    await h.f.call("orch_plan", {
+      action: "create",
       id: "plano-spec-runtime",
       title: "Plano ligado à spec",
       spec: PLAN_SPEC,
@@ -280,7 +284,8 @@ test("orch_plan_create exige source da issue em ticket direct-pr", async () => {
   try {
     const ticketWithoutSource = { ...PLAN_TICKET, source: undefined };
     await assert.rejects(
-      h.f.call("orch_plan_create", {
+      h.f.call("orch_plan", {
+        action: "create",
         id: "sem-source",
         title: "Plano ligado à spec",
         spec: PLAN_SPEC,
@@ -299,11 +304,18 @@ test("orch_plan_create rejeita o trio spec/tickets/target incompleto ou junto co
   const h = setup();
   try {
     await assert.rejects(
-      h.f.call("orch_plan_create", { id: "sem-target", title: "x", spec: PLAN_SPEC, tickets: [PLAN_TICKET] }),
+      h.f.call("orch_plan", {
+        action: "create",
+        id: "sem-target",
+        title: "x",
+        spec: PLAN_SPEC,
+        tickets: [PLAN_TICKET],
+      }),
       /target/,
     );
     await assert.rejects(
-      h.f.call("orch_plan_create", {
+      h.f.call("orch_plan", {
+        action: "create",
         id: "ambiguous",
         title: "x",
         items: [{ title: "x" }],
@@ -352,7 +364,8 @@ test("orch_plan_create no runtime recusa cada falha do gate com código e item",
     ];
     for (const item of cases) {
       await assert.rejects(
-        h.f.call("orch_plan_create", {
+        h.f.call("orch_plan", {
+          action: "create",
           id: `gate-${item.id}`,
           title: "Plano ligado à spec",
           spec: item.spec,
@@ -374,7 +387,10 @@ test("direct-pr sem acceptance é recusado ao criar o plano, sem gravar", async 
   const h = setup();
   try {
     const items = [{ title: "#224", delegate: acceptanceDelegate(h.project, { acceptance: undefined }) }];
-    await assert.rejects(h.f.call("orch_plan_create", { id: "sem-criterio", title: "x", items }), /acceptance/);
+    await assert.rejects(
+      h.f.call("orch_plan", { action: "create", id: "sem-criterio", title: "x", items }),
+      /acceptance/,
+    );
     assert.equal(existsSync(join(h.stateDir, "plans", "sem-criterio.json")), false, "nada é gravado");
   } finally {
     h.restore();
@@ -387,7 +403,10 @@ test("direct-pr com critério em branco é recusado ao criar o plano", async () 
     const items = [
       { title: "#224", delegate: acceptanceDelegate(h.project, { acceptance: ["npm test verde", "  "] }) },
     ];
-    await assert.rejects(h.f.call("orch_plan_create", { id: "criterio-vazio", title: "x", items }), /acceptance\[1\]/);
+    await assert.rejects(
+      h.f.call("orch_plan", { action: "create", id: "criterio-vazio", title: "x", items }),
+      /acceptance\[1\]/,
+    );
     assert.equal(existsSync(join(h.stateDir, "plans", "criterio-vazio.json")), false);
   } finally {
     h.restore();
@@ -398,8 +417,8 @@ test("integração: create → approve → launchReady → delegate grava ticket
   const h = setup();
   try {
     const items = [{ title: "#224", delegate: acceptanceDelegate(h.project) }];
-    await h.f.call("orch_plan_create", { id: "com-criterio", title: "Com critério", items });
-    await h.f.call("orch_plan_approve", { id: "com-criterio" });
+    await h.f.call("orch_plan", { action: "create", id: "com-criterio", title: "Com critério", items });
+    await h.f.call("orch_plan", { action: "approve", id: "com-criterio" });
 
     assert.equal(h.tasks().length, 1, "o item é lançado ao aprovar");
     const task = h.tasks()[0];
@@ -433,8 +452,8 @@ test("report sem acceptance é aceito e lança sem ticket.json (legado de relat�
         }),
       },
     ];
-    await h.f.call("orch_plan_create", { id: "relatorio", title: "Relatório", items });
-    await h.f.call("orch_plan_approve", { id: "relatorio" });
+    await h.f.call("orch_plan", { action: "create", id: "relatorio", title: "Relatório", items });
+    await h.f.call("orch_plan", { action: "approve", id: "relatorio" });
 
     assert.equal(h.tasks().length, 1, "item report é lançado sem critérios");
     assert.equal(existsSync(join(dirname(h.tasks()[0].brief_path), TICKET_FILE)), false);

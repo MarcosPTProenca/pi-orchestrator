@@ -163,7 +163,7 @@ test("multi-turno: o brief não volta ao contexto do modelo em turnos seguintes 
     };
     runTurn("primeira tarefa");
     runTurn("orch_send: ajuste o teste");
-    runTurn("orch_answer: pode seguir");
+    runTurn("orch_send: pode seguir");
     assert.equal(briefInContext(), false);
     assert.equal(
       sm.getEntries().filter((e) => e.type === "custom_message").length,

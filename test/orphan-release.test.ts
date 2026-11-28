@@ -8,7 +8,7 @@ test("worktrees de tarefas terminais devolvidas viram aviso informativo, sem ped
     kept: [],
   });
   assert.match(msg, /devolvidas automaticamente \(1\): alpha: \/wt\/a\/1 \(t-a1\)/);
-  assert.doesNotMatch(msg, /se o usuário pedir|orch_release/);
+  assert.doesNotMatch(msg, /se o usuário pedir|orch_close/);
 });
 
 test("worktree mantida traz o motivo e continua sem nova ação automática", () => {

@@ -129,9 +129,9 @@ test("papel não proíbe dividir quando o usuário pede um conjunto de issues", 
   assert.match(ORCHESTRATOR_ROLE, /mostre ao usuário a lista de issues selecionadas/);
   assert.match(ORCHESTRATOR_ROLE, /exclusões com motivo e URL/);
   assert.match(ORCHESTRATOR_ROLE, /espere a confirmação dele na conversa/);
-  assert.match(ORCHESTRATOR_ROLE, /só depois da confirmação chame orch_plan_approve/);
+  assert.match(ORCHESTRATOR_ROLE, /só depois da confirmação chame orch_plan\(action='approve'\)/);
   assert.match(ORCHESTRATOR_ROLE, /com o motivo e a URL/);
-  assert.match(ORCHESTRATOR_ROLE, /orch_plan_create/);
+  assert.match(ORCHESTRATOR_ROLE, /orch_plan\(action='create'\)/);
 });
 
 test("papel aciona subagents para pesquisa e levantamento, sem pesquisar sozinho", () => {

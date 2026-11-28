@@ -27,8 +27,8 @@ test("direct-pr e report continuam aceitos", () => {
   assert.equal(buildIntake({ ...base, project_path: project(), mode: "report" }).mode, "report");
 });
 
-test("tarefa legada local-only continua verificável pelo SHA do commit", async () => {
-  const env = { prCheck: async () => ({ ok: true, line: "" }), commitExists: () => true, pathExists: () => true };
+test("modo legado local-only não recebe verificação de conclusão", async () => {
+  const env = { prCheck: async () => ({ ok: true, line: "" }), pathExists: () => true };
   const v = await judgeDone("local-only", "done", ["commit 3b4ac36"], env);
-  assert.equal(v.verdict, "approved");
+  assert.equal(v.verdict, "not_applicable");
 });
