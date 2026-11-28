@@ -802,7 +802,7 @@ export class Orchestrator {
           cost?: number;
           costFromProvider?: boolean;
         };
-        warm?: { cost?: number; warmIds?: string[] };
+        warm?: { cost?: number; costAvailable?: boolean; warmIds?: string[] };
         turns?: TurnRecord[];
       };
       const u = parsed.total;
@@ -814,7 +814,7 @@ export class Orchestrator {
         cacheWrite: u.cacheWrite ?? 0,
         cost: u.cost ?? 0,
         costFromProvider: u.costFromProvider === true,
-        cacheWarmCost: (parsed.warm?.warmIds?.length ?? 0) > 0 ? (parsed.warm?.cost ?? 0) : null,
+        cacheWarmCost: parsed.warm?.costAvailable === true ? (parsed.warm.cost ?? 0) : null,
         turns: Array.isArray(parsed.turns) ? summarizeTurns(parsed.turns) : null,
         totalTokens: u.totalTokens,
       };
