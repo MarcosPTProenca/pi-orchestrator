@@ -1,66 +1,55 @@
 # Setup da Pi Factory
 
-Instalação só de escopo local. Nada vai para `~/.pi/agent`, para settings globais nem para `~/.pi/orchestrator` durante o setup.
+A instalação é local ao repositório. O bootstrap não lê nem escreve em `~/.pi/agent`, settings globais ou `~/.pi/orchestrator`.
 
 ## Pré-requisitos
 
-| Requisito                                             | Perfil            | Como conferir                                     |
-| ----------------------------------------------------- | ----------------- | ------------------------------------------------- |
-| Node.js 22.18 ou mais                                 | minimal, complete | `node -v`                                         |
-| git                                                   | minimal, complete | `git --version`                                   |
-| Pi 1.5.2                                              | minimal, complete | `pi --version`                                    |
-| Herdr 0.9.x (dentro de um pane)                       | minimal, complete | `herdr --version`                                 |
-| treehouse                                             | minimal, complete | `treehouse --version`                             |
-| gh autenticado na conta certa                         | complete          | `gh --version`, depois `gh auth login` se preciso |
-| pi-subagents 0.88.0 (Oracle)                          | complete          | ver "Pacote pi-subagents" abaixo                  |
-| skills `implement` e `tdd`, extensão `pr-review-hook` | complete          | fora do repo, em `~/.pi/agent`                    |
+| Requisito                                    | Perfil            | Como conferir                                         |
+| -------------------------------------------- | ----------------- | ----------------------------------------------------- |
+| Node.js 22.18 ou mais                        | minimal, complete | `node -v`                                             |
+| git                                          | minimal, complete | `git --version`                                       |
+| Pi 1.5.2                                     | minimal, complete | `pi --version`                                        |
+| Herdr 0.9.x (dentro de um pane)              | minimal, complete | `herdr --version`                                     |
+| treehouse                                    | minimal, complete | `treehouse --version`                                 |
+| GitHub CLI (`gh`) autenticado na conta certa | complete          | `gh --version` e autenticação previamente configurada |
+| Hook de review versionado no repositório     | complete          | `src/pr-review/hook.ts`                               |
 
-Perfil **minimal** executa tarefas `report` sem Oracle, sem skills Matt Pocock e sem reviewer. Perfil **complete** cobre `direct-pr` e `design`.
+O perfil **minimal** é suficiente para tarefas `report`. O perfil **complete** cobre tarefas `direct-pr` e `design`. Oracle (`pi-subagents`) e skills pessoais são opcionais: a instalação de `~/.pi/agent` não é requisito para bootstrap nem para `doctor:complete`.
 
-## Passos
+## Instalação
 
 ```bash
 git clone <repo> && cd pi-orchestrator
-npm run bootstrap        # npm ci a partir do package-lock.json + core.hooksPath local
-npm run doctor           # perfil minimal; use npm run doctor:complete para o perfil completo
+npm run bootstrap        # npm ci e core.hooksPath no escopo local
+npm run doctor           # perfil minimal
+npm run doctor:complete  # requisitos do perfil complete
 npm test && npm run quality
 ```
 
-Depois, dentro de um pane do Herdr: `bin/pi-factory` (ou `bin/pi-orch`).
+Depois, dentro de um pane do Herdr, use `bin/pi-factory` (ou `bin/pi-orch`).
 
-## Pacote pi-subagents
+## Protocolos essenciais
 
-O manifesto fixa `npm:pi-subagents@0.88.0`, com integridade `sha512-Hc7GT36…` (igual ao `package-lock.json` pessoal). A spec em `~/.pi/agent/settings.json` ainda pode estar sem versão. O doctor aponta isso, mas **não edita** settings: troque para `"npm:pi-subagents@0.88.0"` manualmente e reinicie o Pi.
+Os protocolos essenciais de ticket, TDD (Test-Driven Development — desenvolvimento guiado por testes) RED/GREEN e validação estão versionados em [`AGENTS.md`](AGENTS.md). Skills pessoais podem complementar esses protocolos, mas não os substituem.
 
-## Skills Matt Pocock
+## Integrações pessoais opcionais
 
-Origem **não verificada** (sem repositório git nem licença conferidos). O repo não copia nem redistribui essas skills. Instale a partir de uma origem pinada e com licença verificada; até lá, o perfil complete fica incompleto.
+`pi-subagents` pode habilitar Oracle e pesquisa. Se configurado nas settings pessoais do Pi, use `npm:pi-subagents@0.88.0`; o doctor não altera settings. Skills pessoais como `implement` e `tdd` também podem ser instaladas a partir de fontes confiáveis. A origem das skills Matt Pocock não foi verificada, e o repositório não as copia nem redistribui.
 
 ## Doctor
 
-`npm run doctor [--profile complete]` é somente leitura. Mostra cada requisito como:
-
-- `[ready]`: atende ao perfil.
-- `[missing]`: falta e bloqueia o perfil; traz a linha `corrija:`.
-- `[optional]`: fora do perfil ou variável de ambiente ausente; não bloqueia.
-
-Variáveis de ambiente aparecem só como `definida` ou `ausente`. O valor nunca é impresso. Sai com código 1 se houver `missing`.
+`npm run doctor` e `npm run doctor:complete` são somente leitura. `[ready]` atende ao requisito, `[missing]` bloqueia o perfil e mostra `corrija:`, e `[optional]` não bloqueia. Variáveis de ambiente são mostradas apenas como definidas ou ausentes; seus valores nunca são impressos. O doctor sai com código 1 se houver requisitos obrigatórios faltando.
 
 ## Bootstrap
 
-`npm run bootstrap` é idempotente: rodar duas vezes não reinstala nem reescreve hooks. Ele só grava `node_modules/.pi-factory-lock.sha256` depois de um `npm ci` bem-sucedido, então uma instalação interrompida é refeita na próxima execução. Não faz commit, push, PR nem merge.
+`npm run bootstrap` é idempotente. Só grava `node_modules/.pi-factory-lock.sha256` após `npm ci` bem-sucedido; instalação interrompida será refeita na próxima execução. O bootstrap não faz commit, push, abre PR nem merge.
 
-## Compatibilidade
+## Compatibilidade e rollback
 
-- `bin/pi-factory` e `bin/pi-orch` não mudaram. `pi-orch` continua alias de `pi-factory`.
-- `~/.pi/orchestrator` (estado) e `~/.pi/agent` (setup pessoal) não são lidos nem escritos pelo bootstrap.
+Os launchers `bin/pi-factory` e `bin/pi-orch` não mudaram; `pi-orch` é alias de `pi-factory`. O bootstrap não lê nem altera `~/.pi/orchestrator` ou `~/.pi/agent`.
 
-## Rollback
-
-- Remover dependências locais: apague `node_modules/`. Nada mais foi instalado.
-- Desfazer o hook local: `git config --local --unset core.hooksPath`.
-- Reverter a mudança no repo: `git revert -m 1 <merge-da-PR>` (ou reverter o commit, se a PR for squash). Nada fora do repo muda com este setup, então não há limpeza externa.
+Para remover as dependências locais, apague `node_modules/`. Para desfazer o hook local, execute `git config --local --unset core.hooksPath`. A mudança do repositório pode ser revertida pelo commit/PR; o setup não instala componentes globais que precisem de limpeza.
 
 ## WSL
 
-Testado com WSL2 (kernel `microsoft-standard-WSL2`); o doctor identifica o ambiente como `Linux (WSL2)`. O Herdr precisa estar instalado no Linux/WSL para o launcher funcionar.
+O doctor identifica WSL2 pelo kernel `microsoft-standard-WSL2`. Herdr precisa estar instalado no Linux/WSL para o launcher funcionar.

@@ -66,7 +66,7 @@ export function parseManifest(text: string): Manifest {
   const m = JSON.parse(text) as Manifest;
   if (m.schema !== 1) throw new Error(`schema de manifesto desconhecido: ${String(m.schema)}`);
   for (const d of m.dependencies) {
-    if (!d.id || !d.origin || !d.fix || d.requiredIn.length === 0) throw new Error(`entrada incompleta: ${d.id}`);
+    if (!d.id || !d.origin || !d.fix) throw new Error(`entrada incompleta: ${d.id}`);
   }
   return m;
 }
