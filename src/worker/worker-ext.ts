@@ -34,6 +34,7 @@ import {
 } from "../shared/publish.ts";
 import {
   editBlockReason,
+  IMPLEMENTATION_PLAN_SCHEMA,
   PLAN_FILE,
   persistPlan,
   readPhase,
@@ -134,7 +135,8 @@ function prepareTicket(dir: string, root: string): void {
 }
 
 function submitPlan(dir: string, raw: unknown, root: string): string {
-  if (!hasTicket(dir)) return "Esta tarefa não tem ticket.json: não há plano a registrar.";
+  if (!hasTicket(dir))
+    return "Esta tarefa não tem ticket.json: não é possível registrar plano; siga o brief e use orch_report ao concluir.";
   let ticket: ExecutionTicket;
   try {
     ticket = readTicket(dir);
@@ -149,7 +151,8 @@ function submitPlan(dir: string, raw: unknown, root: string): string {
     base_sha: ticket.origin.base_sha,
   };
   const result = validatePlan(identified, ticket, root);
-  if (!result.ok) return `Plano recusado: ${result.errors.join("; ")}. Corrija e envie de novo com orch_submit_plan.`;
+  if (!result.ok)
+    return `Plano recusado: ${result.errors.join("; ")}. Corrija os campos listados conforme o ticket e reenvie com orch_submit_plan.`;
   persistPlan(dir, result.plan);
   writePhase(dir, { phase: "PLAN_READY", ticket_fingerprint: ticketFingerprint(ticket) });
   return "Plano aceito: fase PLAN_READY. Pode começar a editar.";
@@ -551,13 +554,14 @@ export default function workerExtension(pi: ExtensionAPI): void {
     name: "orch_submit_plan",
     label: "orch submit plan",
     description:
-      "Registra o plano de implementação desta tarefa. Recusado se faltar critério, passo ou diagnóstico verificável. Chame antes de editar arquivos.",
+      "Registra o plano antes de editar. Envie problema, diagnóstico arquivo:linha, abordagem, alternativa rejeitada, test seams, etapas com checks específicos e cobertura de cada critério do ticket. Identidade e SHAs são preenchidos pelo worker. Em caso de recusa, corrija os itens listados e reenvie.",
     parameters: {
       type: "object",
       properties: {
         plan: {
-          type: "object",
-          description: "Plano: problema, diagnóstico file:line, abordagem, alternativas, etapas, critérios e riscos.",
+          ...IMPLEMENTATION_PLAN_SCHEMA,
+          description:
+            "Plano completo conforme o formato indicado; task_id, tentativa e SHAs são preenchidos pelo worker.",
         },
       },
       required: ["plan"],
@@ -608,14 +612,22 @@ export default function workerExtension(pi: ExtensionAPI): void {
     name: "orch_report",
     label: "orch report",
     description:
-      "Registra o relatório final desta tarefa para o orquestrador. Chame uma vez no fim. Use status blocked com question quando precisar de decisão humana.",
+      "Registra uma vez o resultado final para o orquestrador. done significa concluído; failed, falha; blocked exige question curta quando depende de decisão humana. Inclua evidências e URLs em artifacts.",
     parameters: {
       type: "object",
       properties: {
-        status: { type: "string", enum: [...REPORT_STATUSES] },
-        result: { type: "string" },
-        question: { type: "string" },
-        artifacts: { type: "array", items: { type: "string" } },
+        status: {
+          type: "string",
+          enum: [...REPORT_STATUSES],
+          description: "done, failed ou blocked; use blocked quando aguarda decisão.",
+        },
+        result: { type: "string", description: "Resumo objetivo do trabalho e pendências." },
+        question: { type: "string", description: "Pergunta necessária para desbloquear; use com status blocked." },
+        artifacts: {
+          type: "array",
+          items: { type: "string" },
+          description: "URLs ou caminhos de evidências relevantes.",
+        },
       },
       required: ["status", "result"],
       additionalProperties: false,

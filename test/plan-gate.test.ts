@@ -139,6 +139,7 @@ test("plano recusado mantém a fase e devolve o motivo para corrigir", () =>
     };
     const r = await w.tools.orch_submit_plan.execute("c2", { plan: bad });
     assert.match(r.content[0].text, /recusado/);
+    assert.match(r.content[0].text, /ajuste o campo indicado no plano/);
     assert.equal(phaseOf(taskDir), "PREFLIGHT");
     assert.ok(w.handlers.tool_call(edit()));
   }));
