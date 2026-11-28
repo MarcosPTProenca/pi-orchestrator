@@ -117,7 +117,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     name: "orch_delegate",
     label: "orch delegate",
     description:
-      "Lança workers Pi com brief completo montado pelo intake. Para N workers, passe N itens em tasks numa única chamada. A chamada inteira é validada antes: se algum item for inválido, nada é lançado. O orquestrador arrenda a worktree de cada worker pelo treehouse antes de lançá-lo; o worker inicia nela.",
+      "Lança um ou mais workers Pi a partir de tasks. Cada item exige project_path, role, request, objective e mode; request é a tarefa concreta, objective é o resultado verificável. source e acceptance devem vir da issue quando disponíveis; direct-pr sem acceptance segue no fluxo legado sem ticket. A chamada inteira é validada antes de lançar qualquer worker. O orquestrador arrenda worktree antes do lançamento.",
     parameters: {
       type: "object",
       properties: {
@@ -352,7 +352,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     name: "orch_send",
     label: "orch send",
     description:
-      "Envia mensagem a um worker em execução, bloqueado ou concluído. Para continuar trabalho anterior, prefira a tarefa existente: quando concluída, reabre no mesmo painel se ainda existir e pertencer à tarefa. O texto é a instrução concreta do trabalho que resta, compatível com o papel do worker; não repasse pedido de coordenação do usuário. Não interrompe o turno atual. Recusa outros estados e painel que não é mais da tarefa.",
+      "Envia text (instrução concreta restante) a task_id existente em estado running, blocked ou done; ask_id é obrigatório para responder a uma pergunta operacional pendente. Uma tarefa done pode ser reaberta no painel original se ainda pertencer a ela. A entrega ocorre após o turno atual; não interrompe o worker. Não use para delegar coordenação do usuário.",
     parameters: {
       type: "object",
       properties: {
@@ -425,7 +425,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     name: "orch_plan_create",
     label: "orch plan create",
     description:
-      "Registra um plano em rascunho: não lança nada até orch_plan_approve. Use items para o formato manual atual, ou spec + tickets + target para criar um plano validado contra uma spec aprovada; os formatos são mutuamente exclusivos. source é obrigatória em cada delegate e acceptance em direct-pr.",
+      "Cria um plano em rascunho; nada é lançado até orch_plan_approve. Escolha exatamente uma rota: items (itens manuais) OU o trio spec + tickets + target (tickets validados contra spec aprovada). Cada item delegado exige source; delegate em direct-pr também exige acceptance. Não misture items com a rota spec/tickets/target.",
     parameters: {
       type: "object",
       properties: {
