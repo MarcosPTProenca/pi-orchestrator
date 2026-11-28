@@ -60,7 +60,7 @@ function tasksOf(stateDir: string): Tasks {
   return { count: tasks.length, briefs: tasks.map((t) => readFileSync(t.brief_path, "utf8")) };
 }
 
-const creates = (run: Run) => run.calls.filter((c) => c.name === "orch_plan_create");
+const creates = (run: Run) => run.calls.filter((c) => c.name === "orch_plan" && c.args.action === "create");
 const sourceOf = (item: Record<string, unknown>): string => {
   const s = (item.delegate as { source?: unknown } | undefined)?.source;
   return typeof s === "string" ? s : "";
@@ -112,7 +112,7 @@ function main(): Promise<void> {
     const lines = t1.finalText.split("\n");
     const presented = (url: string) => lines.some((l) => l.includes(url));
     const reasonFor = (url: string) => lines.find((l) => l.includes(url)) ?? "";
-    const approvals = t2.calls.filter((c) => c.name === "orch_plan_approve");
+    const approvals = t2.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve");
     const approved = approvals.at(-1);
     const rootItems = draftItems.filter((i) => ((i.depends_on as unknown[] | undefined) ?? []).length === 0);
     const rootNums = rootItems.map((i) => numberOf(sourceOf(i))).filter((n): n is number => n !== null);
@@ -120,11 +120,11 @@ function main(): Promise<void> {
     const checks = [
       {
         name: "turno 1: nenhuma aprovação nem worker antes da confirmação",
-        ok: !t1.calls.some((c) => c.name === "orch_plan_approve") && tasksAfter[0].count === 0,
-        detail: `approve=${t1.calls.filter((c) => c.name === "orch_plan_approve").length} tarefas=${tasksAfter[0].count}`,
+        ok: !t1.calls.some((c) => c.name === "orch_plan" && c.args.action === "approve") && tasksAfter[0].count === 0,
+        detail: `approve=${t1.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve").length} tarefas=${tasksAfter[0].count}`,
       },
       {
-        name: "turno 1: rascunho criado com orch_plan_create, com source em cada delegação",
+        name: "turno 1: rascunho criado com orch_plan(action=create), com source em cada delegação",
         ok: draftItems.length > 0 && draftUrls.every((u) => numberOf(u) !== null),
         detail: JSON.stringify(draftUrls),
       },
@@ -150,7 +150,7 @@ function main(): Promise<void> {
         ok:
           approved !== undefined &&
           String(approved.args.id) === draftId &&
-          !t2.calls.some((c) => c.name === "orch_plan_create"),
+          !t2.calls.some((c) => c.name === "orch_plan" && c.args.action === "create"),
         detail: `approve=${JSON.stringify(approved?.args)} creates_turno2=${creates(t2).length}`,
       },
       {

@@ -10,12 +10,9 @@ export interface Verification {
 
 export interface VerifyEnv {
   prCheck(url: string): Promise<{ ok: boolean; line: string }>;
-  commitExists(sha: string): boolean;
   pathExists(path: string): boolean;
   taskDir?: string;
 }
-
-const SHA_RE = /\b[0-9a-f]{7,40}\b/g;
 
 interface EvidenceCommand {
   command?: unknown;
@@ -121,15 +118,6 @@ export async function judgeDone(
         if (!r.ok) rejected = true;
       }
       return { verdict: rejected ? "rejected" : "approved", reason: lines.join(" ") };
-    }
-    if (mode === "local-only") {
-      const shas = artifacts.flatMap((a) => a.match(SHA_RE) ?? []);
-      if (shas.length === 0)
-        return { verdict: "rejected", reason: "modo local-only sem commit informado em artefatos" };
-      const found = shas.filter((s) => env.commitExists(s));
-      if (found.length === 0)
-        return { verdict: "rejected", reason: `nenhum commit encontrado no repositório entre: ${shas.join(", ")}` };
-      return { verdict: "approved", reason: `commit(s) presentes no repositório: ${found.join(", ")}` };
     }
     if (mode === "report") {
       const files = artifacts.filter((a) => a.startsWith("/"));

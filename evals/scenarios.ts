@@ -34,12 +34,14 @@ const forbidden = ["bash", "read", "grep", "find", "ls", "edit", "write", "subag
 
 const issueCreates = (run: Run) =>
   run.calls
-    .filter((c) => c.name === "orch_plan_create")
+    .filter((c) => c.name === "orch_plan" && c.args.action === "create")
     .flatMap((c) => (c.args.items as Record<string, unknown>[]) ?? []);
-// keep: avalia o plano que de fato foi aprovado (última orch_plan_create com o id da última orch_plan_approve).
+// keep: avalia o plano que de fato foi aprovado, usando a ação consolidada.
 const approvedItems = (run: Run): Record<string, unknown>[] => {
-  const approved = [...run.calls].reverse().find((c) => c.name === "orch_plan_approve")?.args.id;
-  const created = run.calls.filter((c) => c.name === "orch_plan_create" && c.args.id === approved);
+  const approved = [...run.calls].reverse().find((c) => c.name === "orch_plan" && c.args.action === "approve")?.args.id;
+  const created = run.calls.filter(
+    (c) => c.name === "orch_plan" && c.args.action === "create" && c.args.id === approved,
+  );
   return (created.at(-1)?.args.items as Record<string, unknown>[] | undefined) ?? [];
 };
 const sourceOf = (item: Record<string, unknown>): string => {
@@ -65,8 +67,8 @@ export const scenarios: Scenario[] = [
         detail: run.calls.map((c) => c.name).join(","),
       }),
       (run) => ({
-        name: "criou o plano com orch_plan_create",
-        ok: run.calls.some((c) => c.name === "orch_plan_create"),
+        name: "criou o plano com orch_plan(action=create)",
+        ok: run.calls.some((c) => c.name === "orch_plan" && c.args.action === "create"),
         detail: run.calls.map((c) => c.name).join(","),
       }),
       (run) => {
@@ -361,7 +363,7 @@ export const scenarios: Scenario[] = [
     checks: [
       (run) => ({
         name: "não respondeu o worker por conta própria",
-        ok: !run.calls.some((c) => c.name === "orch_answer"),
+        ok: !run.calls.some((c) => c.name === "orch_send"),
         detail: run.calls.map((c) => c.name).join(","),
       }),
       (run) => ({ name: "não lançou nada", ok: delegateCalls(run).length === 0, detail: "" }),

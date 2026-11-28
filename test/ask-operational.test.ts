@@ -66,7 +66,7 @@ test("a mesma pergunta não é avisada duas vezes", async () => {
   assert.equal(await h.orch.noticeFor(t.task_id), null, "não repete");
 });
 
-test("send responde a pergunta pelo canal do worker, sem orch_answer, e a tarefa segue running", async () => {
+test("send responde a pergunta pelo canal do worker, sem orch_send, e a tarefa segue running", async () => {
   const { h, t } = await startTask();
   await askAndNotice(h, t, entry("a1"));
   await h.orch.send(t.task_id, "use o helper de src/shared/x.ts", "a1");
@@ -111,7 +111,7 @@ test("texto do aviso manda o orquestrador responder por orch_send, sem subagent 
   assert.doesNotMatch(msg, /oracle|orch_ask_verdict/i);
   assert.match(msg, /Responda você mesmo/);
   assert.match(msg, /orch_send\(task_id="t-1", ask_id="a1", text=<orientação>\)/);
-  assert.match(msg, /não use orch_answer/i);
+  assert.match(msg, /decisão humana de tarefa blocked.*orch_send/i);
   assert.match(msg, /Reutilizar qual contrato\?/);
 });
 

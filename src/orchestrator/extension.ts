@@ -261,14 +261,6 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           const state = await fetchPrState(remote, pr.number, pr.owner, pr.name, task.project_path);
           return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
         },
-        commitExists: (sha) => {
-          try {
-            execFileSync("git", ["-C", task.project_path, "cat-file", "-e", `${sha}^{commit}`], { stdio: "ignore" });
-            return true;
-          } catch {
-            return false;
-          }
-        },
         pathExists: (path) => existsSync(path),
       };
       const v = await judgeDone(task.mode ?? "", event.status, event.artifacts, env);

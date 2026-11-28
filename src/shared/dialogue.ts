@@ -103,6 +103,6 @@ export function stopSummary(
     `Diálogo autônomo parado: ${stopReason(d, verdict)} (gasto ${d.spent}/${d.budget}; ${left} restantes).${dropped}`,
     `Tentativas: ${tried || "nenhuma"}.`,
     `Evidência mais recente: ${ask.context.slice(0, HISTORY_CHARS) || "(nenhuma)"}.`,
-    `Decisão necessária: orientar o worker sobre "${ask.question.slice(0, HISTORY_CHARS)}". Responda com orch_answer ou cancele com orch_cancel; nada foi declarado concluído.`,
+    `Decisão necessária: orientar o worker sobre "${ask.question.slice(0, HISTORY_CHARS)}". Responda com orch_send(task_id, text) ou cancele com orch_cancel; nada foi declarado concluído.`,
   ].join(" ");
 }
