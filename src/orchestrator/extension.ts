@@ -389,6 +389,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           ...spec,
           role: spec.role ?? `plano-${planId}`,
           mode: spec.mode as DelegateInput["mode"],
+          auto_merge: plan.auto_merge,
         });
         planStore.launched(planId, item.id, task.task_id);
         emitEvent(eventSink, EVENT_POLICY["plan-launched"], {
@@ -597,13 +598,14 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
     head: string,
     assessment: ReviewAssessment | null,
   ): Promise<void> => {
+    const ticket = ticketFacts(t);
     const result = await requestIntegration(
       {
         repo: `${pr.owner}/${pr.name}`,
         number: pr.number,
         expected_head_sha: head,
-        policy: repoPolicyFor(mergePolicies, `${pr.owner}/${pr.name}`, t.task_id),
-        ticket: ticketFacts(t),
+        policy: repoPolicyFor(mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge),
+        ticket,
         review: { head_sha: head, approved: true, assessment },
       },
       { github: ghMergeGithub(remote, t.project_path), store: integrations },

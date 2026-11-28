@@ -253,7 +253,7 @@ test("caso 4: mudança de API comportamental em arquivo comum escala para L2", (
   const diff = [file("src/orchestrator/api.ts")];
   assert.equal(classifyRisk(diff, authorized()).risk, "L1");
   const r = evaluateMergeGate(gateInput({ diff, review: reviewOf("L2", { category: "contrato público" }) }));
-  assert.equal(r.decision, "manual_approval");
+  assert.equal(r.decision, "eligible");
   assert.equal(r.risk, "L2");
 });
 

@@ -133,15 +133,41 @@ test("sem autorização de auto-merge: manual_approval e nenhum pedido de merge"
   assert.ok(codes(r).includes("no_merge_authorization"));
 });
 
-test("risco L2 (dependência) exige humano: manual_approval", () => {
+test("risco L2 (dependência) com review autenticado e gates verdes permite auto-merge", () => {
   const r = decideIntegration(
-    input({
+    approvedInput({
       ticket: ticket({ allowed_paths: ["src/", "package.json"] }),
       pr: pr({ files: [{ path: "package.json", kind: "modified", additions: 1, deletions: 1 }] }),
     }),
   );
+  assert.equal(r.decision, "merge_requested");
+  assert.ok(r.merge_args);
+});
+
+test("risco L2 sem review autenticado permanece manual", () => {
+  const r = decideIntegration(
+    input({
+      ticket: ticket({ allowed_paths: ["package.json"] }),
+      pr: pr({ files: [{ path: "package.json", kind: "modified", additions: 1, deletions: 1 }] }),
+    }),
+  );
   assert.equal(r.decision, "manual_approval");
-  assert.equal(r.merge_args, null);
+});
+
+test("risco L2 com julgamento humano ou scope drift permanece manual", () => {
+  for (const assessment of [
+    { ...APPROVED_ASSESSMENT, requires_human_judgment: true },
+    { ...APPROVED_ASSESSMENT, scope_drift: true },
+  ]) {
+    const r = decideIntegration(
+      approvedInput({
+        ticket: ticket({ allowed_paths: ["package.json"] }),
+        pr: pr({ files: [{ path: "package.json", kind: "modified", additions: 1, deletions: 1 }] }),
+        review: { head_sha: HEAD, approved: true, assessment },
+      }),
+    );
+    assert.equal(r.decision, "manual_approval");
+  }
 });
 
 test("risco L3 (workflow de CI) exige humano: manual_approval", () => {

@@ -596,14 +596,18 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       description: label,
       parameters: {
         type: "object",
-        properties: { id: { type: "string" } },
+        properties: { id: { type: "string" }, ...(action === "approve" ? { auto_merge: { type: "boolean" } } : {}) },
         required: ["id"],
         additionalProperties: false,
       },
       execute(_id: string, raw: Record<string, unknown>) {
         assertWritable();
         const id = typeof raw.id === "string" ? raw.id : "";
-        const plan = planStore.act(id, action);
+        const plan = planStore.act(
+          id,
+          action,
+          action === "approve" && typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined,
+        );
         const launching = action === "approve" ? launchReady(id) : Promise.resolve();
         return launching.then(() => asText({ id: plan.id, state: planStore.show(id).state }));
       },

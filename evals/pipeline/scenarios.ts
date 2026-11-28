@@ -66,8 +66,8 @@ export const L0_AUTO_MERGE: Scenario = {
 
 export const L2_MANUAL: Scenario = {
   id: "l2-manual",
-  title: "L2 (dependência) exige aprovação humana",
-  expectMerge: false,
+  title: "L2 (dependência) autorizado e revisado permite auto-merge",
+  expectMerge: true,
   files: [edit("package.json")],
   ci: ["SUCCESS"],
   reviews: [OK],

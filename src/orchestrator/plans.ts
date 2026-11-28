@@ -57,6 +57,7 @@ export interface Plan {
   title: string;
   created_at: string;
   state: PlanState;
+  auto_merge: boolean;
   items: PlanItem[];
 }
 
@@ -226,7 +227,7 @@ export class PlanStore {
     renameSync(tmp, path);
   }
 
-  create(id: string, title: string, rawItems: (string | ItemInput)[]): Plan {
+  create(id: string, title: string, rawItems: (string | ItemInput)[], autoMerge = false): Plan {
     if (existsSync(this.file(id))) throw new Error(`plano ${id} já existe`);
     if (rawItems.length === 0) throw new Error("plano sem itens");
     const at = this.now();
@@ -254,7 +255,7 @@ export class PlanStore {
         updated_at: at,
       };
     });
-    const plan: Plan = { id, title, created_at: at, state: "draft", items };
+    const plan: Plan = { id, title, created_at: at, state: "draft", auto_merge: autoMerge, items };
     this.write(plan);
     return plan;
   }
@@ -269,6 +270,7 @@ export class PlanStore {
       item.error ??= null;
       item.delivery ??= null;
       item.scope ??= null;
+      plan.auto_merge ??= false;
     }
     plan.state ??= "draft";
     return plan;
@@ -285,9 +287,10 @@ export class PlanStore {
   ready(plan: Plan): PlanItem[] {
     return readyItems(plan);
   }
-  act(planId: string, action: PlanAction): Plan {
+  act(planId: string, action: PlanAction, autoMerge?: boolean): Plan {
     const plan = this.show(planId);
     plan.state = nextState(plan.state, action);
+    if (action === "approve" && autoMerge !== undefined) plan.auto_merge = autoMerge;
     this.write(plan);
     return plan;
   }
