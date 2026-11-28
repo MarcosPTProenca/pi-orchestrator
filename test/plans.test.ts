@@ -9,6 +9,7 @@ import {
   launchable,
   nextState,
   orphanLaunches,
+  requireIssueSources,
   trackedItems,
 } from "../src/orchestrator/plans.ts";
 
@@ -423,4 +424,19 @@ test("#118: tarefa já atribuída a outro item do plano não é adotada pela ór
   const plan = reservado(fresh());
   const t = { task_id: "t-0a1b2c3d", role: "plano-p", project_path: "/repo/x", created_at: at(T0 + 5_000) };
   assert.equal(findOwnedLaunch(plan.items[0], "p", [t], new Set(["t-0a1b2c3d"])), null);
+});
+
+test("requireIssueSources aceita URLs canônicas GitHub e Plane, recusa ausente ou inválida", () => {
+  const delegate = (source?: string) => ({
+    title: "issue",
+    delegate: { project_path: "/repo", request: "implementar issue", objective: "feito", mode: "report", source },
+  });
+  for (const source of [
+    "https://github.com/acme/repo/issues/2",
+    "https://plane.example/acme/projects/p1/issues/i1",
+    "https://plane.example/acme/browse/ACME-2",
+  ])
+    assert.doesNotThrow(() => requireIssueSources([delegate(source)]));
+  assert.throws(() => requireIssueSources([delegate()]), /GitHub.*Plane/);
+  assert.throws(() => requireIssueSources([delegate("https://example.com/not-an-issue")]), /GitHub.*Plane/);
 });

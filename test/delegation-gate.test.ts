@@ -29,6 +29,29 @@ test("delegação de implementação válida passa o gate", () => {
   assert.equal(checkIssueDelegation(implementation(), "exemplo/herdr"), null);
 });
 
+test("sources Plane canônicas passam e mantêm isolamento de escopo", () => {
+  const projectIssue = "https://plane.example/acme/projects/project-id/issues/issue-id";
+  const browseIssue = "https://plane.example/acme/browse/ACME-224";
+  assert.equal(issueNumberOf(projectIssue), "issue-id");
+  assert.equal(issueNumberOf(browseIssue), "ACME-224");
+  assert.equal(
+    checkIssueDelegation(
+      implementation({
+        source: projectIssue,
+        request: "Implemente a melhoria solicitada.",
+        objective: "Melhoria concluída.",
+      }),
+      "exemplo/herdr",
+    ),
+    null,
+  );
+  assert.match(
+    issueSendScope({ source: projectIssue, mode: "direct-pr" }, "Implemente a issue-id e ACME-225 também.") ?? "",
+    /troca de escopo recusada/,
+  );
+  assert.equal(issueSendScope({ source: browseIssue, mode: "direct-pr" }, "Ajuste a ACME-224."), null);
+});
+
 test("delegação sem origin configurado não compara identidade do repositório", () => {
   assert.equal(checkIssueDelegation(implementation(), null), null);
 });
@@ -80,7 +103,7 @@ test("critérios de aceite ausentes na implementação por issue são recusados"
 
 test("fonte que não é URL canônica de issue é recusada", () => {
   const msg = checkIssueDelegation(implementation({ source: `${REPO}/pull/224` }), "exemplo/herdr");
-  assert.match(msg ?? "", /não é a URL canônica de uma issue/);
+  assert.match(msg ?? "", /não é URL canônica de issue do GitHub ou Plane/);
 });
 
 test("fonte de outro repositório diverge do origin do projeto", () => {
@@ -145,8 +168,10 @@ test("tarefa sem fonte de issue não sofre o gate de envio", () => {
   assert.equal(issueSendScope({ source: null, mode: "direct-pr" }, "Implemente a issue #229."), null);
 });
 
-test("issueNumberOf só aceita URL canônica de issue do GitHub", () => {
+test("issueNumberOf aceita URL canônica GitHub e Plane e recusa formatos inválidos", () => {
   assert.equal(issueNumberOf(`${REPO}/issues/224`), 224);
+  assert.equal(issueNumberOf("https://plane.example/acme/projects/p1/issues/i1"), "i1");
+  assert.equal(issueNumberOf("https://plane.example/acme/browse/ACME-224"), "ACME-224");
   assert.equal(issueNumberOf(`${REPO}/pull/224`), null);
   assert.equal(issueNumberOf(`${REPO}/issues/224/comments`), null);
   assert.equal(issueNumberOf(null), null);
