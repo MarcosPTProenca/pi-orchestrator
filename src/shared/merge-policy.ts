@@ -53,6 +53,7 @@ export interface TicketFacts {
   state: "running" | "done" | "paused" | "cancelled";
   branch: string | null;
   allowed_paths: string[];
+  auto_merge?: boolean;
 }
 
 interface PrFacts {
@@ -383,7 +384,7 @@ export function evaluateMergeGate(input: MergeGateInput): MergeGateResult {
       ),
     );
   }
-  if (finalRisk === "L2" || finalRisk === "L3") {
+  if (finalRisk === "L3") {
     return {
       decision: "manual_approval",
       risk: finalRisk,

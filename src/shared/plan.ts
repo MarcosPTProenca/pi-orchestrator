@@ -65,6 +65,58 @@ export interface ImplementationPlan {
   blockers: string[];
 }
 
+const stringArray = { type: "array", items: { type: "string", minLength: 1 } } as const;
+const objectArray = (properties: Record<string, unknown>) => ({
+  type: "array",
+  items: { type: "object", properties, required: Object.keys(properties), additionalProperties: false },
+});
+
+export const IMPLEMENTATION_PLAN_SCHEMA = {
+  type: "object",
+  properties: {
+    schema_version: { type: "integer", const: PLAN_SCHEMA_VERSION, description: "Versão do formato do plano: 1." },
+    task_id: { type: "string", description: "Preenchido pelo worker; não envie." },
+    attempt_id: { type: "string", description: "Preenchido pelo worker; não envie." },
+    ticket_fingerprint: { type: "string", description: "Preenchido pelo worker; não envie." },
+    base_sha: { type: ["string", "null"], description: "SHA base, preenchido pelo worker." },
+    head_sha: { type: ["string", "null"], description: "SHA atual, preenchido pelo worker." },
+    kind: { type: "string", enum: [...KINDS], description: "Tipo de trabalho." },
+    problem: { type: "string", description: "Problema a resolver." },
+    diagnosis: objectArray({
+      ref: { type: "string", description: "Referência arquivo:linha." },
+      note: { type: "string" },
+    }),
+    approach: { type: "string", description: "Abordagem proposta." },
+    rejected_alternatives: objectArray({ option: { type: "string" }, reason: { type: "string" } }),
+    reproduction: { type: ["string", "null"], description: "Reprodução do bug; null se não se aplica." },
+    test_seams: objectArray({ name: { type: "string" }, boundary: { type: "string" } }),
+    steps: objectArray({
+      id: { type: "string" },
+      action: { type: "string" },
+      files: stringArray,
+      verifies: stringArray,
+      check: { type: "string", description: "Comando verificável, específico e não vago." },
+    }),
+    criteria: objectArray({ id: { type: "string" }, covered_by: stringArray, evidence: { type: "string" } }),
+    expected_tests: stringArray,
+    risks: stringArray,
+    deviations: stringArray,
+    blockers: stringArray,
+  },
+  required: [
+    "schema_version",
+    "kind",
+    "problem",
+    "diagnosis",
+    "approach",
+    "rejected_alternatives",
+    "test_seams",
+    "steps",
+    "criteria",
+  ],
+  additionalProperties: false,
+} as const;
+
 export type ValidationResult = { ok: true; plan: ImplementationPlan } | { ok: false; errors: string[] };
 export type Reuse = { reuse: true; plan: ImplementationPlan } | { reuse: false; reason: string };
 
@@ -237,7 +289,9 @@ export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string
   }
   for (const c of p.criteria) if (!acIds.includes(c.id)) errors.push(`critério desconhecido no plano: ${c.id}`);
 
-  return errors.length > 0 ? { ok: false, errors } : { ok: true, plan: p };
+  return errors.length > 0
+    ? { ok: false, errors: errors.map((error) => `${error} — ajuste o campo indicado no plano e reenvie`) }
+    : { ok: true, plan: p };
 }
 
 export function renderPlanMarkdown(p: ImplementationPlan): string {

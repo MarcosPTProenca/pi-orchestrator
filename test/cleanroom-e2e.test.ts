@@ -299,12 +299,13 @@ test("reviewer duplicado ou aprovação repetida não gera segundo merge", async
   assert.equal(r.terminal, "merged");
 });
 
-test("L2 (dependência) e L3 (CI/permissões) exigem aprovação humana, sem merge", async () => {
-  for (const id of ["l2-manual", "l3-manual"]) {
-    const r = await run(byId(id));
-    assert.equal(r.github.mergeCalls.length, 0, id);
-    assert.ok(r.integrations[0].codes.includes("risk_requires_human"), id);
-  }
+test("L2 autorizado mergeia; L3 sempre exige aprovação humana", async () => {
+  const l2 = await run(byId("l2-manual"));
+  assert.equal(l2.github.mergeCalls.length, 1);
+  assert.equal(l2.terminal, "merged");
+  const l3 = await run(byId("l3-manual"));
+  assert.equal(l3.github.mergeCalls.length, 0);
+  assert.ok(l3.integrations[0].codes.includes("risk_requires_human"));
 });
 
 test("sem autorização do usuário o merge não acontece", async () => {

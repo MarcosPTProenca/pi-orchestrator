@@ -14,6 +14,15 @@ import {
 
 const fresh = () => new PlanStore(mkdtempSync(join(tmpdir(), "plans-")), () => "2026-11-21T00:00:00.000Z");
 
+test("auto_merge do plano pode ser concedido e revogado explicitamente", () => {
+  const s = fresh();
+  const created = s.create("automerge", "Auto merge", ["A"]);
+  assert.equal(created.auto_merge, false);
+  assert.equal(s.act("automerge", "approve", true).auto_merge, true);
+  s.act("automerge", "pause");
+  assert.equal(s.act("automerge", "approve", false).auto_merge, false);
+});
+
 test("cria plano com itens pendentes numerados e lê de volta", () => {
   const s = fresh();
   const p = s.create("fase-2", "Fase 2", ["Ingestão", "Replay"]);

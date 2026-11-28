@@ -200,6 +200,17 @@ const request = (
   review,
 });
 
+test("repoPolicyFor propaga concessão e revogação de auto_merge do ticket", () => {
+  const store = new MergePolicyStore(dir());
+  store.save({ ...defaultMergePolicy(REPO), auto_merge: true });
+  const granted = repoPolicyFor(store, REPO, T_A, true)!;
+  assert.equal(granted.auto_merge, true);
+  assert.deepEqual(granted.authorization, { granted_by: "user", ticket_id: T_A });
+  const revoked = repoPolicyFor(store, REPO, T_A, false)!;
+  assert.equal(revoked.auto_merge, false);
+  assert.deepEqual(revoked.authorization, { granted_by: null, ticket_id: null });
+});
+
 test("política padrão é gravada uma vez e fail-closed: review aprovado não gera merge automático", async () => {
   const pol = new MergePolicyStore(dir());
   const policy = repoPolicyFor(pol, REPO, T_A);

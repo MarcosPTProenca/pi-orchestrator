@@ -47,9 +47,22 @@ export function deliveryFromFix(action: FixAction, taskId: string): DeliveryEven
   }
 }
 
-export function repoPolicyFor(store: MergePolicyStore, repo: string, taskId: string): MergePolicy | null {
+export function repoPolicyFor(
+  store: MergePolicyStore,
+  repo: string,
+  taskId: string,
+  autoMerge?: boolean,
+): MergePolicy | null {
   const base = store.load(repo, null) ?? store.save(defaultMergePolicy(repo));
-  return resolveMergePolicy(base, taskId, null);
+  const ticket =
+    autoMerge === undefined
+      ? null
+      : {
+          ...defaultMergePolicy(repo, taskId),
+          auto_merge: autoMerge,
+          authorization: { granted_by: autoMerge ? ("user" as const) : null, ticket_id: autoMerge ? taskId : null },
+        };
+  return resolveMergePolicy(base, taskId, ticket);
 }
 
 export function ticketFor(taskId: string): TicketFacts {
@@ -59,6 +72,20 @@ export function ticketFor(taskId: string): TicketFacts {
 export function ticketFacts(t: TaskRecord): TicketFacts {
   const state: TicketFacts["state"] = t.status === "cancelled" ? "cancelled" : t.status === "done" ? "done" : "running";
   let allowed_paths: string[] = [];
+  let auto_merge: boolean | undefined;
+  try {
+    const rawTicket: unknown = JSON.parse(readFileSync(join(t.task_dir, "ticket.json"), "utf8"));
+    if (
+      typeof rawTicket === "object" &&
+      rawTicket !== null &&
+      "task_id" in rawTicket &&
+      rawTicket.task_id === t.task_id &&
+      "auto_merge" in rawTicket &&
+      typeof rawTicket.auto_merge === "boolean"
+    ) {
+      auto_merge = rawTicket.auto_merge;
+    }
+  } catch {}
   try {
     const plan: unknown = JSON.parse(readFileSync(join(t.task_dir, "implementation-plan.json"), "utf8"));
     if (
@@ -84,7 +111,13 @@ export function ticketFacts(t: TaskRecord): TicketFacts {
       ];
     }
   } catch {}
-  return { id: t.task_id, state, branch: t.branch ?? null, allowed_paths };
+  return {
+    id: t.task_id,
+    state,
+    branch: t.branch ?? null,
+    allowed_paths,
+    ...(auto_merge === undefined ? {} : { auto_merge }),
+  };
 }
 
 const WORKER_FIXABLE = new Set(["draft", "pr_without_issue"]);

@@ -94,6 +94,12 @@ test("CI infra/flaky é sinalizado sem acionar worker nem consumir tentativas", 
   assert.equal(r.github.mergeCalls.length, 0);
 });
 
+test("auto-merge L2 autorizado e revisado mergeia após confirmação do GitHub", async () => {
+  const r = await run(S.L2_MANUAL);
+  assert.equal(r.terminal, "merged");
+  assert.equal(r.github.mergeCalls.length, 1);
+});
+
 test("auto-merge L0 autorizado mergeia após confirmação do GitHub", async () => {
   const r = await run(S.L0_AUTO_MERGE);
   assert.equal(r.terminal, "merged");
@@ -109,7 +115,6 @@ test("auto-merge L1 autorizado mergeia somente o head que tem review aprovado", 
 });
 
 const STOPS: [Scenario, string][] = [
-  [S.L2_MANUAL, "risk_requires_human"],
   [S.L3_MANUAL, "risk_requires_human"],
   [S.NO_POLICY, "policy_unavailable"],
   [S.NO_AUTHORIZATION, "no_merge_authorization"],
