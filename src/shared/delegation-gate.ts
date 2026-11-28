@@ -2,7 +2,26 @@ import type { DelegateInput } from "./task.ts";
 
 // keep: gate determinístico do contrato de issue (#240). Confere forma do contrato e cues explícitos; ambiguidade semântica além disso não é pega aqui.
 // shortcut: cues de seleção são lista fixa de palavras, sem análise semântica, e a troca de escopo recusa qualquer issue citada; subir para revisão independente (oracle) se um pedido ambíguo passar ou se orientação legítima que cita dependência for bloqueada.
-const ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/i;
+const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/i;
+const PLANE_PROJECT_ISSUE_URL = /^https:\/\/([^/]+)\/([^/]+)\/projects\/([^/]+)\/issues\/([^/]+)$/i;
+const PLANE_BROWSE_ISSUE_URL = /^https:\/\/([^/]+)\/([^/]+)\/browse\/([A-Z][A-Z0-9]*-\d+)$/i;
+function issueIdentity(source: string | null | undefined): string | null {
+  const value = (source ?? "").trim();
+  const github = GITHUB_ISSUE_URL.exec(value);
+  if (github) return github[3];
+  const project = PLANE_PROJECT_ISSUE_URL.exec(value);
+  if (project) return project[4];
+  const browse = PLANE_BROWSE_ISSUE_URL.exec(value);
+  return browse ? browse[3].toUpperCase() : null;
+}
+function issueRefs(text: string): Set<string> {
+  const clean = text.replace(NOT_ISSUE, " ");
+  const refs = new Set<string>();
+  for (const m of clean.matchAll(/\/issues\/([^/\s?#]+)/g)) refs.add(m[1]);
+  for (const m of clean.matchAll(/#(\d+)\b/g)) refs.add(m[1]);
+  for (const m of clean.matchAll(/\b([A-Z][A-Z0-9]*-\d+)\b/gi)) refs.add(m[1].toUpperCase());
+  return refs;
+}
 const ISSUE_WORD = /\bissues?\b/i;
 const SELECTION =
   /\b(quais|qual|identific\w*|escolh\w*|selecion\w*|sele[cç]\w*|todas (as|os)|todos os|as issues|das issues|nas issues|issues? (visuais|pendentes|abertas|restantes))\b/i;
@@ -24,22 +43,14 @@ export function publicationConflict(input: Pick<DelegateInput, "mode" | "constra
   return `delegação recusada antes do lançamento: a restrição "${blocking.join('", "')}" proíbe commit, push ou PR, mas o modo direct-pr exige publicação. Para manter a restrição, delegue em modo report (pesquisa, sem publicação); para publicar, remova a restrição. Nada foi lançado.`;
 }
 
-export function issueNumberOf(source: string | null | undefined): number | null {
-  const m = ISSUE_URL.exec((source ?? "").trim());
-  return m ? Number(m[3]) : null;
+export function issueNumberOf(source: string | null | undefined): number | string | null {
+  const id = issueIdentity(source);
+  return id === null ? null : /^\d+$/.test(id) ? Number(id) : id;
 }
 
 function repoOfIssue(source: string): string | null {
-  const m = ISSUE_URL.exec(source.trim());
+  const m = GITHUB_ISSUE_URL.exec(source.trim());
   return m ? `${m[1]}/${m[2]}`.toLowerCase() : null;
-}
-
-function issueRefs(text: string): Set<number> {
-  const clean = text.replace(NOT_ISSUE, " ");
-  const found = new Set<number>();
-  for (const m of clean.matchAll(/\/issues\/(\d+)/g)) found.add(Number(m[1]));
-  for (const m of clean.matchAll(/#(\d+)\b/g)) found.add(Number(m[1]));
-  return found;
 }
 
 export function repoFromRemote(url: string): string | null {
@@ -55,13 +66,13 @@ export function isIssueWork(input: Pick<DelegateInput, "mode" | "source" | "requ
 export function checkIssueDelegation(input: DelegateInput, originRepo: string | null): string | null {
   if (!isIssueWork(input)) return null;
   const problems: string[] = [];
-  const own = issueNumberOf(input.source);
+  const own = issueIdentity(input.source);
   const source = input.source?.trim() ?? "";
   if (own === null) {
     problems.push(
       source === ""
-        ? "source ausente: informe a URL da issue (https://github.com/<dono>/<repo>/issues/<n>)"
-        : `source (${source}) não é a URL canônica de uma issue: use https://github.com/<dono>/<repo>/issues/<n>`,
+        ? "source ausente: informe a URL canônica da issue no GitHub (/issues/<n>) ou Plane (/projects/<id>/issues/<id> ou /browse/<KEY>-<N>)"
+        : `source (${source}) não é URL canônica de issue do GitHub ou Plane: use GitHub (/issues/<n>) ou Plane (/projects/<id>/issues/<id> ou /browse/<KEY>-<N>)`,
     );
   } else {
     const others = [...issueRefs(`${input.request}\n${input.objective ?? ""}`)].filter((n) => n !== own);
@@ -87,7 +98,7 @@ export function issueSendScope(
   task: { source: string | null | undefined; mode: string | null | undefined },
   text: string,
 ): string | null {
-  const own = issueNumberOf(task.source);
+  const own = issueIdentity(task.source);
   if (own === null) return null;
   const others = [...issueRefs(text)].filter((n) => n !== own);
   if (others.length === 0) return null;

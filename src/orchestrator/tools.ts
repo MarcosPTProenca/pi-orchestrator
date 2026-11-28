@@ -66,7 +66,7 @@ const DELEGATE_ITEM = {
       items: { type: "string" },
       description: "Restrições do usuário, copiadas. Ex.: não tocar em outros arquivos.",
     },
-    source: { type: "string", description: "URL da PR ou issue, quando houver." },
+    source: { type: "string", description: "URL canônica de PR ou issue do GitHub ou Plane, quando houver." },
     branch: { type: "string", description: "Branch de trabalho. Omitida: o worker descobre a da PR citada." },
     acceptance: {
       type: "array",
@@ -442,7 +442,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
             properties: {
               id: { type: "string" },
               title: { type: "string" },
-              source: { type: "string", description: "URL canônica da issue publicada no GitHub." },
+              source: { type: "string", description: "URL canônica da issue publicada no GitHub ou Plane." },
               parent_fingerprint: { type: "string" },
               what: { type: "string" },
               requirements: { type: "array", items: { type: "string" } },
@@ -514,7 +514,10 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
                       objective: { type: "string" },
                       mode: { type: "string", enum: ["report", "direct-pr", "design"] },
                       model: { type: "string" },
-                      source: { type: "string", description: "URL da issue de origem (obrigatória)" },
+                      source: {
+                        type: "string",
+                        description: "URL canônica da issue de origem no GitHub ou Plane (obrigatória)",
+                      },
                       branch: { type: "string" },
                       acceptance: {
                         type: "array",
