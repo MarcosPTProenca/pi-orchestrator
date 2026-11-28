@@ -93,6 +93,60 @@ test("projeto sem scripts oficiais falha na delegação, não no worker", async 
   assert.equal(h.herdr.opsOf("createTab").length, 0);
 });
 
+test("delegação deriva validações de manifests não-Node e combina comandos poliglotas", async () => {
+  const cases = [
+    { name: "Rust", files: { "Cargo.toml": "[package]\nname = 'x'\n" }, commands: ["cargo test"] },
+    {
+      name: "Python com uv",
+      files: { "pyproject.toml": "[tool.pytest.ini_options]\n", "uv.lock": "version = 1\n" },
+      commands: ["uv run pytest"],
+    },
+    { name: "Python sem uv", files: { "pytest.ini": "[pytest]\n" }, commands: ["pytest"] },
+    { name: "Python setup.cfg", files: { "setup.cfg": "[tool:pytest]\n" }, commands: ["pytest"] },
+    { name: "Go", files: { "go.mod": "module example\n" }, commands: ["go test ./..."] },
+    { name: "Makefile", files: { Makefile: "test:\n\ttrue\n" }, commands: ["make test"] },
+    {
+      name: "poliglota",
+      files: {
+        "package.json": JSON.stringify({ scripts: { test: "node --test" } }),
+        "Cargo.toml": "[package]\n",
+        "go.mod": "module example\n",
+      },
+      commands: ["npm test", "cargo test", "go test ./..."],
+    },
+  ];
+  for (const item of cases) {
+    const h = makeHarness();
+    realProject(h);
+    rmSync(join(h.project, "package.json"));
+    for (const [name, contents] of Object.entries(item.files)) writeFileSync(join(h.project, name), contents);
+    const task = await h.orch.delegate(delegateInput(h.project));
+    const ticket = parseExecutionTicket(JSON.parse(readFileSync(join(task.task_dir, TICKET_FILE), "utf8")));
+    assert.deepEqual(ticket.validation.commands, item.commands, item.name);
+  }
+});
+
+test("report e design sem manifests recebem política de validação vazia", async () => {
+  for (const mode of ["report", "design"] as const) {
+    const h = makeHarness();
+    realProject(h);
+    rmSync(join(h.project, "package.json"));
+    const task = await h.orch.delegate(delegateInput(h.project, { mode }));
+    const ticket = parseExecutionTicket(JSON.parse(readFileSync(join(task.task_dir, TICKET_FILE), "utf8")));
+    assert.deepEqual(ticket.validation.commands, []);
+  }
+});
+
+test("direct-pr sem manifests reconhecidos lista os manifests procurados", async () => {
+  const h = makeHarness();
+  realProject(h);
+  rmSync(join(h.project, "package.json"));
+  await assert.rejects(
+    h.orch.delegate(delegateInput(h.project)),
+    /Cargo\.toml.*pyproject\.toml.*pytest\.ini.*setup\.cfg.*go\.mod.*Makefile.*package\.json/,
+  );
+});
+
 test("worker consome o ticket gerado pela delegação real e exige plano", async () => {
   const h = makeHarness();
   realProject(h);

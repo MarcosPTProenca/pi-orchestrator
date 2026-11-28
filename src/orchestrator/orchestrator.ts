@@ -112,9 +112,27 @@ function ticketForDelegate(
     }
   })();
   const pkg = join(input.project_path, "package.json");
-  const manifest = existsSync(pkg)
-    ? (JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, string> })
-    : {};
+  const hasPackage = existsSync(pkg);
+  const manifest = hasPackage ? (JSON.parse(readFileSync(pkg, "utf8")) as { scripts?: Record<string, string> }) : {};
+  const hasCargo = existsSync(join(input.project_path, "Cargo.toml"));
+  const hasPytest = ["pyproject.toml", "pytest.ini", "setup.cfg"].some((name) =>
+    existsSync(join(input.project_path, name)),
+  );
+  const hasGo = existsSync(join(input.project_path, "go.mod"));
+  const makefile = join(input.project_path, "Makefile");
+  const hasMakeTest = existsSync(makefile) && /^test\s*:/m.test(readFileSync(makefile, "utf8"));
+  const detected = hasPackage || hasCargo || hasPytest || hasGo || hasMakeTest;
+  const additional = [
+    ...(hasCargo ? ["cargo test"] : []),
+    ...(hasPytest ? [existsSync(join(input.project_path, "uv.lock")) ? "uv run pytest" : "pytest"] : []),
+    ...(hasGo ? ["go test ./..."] : []),
+    ...(hasMakeTest ? ["make test"] : []),
+  ];
+  const allowEmpty = input.mode === "report" || input.mode === "design";
+  if (!detected && !allowEmpty)
+    throw new Error(
+      "validation sem comandos oficiais; manifests procurados: Cargo.toml, pyproject.toml, pytest.ini, setup.cfg, go.mod, Makefile (alvo test:), package.json",
+    );
   return toExecutionTicket(
     { ...input, model: model ?? undefined },
     {
@@ -123,7 +141,7 @@ function ticketForDelegate(
       report_path: ids.reportPath,
       base_sha: head,
       head_sha: null,
-      validation: validationFromScripts(manifest.scripts ?? {}),
+      validation: validationFromScripts(manifest.scripts ?? {}, additional, allowEmpty),
     },
   );
 }

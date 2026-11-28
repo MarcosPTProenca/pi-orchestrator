@@ -128,7 +128,7 @@ export function toExecutionTicket(
     clarification: ready ? null : `sem critérios de aceite verificáveis para o modo ${pack.mode}: informe acceptance`,
     acceptance: criteria ?? [],
     artifacts: { report_path: ctx.report_path },
-    validation: parseValidationPolicy(ctx.validation),
+    validation: parseValidationPolicy(ctx.validation, pack.mode !== "direct-pr"),
   });
 }
 
@@ -162,13 +162,14 @@ function sameList(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
-export function parseValidationPolicy(raw: unknown): ValidationPolicy {
+export function parseValidationPolicy(raw: unknown, allowEmpty = false): ValidationPolicy {
   const o = obj(raw, "validation");
   if (o.schema_version !== POLICY_SCHEMA_VERSION) {
     throw new Error(`versão de schema incompatível: ${String(o.schema_version)} (esperado ${POLICY_SCHEMA_VERSION})`);
   }
   const commands = strList(o, "commands").map((c) => c.trim());
-  if (commands.length === 0 || commands.some((c) => c === "")) throw new Error("validation sem comandos oficiais");
+  if ((!allowEmpty && commands.length === 0) || commands.some((c) => c === ""))
+    throw new Error("validation sem comandos oficiais");
   const exceptions = (Array.isArray(o.exceptions) ? o.exceptions : []).map((e) => {
     const ex = obj(e, "exceção");
     const check = text(ex, "check");
@@ -179,11 +180,19 @@ export function parseValidationPolicy(raw: unknown): ValidationPolicy {
   return { schema_version: POLICY_SCHEMA_VERSION, commands, exceptions };
 }
 
-export function validationFromScripts(scripts: Record<string, string | undefined>): ValidationPolicy {
-  const commands = SCRIPT_CHECKS.filter((name) => scripts[name]).map((name) =>
-    name === "test" ? "npm test" : `npm run ${name}`,
+export function validationFromScripts(
+  scripts: Record<string, string | undefined>,
+  additionalCommands: string[] = [],
+  allowEmpty = false,
+): ValidationPolicy {
+  const commands = [
+    ...SCRIPT_CHECKS.filter((name) => scripts[name]).map((name) => (name === "test" ? "npm test" : `npm run ${name}`)),
+    ...additionalCommands,
+  ];
+  return parseValidationPolicy(
+    { schema_version: POLICY_SCHEMA_VERSION, commands: [...new Set(commands)], exceptions: [] },
+    allowEmpty,
   );
-  return parseValidationPolicy({ schema_version: POLICY_SCHEMA_VERSION, commands, exceptions: [] });
 }
 
 export function parseExecutionTicket(raw: unknown): ExecutionTicket {
@@ -245,6 +254,6 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
     clarification,
     acceptance,
     artifacts: { report_path: text(artifacts, "report_path") },
-    validation: parseValidationPolicy(o.validation),
+    validation: parseValidationPolicy(o.validation, mode !== "direct-pr"),
   });
 }
