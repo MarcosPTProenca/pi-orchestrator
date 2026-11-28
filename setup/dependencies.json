@@ -2,7 +2,7 @@
   "schema": 1,
   "profiles": {
     "minimal": "report sem Oracle, sem Matt Pocock e sem reviewer; basta para tarefas report",
-    "complete": "Oracle (pi-subagents), skills Matt Pocock, reviewer de PR e gh; necessário para direct-pr e design"
+    "complete": "reviewer de PR e gh; Oracle e skills pessoais são opcionais"
   },
   "dependencies": [
     {
@@ -64,25 +64,25 @@
         "integrity": "sha512-Hc7GT36HTU1IsT/MPQbxnqmA90G1tfWJMFrxZ6ISURadGaIx7uad/qzkwL4epgBYRUMB7KOB9r+8k8YhXKP1lw==",
         "packageDir": ".pi/agent/npm/node_modules/pi-subagents"
       },
-      "requiredIn": ["complete"],
+      "requiredIn": [],
       "origin": "https://registry.npmjs.org/pi-subagents/-/pi-subagents-0.88.0.tgz (integridade do package-lock local); licença MIT",
-      "fix": "em ~/.pi/agent/settings.json, troque \"npm:pi-subagents\" por \"npm:pi-subagents@0.88.0\" e rode o Pi para reinstalar; o doctor não edita settings"
+      "fix": "opcional: fixe npm:pi-subagents@0.88.0 nas settings pessoais do Pi para habilitar Oracle e pesquisa"
     },
     {
       "id": "skill-implement",
-      "label": "skill implement",
+      "label": "skill implement (pessoal)",
       "check": { "type": "file", "path": ".pi/agent/skills/implement/SKILL.md" },
-      "requiredIn": ["complete"],
-      "origin": "skill pessoal em ~/.pi/agent/skills (origem sem pin; NOT VERIFIED)",
-      "fix": "instale a skill implement no seu ~/.pi/agent/skills (fora do repo) e confirme o arquivo SKILL.md"
+      "requiredIn": [],
+      "origin": "skill pessoal opcional em ~/.pi/agent/skills (origem sem pin; NOT VERIFIED)",
+      "fix": "opcional: instale a skill implement no seu ~/.pi/agent/skills"
     },
     {
       "id": "skills-matt-pocock",
-      "label": "skills Matt Pocock (tdd)",
+      "label": "skills Matt Pocock (pessoais)",
       "check": { "type": "file", "path": ".pi/agent/skills/tdd/SKILL.md" },
-      "requiredIn": ["complete"],
-      "origin": "NOT VERIFIED: sem repositório git nem licença conferidos; não copiar nem redistribuir",
-      "fix": "instale as skills a partir de uma origem pinada e com licença verificada; até lá, o perfil completo fica incompleto"
+      "requiredIn": [],
+      "origin": "skill pessoal opcional (origem sem pin; NOT VERIFIED)",
+      "fix": "opcional: instale as skills a partir de uma origem pinada e com licença verificada"
     },
     {
       "id": "reviewer-pr",

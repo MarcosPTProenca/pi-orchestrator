@@ -86,7 +86,7 @@ test("manifesto: cada dependência tem origem e comando de correção", () => {
   for (const d of manifest.dependencies) {
     assert.ok(d.origin.length > 0, d.id);
     assert.ok(d.fix.length > 0, d.id);
-    assert.ok(d.requiredIn.length > 0, d.id);
+    assert.ok(Array.isArray(d.requiredIn), d.id);
   }
 });
 
@@ -102,12 +102,23 @@ test("perfil minimal com requisitos básicos: pronto, sem Oracle nem Matt", () =
   assert.equal(byId(report, "pi").status, "ready");
 });
 
-test("perfil completo sem extras: pi-subagents e skill Matt viram missing com correção", () => {
-  const report = runDoctor(manifest, fakeProbe({ hide: [`${HOME}/.pi/agent/skills/tdd/SKILL.md`] }), complete);
-  assert.ok(report.missing >= 1);
-  assert.equal(byId(report, "pi-subagents").status, "missing");
-  assert.match(byId(report, "pi-subagents").fix, /npm:pi-subagents@0.88.0/);
-  assert.equal(byId(report, "skills-matt-pocock").status, "missing");
+test("perfil completo funciona sem setup pessoal em ~/.pi/agent", () => {
+  const report = runDoctor(
+    manifest,
+    fakeProbe({ hide: [`${HOME}/.pi/agent/skills/implement/SKILL.md`, `${HOME}/.pi/agent/skills/tdd/SKILL.md`] }),
+    complete,
+  );
+  assert.equal(
+    report.missing,
+    0,
+    report.results
+      .filter((r) => r.status === "missing")
+      .map((r) => r.id)
+      .join(", "),
+  );
+  assert.equal(byId(report, "pi-subagents").status, "optional");
+  assert.equal(byId(report, "skill-implement").status, "optional");
+  assert.equal(byId(report, "skills-matt-pocock").status, "optional");
 });
 
 test("gh ausente no perfil minimal: optional, não bloqueia; no completo: missing", () => {
@@ -138,10 +149,10 @@ test("node abaixo de 22.18: missing", () => {
   assert.equal(byId(runDoctor(manifest, fakeProbe({ nodeVersion: "22.17.0" }), "minimal"), "node").status, "missing");
 });
 
-test("pi-subagents com spec sem versão em settings: missing mesmo com pacote instalado", () => {
+test("pi-subagents sem versão fixada é opcional no perfil complete", () => {
   const probe = fakeProbe({ files: pinnedFiles(["npm:pi-subagents"]) });
   const r = byId(runDoctor(manifest, probe, complete), "pi-subagents");
-  assert.equal(r.status, "missing");
+  assert.equal(r.status, "optional");
   assert.match(r.detail, /sem versão fixada/);
 });
 
@@ -158,7 +169,7 @@ test("pi-subagents com integridade divergente: missing e detalhe diz diverge", (
     packages: { "node_modules/pi-subagents": { integrity: "sha512-outro" } },
   });
   const r = byId(runDoctor(manifest, fakeProbe({ files }), complete), "pi-subagents");
-  assert.equal(r.status, "missing");
+  assert.equal(r.status, "optional");
   assert.match(r.detail, /diverge/);
 });
 
