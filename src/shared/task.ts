@@ -18,6 +18,7 @@ export interface DelegateInput {
   dialogue_budget?: number;
   acceptance?: string[];
   allowed_tools?: string[];
+  auto_merge?: boolean;
 }
 
 export interface WatchEvent {

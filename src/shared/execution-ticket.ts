@@ -29,6 +29,7 @@ export interface TicketContext {
 
 export interface ExecutionTicket {
   schema_version: number;
+  auto_merge?: boolean;
   task_id: string;
   attempt_id: string;
   head_sha: string | null;
@@ -91,7 +92,7 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function toExecutionTicket(
-  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[] },
+  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[]; auto_merge?: boolean },
   ctx: TicketContext,
 ): ExecutionTicket {
   const pack = buildIntake(input);
@@ -103,6 +104,7 @@ export function toExecutionTicket(
   if (badRelease) throw new Error(badRelease);
   return deepFreeze({
     schema_version: TICKET_SCHEMA_VERSION,
+    ...(typeof input.auto_merge === "boolean" ? { auto_merge: input.auto_merge } : {}),
     task_id: ctx.task_id,
     attempt_id: ctx.attempt_id,
     head_sha: ctx.head_sha ?? null,
@@ -196,6 +198,8 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
   const authority = obj(o.authority, "authority");
   const artifacts = obj(o.artifacts, "artifacts");
   const status = text(o, "status");
+  if (o.auto_merge !== undefined && typeof o.auto_merge !== "boolean")
+    throw new Error("auto_merge precisa ser booleano");
   if (status !== "ready" && status !== "needs_clarification") throw new Error(`status inválido: ${status}`);
   const acceptance = (Array.isArray(o.acceptance) ? o.acceptance : []).map((a) => {
     const c = obj(a, "acceptance");
@@ -219,6 +223,7 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
   }
   return deepFreeze({
     schema_version: TICKET_SCHEMA_VERSION,
+    ...(typeof o.auto_merge === "boolean" ? { auto_merge: o.auto_merge } : {}),
     task_id: text(o, "task_id"),
     attempt_id: text(o, "attempt_id"),
     head_sha: optText(o, "head_sha"),
