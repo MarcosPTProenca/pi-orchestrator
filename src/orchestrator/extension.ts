@@ -69,6 +69,7 @@ import {
   scopeOwnerDir,
 } from "../shared/lock.ts";
 import { registerOrchestratorTools } from "./tools.ts";
+import { createLifecycle } from "./lifecycle.ts";
 import { ORCHESTRATOR_ROLE } from "./prompts.ts";
 import {
   askMessageFor,
@@ -120,10 +121,12 @@ function readFailedCheckLog(runId: number | undefined, cwd: string, remote: stri
 }
 
 export default function orchestratorExtension(pi: ExtensionAPI): void {
-  const eventSink: EventSink = {
+  // keep: #300 — depois de session_shutdown, nenhum callback em voo fala com o pi antigo.
+  const lifecycle = createLifecycle();
+  const eventSink: EventSink = lifecycle.guardSink({
     sendMessage: (msg, opts) => pi.sendMessage(msg, opts),
     appendEntry: (type, data) => pi.appendEntry(type, data),
-  };
+  });
   pi.registerEntryRenderer(UI_ENTRY, (entry) => {
     const text = (entry.data as { content?: string } | undefined)?.content ?? "";
     return { render: () => text.split("\n"), invalidate: () => {} };
@@ -215,7 +218,8 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
   const notices = new NoticeBatcher<{ key: string; text: string; event: WatchEvent }>(
     Number(process.env.PI_ORCH_NOTICE_WINDOW_MS ?? 5000),
     (batch) => {
-      pi.sendMessage(
+      if (!lifecycle.canDeliver()) return;
+      eventSink.sendMessage(
         {
           customType: "orch-event",
           content: batch.map((b) => b.text).join("\n\n---\n\n"),
@@ -260,6 +264,25 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           }).trim();
           const state = await fetchPrState(remote, pr.number, pr.owner, pr.name, task.project_path);
           return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
+        },
+        remoteBranchCheck: (branch, sha) => {
+          const remote = execFileSync("git", ["remote", "get-url", "origin"], {
+            cwd: task.project_path,
+            encoding: "utf8",
+          }).trim();
+          const refs = execFileSync("git", ["ls-remote", remote, `refs/heads/${branch}`], {
+            cwd: task.project_path,
+            encoding: "utf8",
+            timeout: 15_000,
+          }).trim();
+          const actual = refs.split(/\s+/)[0] ?? "";
+          return Promise.resolve({
+            ok: actual === sha,
+            line:
+              actual === sha
+                ? `Branch ${branch} publicada em ${sha}.`
+                : `Branch ${branch} remota aponta para ${actual || "nenhum commit"}, esperado ${sha}.`,
+          });
         },
         pathExists: (path) => existsSync(path),
       };
@@ -686,17 +709,19 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
         const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
         const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
         const headline = taskHeadline(t, source, `PR #${pr.number} mergeada`);
-        pi.sendMessage(
-          {
+        if (plan.length > 0) {
+          emitEvent(eventSink, EVENT_POLICY["pr-merged-with-plan"], {
             customType: "orch-event",
-            content:
-              plan.length > 0
-                ? `${headline} ${closed}.${planLine}`
-                : `${headline} ${closed}. Confira se há próximo passo e diga ao usuário.`,
+            content: `${headline} ${closed}.${planLine}`,
             display: true,
-          },
-          { triggerTurn: plan.length === 0 && wakesLlm(EVENT_POLICY["pr-merged-no-plan"]) },
-        );
+          });
+        } else {
+          emitEvent(eventSink, EVENT_POLICY["pr-merged-no-plan"], {
+            customType: "orch-event",
+            content: `${headline} ${closed}. Confira se há próximo passo e diga ao usuário.`,
+            display: true,
+          });
+        }
       } catch (err) {
         mergeNotices.release(noticeKey);
         throw err;
@@ -942,6 +967,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", () => {
+    lifecycle.dispose();
     for (const left of notices.drain()) orch.reopenNotice(left.event.task_id);
     if (owner && !dryRun && ownerDir) releaseOwnership(ownerDir);
     hookHandle?.close();

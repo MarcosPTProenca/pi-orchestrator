@@ -5,7 +5,7 @@ import type { DeliveryEvent, DeliveryName } from "./delivery.ts";
 export const ITEM_STATUSES = ["pending", "in_progress", "pr_open", "merged", "done", "blocked"] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 
-const MODES = ["report", "direct-pr", "design"] as const;
+const MODES = ["report", "direct-pr", "direct-push", "design"] as const;
 
 export interface PlanDelegate {
   project_path: string;
@@ -206,8 +206,10 @@ export function requireIssueSources(items: (string | ItemInput)[]): void {
       );
     // keep: direct-pr gera ticket.json e o gate de contrato exige critérios; report segue sem eles (#255).
     const criteria = raw.delegate.acceptance;
-    if (raw.delegate.mode === "direct-pr" && (!criteria || criteria.length === 0))
-      throw new Error(`item ${i + 1}: delegate.acceptance obrigatório em direct-pr: critérios verificáveis da issue`);
+    if (["direct-pr", "direct-push"].includes(raw.delegate.mode) && (!criteria || criteria.length === 0))
+      throw new Error(
+        `item ${i + 1}: delegate.acceptance obrigatório em ${raw.delegate.mode}: critérios verificáveis da issue`,
+      );
   });
 }
 

@@ -70,7 +70,7 @@ O fluxo é `PLAN → IMPLEMENT/TDD → PR → FRESH REVIEW → FIX → MERGE`. C
 
 1. **PLAN.** O worker registra o plano com `orch_submit_plan` antes de editar; plano sem critério ou diagnóstico verificável é recusado. Você também pode entregar um plano pronto (`orch_plan(action="create")`, em rascunho) e aprová-lo com `orch_plan(action="approve")`. _Implementado e testado._
 2. **IMPLEMENT/TDD.** Para cada test seam, o worker roda o teste antes e depois da correção e registra `orch_mark_tdd` como `red` e `green`; o exit code é medido pela ferramenta. _Implementado; o harness do pipeline confere a evidência._
-3. **PR.** No modo `direct-pr`, o worker cria a branch, commita, faz push e abre a PR. O `orch_report` `done` precisa trazer a PR em `artifacts`, e o orquestrador confere no GitHub se ela é mergeável e está com checks verdes. _Implementado e testado._
+3. **Publicação.** No modo `direct-pr`, o worker cria a branch, commita, faz push e abre a PR; no modo `direct-push`, publica branch e commit sem abrir PR. `direct-push` só é aprovado quando a branch remota aponta para o commit publicado, e valida `execution-evidence.json` quando há `ticket.json`. _Implementado e testado._
 4. **FRESH REVIEW.** O hook `pr-review` (`src/pr-review/hook.ts`, carregado por `-e` nos workers) dispara ao abrir ou atualizar a PR. Ele roda o revisor headless, somente leitura (`pi -p`, `src/shared/review.ts`), e grava o veredito em `<estado>/reviews/<pr>/<sha>.json`, fora do alcance das ferramentas do worker. `checkPr` lê só o veredito do head atual, e o fix loop e o merge gate o consomem. _Limite aceito: o worker roda como o mesmo usuário de SO e tem bash; a proteção é por ferramenta e por gate de comando, não criptográfica (ver `src/shared/review-verdict.ts`). Testado com fakes; o revisor real com modelos e GitHub não foi exercitado (NOT RUN)._
 5. **FIX.** CI vermelho reabre a correção no mesmo branch (`orch_fix_red_prs` e o fix loop). _Implementado e testado._
 6. **MERGE.** Só com a política de auto-merge descrita abaixo. _Gate implementado e testado com fakes; nenhuma tool do runtime o chama, então nenhum merge automático acontece hoje._
@@ -106,6 +106,7 @@ Cada tarefa recebe um ticket de execução (`src/shared/execution-ticket.ts`) co
 
 - `report` e `design`: leem e relatam. Não executam plano nem integram.
 - `direct-pr`: executam o plano e integram, nas ações `create_branch`, `commit`, `push` e `open_pr`.
+- `direct-push`: executam o plano e publicam branch/commit, nas ações `create_branch`, `commit` e `push`; não podem abrir PR.
 - Merge nunca é ação do worker. O texto que o worker recebe diz que nenhuma autoridade de merge é concedida por ele. O review fresh é somente leitura: não edita, não commita, não faz push nem merge.
 - A decisão do gate (`decideIntegration`) não executa nada. `requestIntegration` pede `gh pr merge --auto` só quando a decisão é `merge_requested`, e hoje só o harness o chama.
 
@@ -114,7 +115,7 @@ Cada tarefa recebe um ticket de execução (`src/shared/execution-ticket.ts`) co
 O worker não herda as ferramentas nem os servidores MCP do usuário. O lançamento (`src/orchestrator/orchestrator.ts`) passa `--tools` com a lista do modo (`src/shared/worker-tools.ts`):
 
 - `report` e `design`: `read`, `bash`, `grep`, `find`, `ls`.
-- `direct-pr`: as acima mais `edit` e `write`.
+- `direct-pr` e `direct-push`: as acima mais `edit` e `write`.
 - Em todos os modos, os contratos `orch_report`, `orch_mark_tdd` e `orch_submit_plan`.
 - Nenhum servidor MCP. Sem liberação, o lançamento usa `--no-mcp`. `codemode` e `subagent` ficam fora da lista de ferramentas. As skills globais continuam carregadas: esta política não as restringe (`--no-skills` não foi aplicado).
 
@@ -233,27 +234,28 @@ Cada aviso tem um canal. `emitEvent` (`src/policy/event-policy.ts`) decide:
 
 Avisos de decisão e conclusão são confirmados como entregues só depois do envio. Se o processo cair antes, o aviso pendente é reenviado no próximo início da sessão (`delivery_pending`, em `src/orchestrator/orchestrator.ts`).
 
-| Evento (`EVENT_POLICY`) | Classe    | Canal            | Origem no código                        | Por quê                                               |
-| ----------------------- | --------- | ---------------- | --------------------------------------- | ----------------------------------------------------- |
-| `worker-question`       | decisão   | contexto + turno | webhook/sweep → `announce` → lote       | pergunta `blocked` precisa de resposta; avisa uma vez |
-| `worker-failed`         | decisão   | contexto + turno | webhook/sweep → lote                    | falha exige decisão ou relançamento                   |
-| `worker-lost`           | decisão   | contexto + turno | `reconcile`                             | pane sumiu sem relatório                              |
-| `worker-done`           | conclusão | contexto + turno | webhook/sweep → lote                    | resultado a apresentar e verificar                    |
-| `pr-merged-no-plan`     | conclusão | contexto + turno | merge de PR sem plano                   | próximo passo a decidir                               |
-| `plan-completed`        | conclusão | contexto + turno | `reconcile` de plano                    | fim do plano                                          |
-| `plan-launched`         | decisão   | contexto + turno | lançamento de plano                     | `orch_*` real para avançar (PR #157)                  |
-| `plan-transition`       | decisão   | contexto + turno | transição de plano                      | `orch_*` real para avançar (PR #157)                  |
-| `launch-failed`         | decisão   | contexto + turno | falha ao lançar                         | nova tentativa ou decisão                             |
-| `send-failed`           | decisão   | contexto + turno | falha ao enviar ao worker               | reenvio ou decisão                                    |
-| `fix-blocked`           | decisão   | contexto + turno | loop de correção de PR                  | esgotou tentativas                                    |
-| `queue-failed`          | decisão   | contexto + turno | `orch_queue` (fila)                     | item da fila falhou                                   |
-| `idle-candidates`       | decisão   | contexto + turno | varredura de ociosas (`checkIdle`)      | `orch_close` real (PR #157)                           |
-| `worker-stalled`        | decisão   | contexto + turno | varredura de travados (`StallWatch`)    | `orch_send`/`orch_cancel` reais (PR #157)             |
-| `orphan-worktrees`      | decisão   | contexto + turno | `session_start`                         | `orch_close(action=release)` real (PR #157)           |
-| `pending-replay`        | conclusão | contexto + turno | `session_start`                         | avisos não entregues antes de queda                   |
-| `ci-action-sent`        | rotina    | tela             | PR (`checkPr`)                          | ação mecânica já tomada no worker                     |
-| `herdr-check-failed`    | rotina    | tela             | varredura de ociosas falha              | erro transitório; sem ação possível                   |
-| `readonly-session`      | rotina    | tela             | `session_start` em modo somente leitura | sem ação possível nesta sessão                        |
+| Evento (`EVENT_POLICY`) | Classe    | Canal            | Origem no código                        | Por quê                                                          |
+| ----------------------- | --------- | ---------------- | --------------------------------------- | ---------------------------------------------------------------- |
+| `worker-question`       | decisão   | contexto + turno | webhook/sweep → `announce` → lote       | pergunta `blocked` precisa de resposta; avisa uma vez            |
+| `worker-failed`         | decisão   | contexto + turno | webhook/sweep → lote                    | falha exige decisão ou relançamento                              |
+| `worker-lost`           | decisão   | contexto + turno | `reconcile`                             | pane sumiu sem relatório                                         |
+| `worker-done`           | conclusão | contexto + turno | webhook/sweep → lote                    | resultado a apresentar e verificar                               |
+| `pr-merged-no-plan`     | conclusão | contexto + turno | merge de PR sem plano                   | próximo passo a decidir                                          |
+| `plan-completed`        | conclusão | contexto + turno | `reconcile` de plano                    | fim do plano                                                     |
+| `plan-launched`         | decisão   | contexto + turno | lançamento de plano                     | `orch_*` real para avançar (PR #157)                             |
+| `plan-transition`       | decisão   | contexto + turno | transição de plano                      | `orch_*` real para avançar (PR #157)                             |
+| `launch-failed`         | decisão   | contexto + turno | falha ao lançar                         | nova tentativa ou decisão                                        |
+| `send-failed`           | decisão   | contexto + turno | falha ao enviar ao worker               | reenvio ou decisão                                               |
+| `fix-blocked`           | decisão   | contexto + turno | loop de correção de PR                  | esgotou tentativas                                               |
+| `queue-failed`          | decisão   | contexto + turno | `orch_queue` (fila)                     | item da fila falhou                                              |
+| `worker-stalled`        | decisão   | contexto + turno | varredura de travados (`StallWatch`)    | `orch_send`/`orch_cancel` reais (PR #157)                        |
+| `orphan-worktrees`      | decisão   | contexto + turno | `session_start`                         | `orch_close(action=release)` real (PR #157)                      |
+| `pending-replay`        | conclusão | contexto + turno | `session_start`                         | avisos não entregues antes de queda                              |
+| `idle-candidates`       | rotina    | tela             | varredura de ociosas (`checkIdle`)      | pane ociosa só aparece na tela (#101); fechar fica com o usuário |
+| `pr-merged-with-plan`   | rotina    | tela             | merge de PR com plano avançado          | código já avançou o plano; nada a decidir (#101)                 |
+| `ci-action-sent`        | rotina    | tela             | PR (`checkPr`)                          | ação mecânica já tomada no worker                                |
+| `herdr-check-failed`    | rotina    | tela             | varredura de ociosas falha              | erro transitório; sem ação possível                              |
+| `readonly-session`      | rotina    | tela             | `session_start` em modo somente leitura | sem ação possível nesta sessão                                   |
 
 Rajadas: o `NoticeBatcher` (`src/orchestrator/notices.ts`) junta avisos por 5 s (`PI_ORCH_NOTICE_WINDOW_MS`) e deduplica por `tarefa:status`. Um lote com pelo menos um aviso de decisão ou conclusão acorda a LLM uma vez.
 

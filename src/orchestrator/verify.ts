@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { prFromUrl } from "../shared/prs.ts";
+import { readPublishState } from "../shared/publish.ts";
 
 type Verdict = "approved" | "rejected" | "not_applicable" | "unverified";
 export interface Verification {
@@ -10,6 +11,7 @@ export interface Verification {
 
 export interface VerifyEnv {
   prCheck(url: string): Promise<{ ok: boolean; line: string }>;
+  remoteBranchCheck?(branch: string, sha: string): Promise<{ ok: boolean; line: string }>;
   pathExists(path: string): boolean;
   taskDir?: string;
 }
@@ -118,6 +120,19 @@ export async function judgeDone(
         if (!r.ok) rejected = true;
       }
       return { verdict: rejected ? "rejected" : "approved", reason: lines.join(" ") };
+    }
+    if (mode === "direct-push") {
+      const evidenceProblems = verifyExecutionEvidence(env.taskDir);
+      if (evidenceProblems.length > 0)
+        return { verdict: "rejected", reason: `evidência de execução rejeitada: ${evidenceProblems.join("; ")}` };
+      if (!env.taskDir)
+        return { verdict: "rejected", reason: "diretório da tarefa indisponível para verificar publicação" };
+      const published = readPublishState(env.taskDir);
+      if (!published?.branch || !published.pushed_sha)
+        return { verdict: "rejected", reason: "direct-push sem branch e commit publicados registrados" };
+      if (!env.remoteBranchCheck) return { verdict: "unverified", reason: "verificação da branch remota indisponível" };
+      const remote = await env.remoteBranchCheck(published.branch, published.pushed_sha);
+      return remote.ok ? { verdict: "approved", reason: remote.line } : { verdict: "rejected", reason: remote.line };
     }
     if (mode === "report") {
       const files = artifacts.filter((a) => a.startsWith("/"));

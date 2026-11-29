@@ -213,6 +213,18 @@ test("direct-pr com restrição que proíbe commit/push/PR é recusado antes do 
   assert.ok(msg.includes(PROIBE_PUBLICAR), "a restrição do usuário aparece no erro, sem ser removida");
 });
 
+test("direct-push permite proibir PR, mas recusa proibir commit ou push", () => {
+  assert.equal(publicationConflict(implementation({ mode: "direct-push", constraints: ["Não abra PR."] })), null);
+  assert.match(
+    String(publicationConflict(implementation({ mode: "direct-push", constraints: ["Não faça commit."] }))),
+    /proíbe commit ou push/,
+  );
+  assert.match(
+    String(publicationConflict(implementation({ mode: "direct-push", constraints: ["Não faça push."] }))),
+    /proíbe commit ou push/,
+  );
+});
+
 test("direct-pr sem restrição de publicação passa o gate de publicação", () => {
   assert.equal(publicationConflict(implementation({ constraints: ["Não tocar em outros arquivos."] })), null);
   assert.equal(publicationConflict(implementation({ constraints: undefined })), null);
