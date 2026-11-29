@@ -52,6 +52,7 @@ export function repoPolicyFor(
   repo: string,
   taskId: string,
   autoMerge?: boolean,
+  maxRisk?: "L0" | "L1" | "L2" | "L3",
 ): MergePolicy | null {
   const base = store.load(repo, null) ?? store.save(defaultMergePolicy(repo));
   const ticket =
@@ -60,7 +61,11 @@ export function repoPolicyFor(
       : {
           ...defaultMergePolicy(repo, taskId),
           auto_merge: autoMerge,
-          authorization: { granted_by: autoMerge ? ("user" as const) : null, ticket_id: autoMerge ? taskId : null },
+          authorization: {
+            granted_by: autoMerge ? ("user" as const) : null,
+            ticket_id: autoMerge ? taskId : null,
+            ...(autoMerge && maxRisk !== undefined ? { max_risk: maxRisk } : {}),
+          },
         };
   return resolveMergePolicy(base, taskId, ticket);
 }

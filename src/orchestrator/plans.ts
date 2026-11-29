@@ -2,6 +2,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFile
 import { join, resolve } from "node:path";
 import type { DeliveryEvent, DeliveryName } from "./delivery.ts";
 
+const RISK_LEVELS = ["L0", "L1", "L2", "L3"] as const;
+
 export const ITEM_STATUSES = ["pending", "in_progress", "pr_open", "merged", "done", "blocked"] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 
@@ -58,6 +60,8 @@ export interface Plan {
   created_at: string;
   state: PlanState;
   auto_merge: boolean;
+  // keep: teto de risco concedido na aprovação; ausente = sem teto (planos anteriores) (issue #308).
+  max_risk?: (typeof RISK_LEVELS)[number];
   items: PlanItem[];
 }
 
@@ -292,10 +296,14 @@ export class PlanStore {
   ready(plan: Plan): PlanItem[] {
     return readyItems(plan);
   }
-  act(planId: string, action: PlanAction, autoMerge?: boolean): Plan {
+  act(planId: string, action: PlanAction, autoMerge?: boolean, maxRisk?: string): Plan {
     const plan = this.show(planId);
     plan.state = nextState(plan.state, action);
     if (action === "approve" && autoMerge !== undefined) plan.auto_merge = autoMerge;
+    if (action === "approve" && maxRisk !== undefined) {
+      if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
+      plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
+    }
     this.write(plan);
     return plan;
   }

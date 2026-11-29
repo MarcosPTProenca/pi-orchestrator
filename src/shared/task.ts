@@ -8,6 +8,7 @@ export interface DelegateInput extends IntakeInput {
   acceptance?: string[];
   allowed_tools?: string[];
   auto_merge?: boolean;
+  max_risk?: "L0" | "L1" | "L2" | "L3";
 }
 
 export interface WatchEvent {

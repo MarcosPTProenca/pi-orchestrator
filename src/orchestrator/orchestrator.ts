@@ -488,6 +488,7 @@ export class Orchestrator {
       dialogue: newDialogue(dialogueBudget),
       // keep: autorização vem do orquestrador (state.json), nunca de ticket.json, que o worker pode editar (issue #308).
       ...(input.auto_merge === undefined ? {} : { auto_merge: input.auto_merge }),
+      ...(input.max_risk === undefined ? {} : { max_risk: input.max_risk }),
     };
     this.d.store.mutate((state) => {
       state.tasks[taskId] = record;

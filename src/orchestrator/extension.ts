@@ -402,6 +402,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           role: spec.role ?? `plano-${planId}`,
           mode: spec.mode as DelegateInput["mode"],
           auto_merge: plan.auto_merge,
+          ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
         });
         planStore.launched(planId, item.id, task.task_id);
         emitEvent(eventSink, EVENT_POLICY["plan-launched"], {
@@ -612,7 +613,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
         repo: `${pr.owner}/${pr.name}`,
         number: pr.number,
         expected_head_sha: head,
-        policy: repoPolicyFor(mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge),
+        policy: repoPolicyFor(mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge, t.max_risk),
         ticket,
         review: { head_sha: head, approved: true, assessment },
       },
