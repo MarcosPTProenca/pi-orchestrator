@@ -709,17 +709,19 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
         const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
         const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
         const headline = taskHeadline(t, source, `PR #${pr.number} mergeada`);
-        eventSink.sendMessage(
-          {
+        if (plan.length > 0) {
+          emitEvent(eventSink, EVENT_POLICY["pr-merged-with-plan"], {
             customType: "orch-event",
-            content:
-              plan.length > 0
-                ? `${headline} ${closed}.${planLine}`
-                : `${headline} ${closed}. Confira se há próximo passo e diga ao usuário.`,
+            content: `${headline} ${closed}.${planLine}`,
             display: true,
-          },
-          { triggerTurn: plan.length === 0 && wakesLlm(EVENT_POLICY["pr-merged-no-plan"]) },
-        );
+          });
+        } else {
+          emitEvent(eventSink, EVENT_POLICY["pr-merged-no-plan"], {
+            customType: "orch-event",
+            content: `${headline} ${closed}. Confira se há próximo passo e diga ao usuário.`,
+            display: true,
+          });
+        }
       } catch (err) {
         mergeNotices.release(noticeKey);
         throw err;
