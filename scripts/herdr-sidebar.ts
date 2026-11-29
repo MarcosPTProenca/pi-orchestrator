@@ -1,0 +1,66 @@
+// keep: #226, comando explícito para a ordenação por atenção da barra lateral do Herdr; status não escreve, enable/disable escrevem. Uso: npm run herdr:sidebar -- status | enable [--force] | disable.
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import {
+  planDisablePriority,
+  planEnablePriority,
+  readPanelSort,
+  supportsPanelSort,
+} from "../src/shared/herdr-sidebar.ts";
+
+const configPath = process.env.HERDR_CONFIG_PATH ?? join(homedir(), ".config", "herdr", "config.toml");
+const command = process.argv[2] ?? "status";
+const force = process.argv.includes("--force");
+
+function herdr(args: string[]): string {
+  return execFileSync("herdr", args, { encoding: "utf8", timeout: 30_000 });
+}
+
+function writeAtomic(path: string, text: string): void {
+  const tmp = `${path}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, path);
+}
+
+function main(): void {
+  const supported = supportsPanelSort(herdr(["--default-config"]));
+  const text = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  const current = readPanelSort(text);
+  if (command === "status") {
+    console.log(JSON.stringify({ config: configPath, suportado: supported, agent_panel_sort: current }));
+    return;
+  }
+  if (!supported) {
+    console.error("Herdr instalado não documenta ui.agent_panel_sort; nada foi alterado.");
+    process.exit(1);
+  }
+  if (command === "enable") {
+    const out = planEnablePriority(text, force);
+    if (out.status === "conflict") {
+      console.error(
+        `ui.agent_panel_sort já está como "${current}", definido por você. Nada foi alterado. Use --force para trocar (a linha antiga some).`,
+      );
+      process.exit(2);
+    }
+    if (out.status === "unchanged") console.log('ui.agent_panel_sort já é "priority"; nada a fazer.');
+    else {
+      writeAtomic(configPath, out.text);
+      console.log(`ui.agent_panel_sort = "priority" ativado em ${configPath}`);
+    }
+  } else if (command === "disable") {
+    const out = planDisablePriority(text);
+    if (out.status === "unchanged") console.log("Nenhuma linha ativada pela Pi Factory; nada a remover.");
+    else {
+      writeAtomic(configPath, out.text);
+      console.log(`linha da Pi Factory removida de ${configPath}`);
+    }
+  } else {
+    console.error("uso: herdr-sidebar status | enable [--force] | disable");
+    process.exit(1);
+  }
+  console.log("Valide com: herdr config check. Para aplicar sem reiniciar o servidor: herdr server reload-config.");
+}
+
+main();
