@@ -72,6 +72,43 @@ test("direct-push aprova branch/commit remotos com execution-evidence sem URL de
   });
 });
 
+test("#292 direct-push é reprovado quando a branch remota não aponta para o commit publicado", async () => {
+  await withEvidence(async (taskDir) => {
+    writeFileSync(
+      join(taskDir, "publish-state.json"),
+      JSON.stringify({ branch: "feat/x", pushed_sha: "abc123", pr_url: null }),
+    );
+    const v = await judgeDone("direct-push", "done", [], {
+      ...env({
+        remoteBranchCheck: () => Promise.resolve({ ok: false, line: "branch remota aponta para outro commit" }),
+      }),
+      taskDir,
+    });
+    assert.equal(v.verdict, "rejected");
+  });
+});
+
+test("#292 direct-push sem commit publicado registrado é reprovado sem consultar o remoto", async () => {
+  await withEvidence(async (taskDir) => {
+    writeFileSync(
+      join(taskDir, "publish-state.json"),
+      JSON.stringify({ branch: null, pushed_sha: null, pr_url: null }),
+    );
+    let consulted = false;
+    const v = await judgeDone("direct-push", "done", [], {
+      ...env({
+        remoteBranchCheck: () => {
+          consulted = true;
+          return Promise.resolve({ ok: true, line: "x" });
+        },
+      }),
+      taskDir,
+    });
+    assert.equal(v.verdict, "rejected");
+    assert.equal(consulted, false);
+  });
+});
+
 test("direct-pr done sem URL de PR é reprovado", async () => {
   const v = await judgeDone("direct-pr", "done", [], env());
   assert.equal(v.verdict, "rejected");
