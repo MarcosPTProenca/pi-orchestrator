@@ -54,12 +54,13 @@ const CHANNEL: Record<string, "tela" | "acorda"> = {
   "plan-completed": "acorda",
   "pending-replay": "acorda",
   "ci-action-sent": "tela",
+  "pr-merged-with-plan": "tela",
   "plan-launched": "acorda",
   "plan-failed": "acorda",
   "plan-transition": "acorda",
   "scope-review": "acorda",
   "scope-blocked": "acorda",
-  "idle-candidates": "acorda",
+  "idle-candidates": "tela",
   "worker-stalled": "acorda",
   "orphan-worktrees": "acorda",
   "herdr-check-failed": "tela",
@@ -76,4 +77,11 @@ test("tabela da política: todo tipo de evento tem canal explícito, e rotineiro
     else assert.deepEqual(methods, ["sendMessage"], kind);
     if (expected === "acorda") assert.deepEqual(calls[0]?.args[1], { triggerTurn: true }, kind);
   }
+});
+
+test("#101: 30 ciclos de pane ociosa não acordam a LLM nem entram no contexto", () => {
+  const { sink, calls } = fakeSink();
+  for (let i = 0; i < 30; i++) emitEvent(sink, EVENT_POLICY["idle-candidates"], msg);
+  assert.equal(calls.filter((c) => c.method === "sendMessage").length, 0);
+  assert.equal(calls.filter((c) => c.method === "appendEntry").length, 30);
 });
