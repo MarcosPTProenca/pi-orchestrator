@@ -69,6 +69,15 @@ export function typeErrorCount(tscOutput) {
   return tscOutput.split("\n").filter((line) => /error TS\d+/.test(line)).length;
 }
 
+// keep: a meta é contrato e independe do baseline; sem isso, regravar o baseline esconderia valor acima do alvo.
+export function overTarget(current, targets) {
+  return METRICS.filter((m) => current[m] > targets[m]).map((m) => ({
+    metric: m,
+    current: current[m],
+    target: targets[m],
+  }));
+}
+
 export function compare(current, baseline, targets) {
   const rows = METRICS.map((m) => {
     const value = current[m];

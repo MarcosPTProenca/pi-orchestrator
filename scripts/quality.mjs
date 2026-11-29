@@ -7,6 +7,7 @@ import {
   countCommentLines,
   deadCodeCount,
   lintErrorCount,
+  overTarget,
   typeErrorCount,
   unformattedCount,
 } from "./quality-lib.mjs";
@@ -83,6 +84,13 @@ console.log(`${pad("métrica", 16)}${pad("atual", 10)}${pad("baseline", 11)}${pa
 for (const r of rows) {
   const situacao = r.meta ? "meta atingida" : `faltam ${r.current - r.target}`;
   console.log(`${pad(r.metric, 16)}${pad(r.current, 10)}${pad(r.baseline ?? "-", 11)}${pad(r.target, 8)}${situacao}`);
+}
+
+const acimaDaMeta = overTarget(current, targets);
+for (const r of acimaDaMeta) console.error(`${r.metric}: ${r.current} acima da meta ${r.target}`);
+if (acimaDaMeta.length > 0) {
+  console.error("\nqualidade: meta não atingida. A meta é zero; corrija o código. Regravar o baseline não libera.");
+  process.exit(1);
 }
 
 for (const r of regressions)
