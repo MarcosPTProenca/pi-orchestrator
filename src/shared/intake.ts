@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 
-export const MODES = ["report", "direct-pr", "design"] as const;
+export const MODES = ["report", "direct-pr", "direct-push", "design"] as const;
 type Tracker = "github" | "plane" | "none";
 export type Mode = (typeof MODES)[number];
 
@@ -71,6 +71,13 @@ function acceptanceFor(mode: Mode, branch: string | null): string[] {
         "Discovery com subagents quando precisar de fatos (`researcher`), de evidências em logs (`log-researcher`).",
         "Revisão obrigatória pelo subagent `oracle`, com a regra: features são fatias verticais (tracer bullets) que atravessam todas as camadas e entregam valor sozinhas. Fatia horizontal (só banco, só API, só tela) é reprovada e a correção é pedida ao agente principal antes de seguir.",
         "Entregar o conjunto de issues aprovado pelo usuário, publicado no tracker do projeto. Não publicar nada além do que foi aprovado.",
+      ];
+    case "direct-push":
+      return [
+        branch
+          ? `Implementar a entrega autorizada na branch ${branch}, commitar e publicar sem abrir PR; registrar evidências verificáveis.`
+          : "Implementar a entrega autorizada, criar branch, commitar e publicar sem abrir PR; registrar evidências verificáveis.",
+        "Não abrir PR nem executar ações além das autorizadas.",
       ];
   }
 }

@@ -59,7 +59,7 @@ const DELEGATE_ITEM = {
       type: "string",
       enum: [...MODES],
       description:
-        "report: só relatório, sem push nem PR. direct-pr: implementa, dá push e abre/atualiza o PR. design: fluxo de especificação e issues.",
+        "report: só relatório, sem push nem PR. direct-pr: implementa, dá push e abre/atualiza o PR. direct-push: implementa e publica branch/commit sem abrir PR. design: fluxo de especificação e issues.",
     },
     constraints: {
       type: "array",
@@ -117,7 +117,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     name: "orch_delegate",
     label: "orch delegate",
     description:
-      "Lança um ou mais workers Pi a partir de tasks. Cada item exige project_path, role, request, objective e mode; request é a tarefa concreta, objective é o resultado verificável. source e acceptance devem vir da issue quando disponíveis; direct-pr sem acceptance segue no fluxo legado sem ticket. A chamada inteira é validada antes de lançar qualquer worker. O orquestrador arrenda worktree antes do lançamento.",
+      "Lança um ou mais workers Pi a partir de tasks. Cada item exige project_path, role, request, objective e mode; request é a tarefa concreta, objective é o resultado verificável. source e acceptance devem vir da issue quando disponíveis; direct-pr e direct-push sem acceptance seguem no fluxo legado sem ticket. A chamada inteira é validada antes de lançar qualquer worker. O orquestrador arrenda worktree antes do lançamento.",
     parameters: {
       type: "object",
       properties: {
@@ -488,7 +488,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
           type: "object",
           properties: {
             project_path: { type: "string" },
-            mode: { type: "string", enum: ["report", "direct-pr", "design"] },
+            mode: { type: "string", enum: ["report", "direct-pr", "direct-push", "design"] },
             role: { type: "string" },
             model: { type: "string" },
           },
@@ -512,7 +512,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
                       role: { type: "string" },
                       request: { type: "string" },
                       objective: { type: "string" },
-                      mode: { type: "string", enum: ["report", "direct-pr", "design"] },
+                      mode: { type: "string", enum: ["report", "direct-pr", "direct-push", "design"] },
                       model: { type: "string" },
                       source: {
                         type: "string",
@@ -522,7 +522,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
                       acceptance: {
                         type: "array",
                         items: { type: "string" },
-                        description: "Critérios de aceite verificáveis. Obrigatórios em direct-pr.",
+                        description: "Critérios de aceite verificáveis. Obrigatórios em direct-pr e direct-push.",
                       },
                     },
                     required: ["project_path", "request", "objective", "mode", "source"],

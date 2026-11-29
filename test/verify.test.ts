@@ -55,6 +55,23 @@ test("status diferente de done não é conferido", async () => {
   assert.equal(v.verdict, "not_applicable");
 });
 
+test("direct-push aprova branch/commit remotos com execution-evidence sem URL de PR", async () => {
+  await withEvidence(async (taskDir) => {
+    writeFileSync(
+      join(taskDir, "publish-state.json"),
+      JSON.stringify({ branch: "feat/x", pushed_sha: "abc123", pr_url: null }),
+    );
+    const v = await judgeDone("direct-push", "done", [], {
+      ...env({
+        remoteBranchCheck: (branch: string, sha: string) =>
+          Promise.resolve({ ok: branch === "feat/x" && sha === "abc123", line: "branch verificada" }),
+      }),
+      taskDir,
+    });
+    assert.equal(v.verdict, "approved");
+  });
+});
+
 test("direct-pr done sem URL de PR é reprovado", async () => {
   const v = await judgeDone("direct-pr", "done", [], env());
   assert.equal(v.verdict, "rejected");
