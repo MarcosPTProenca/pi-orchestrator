@@ -73,3 +73,8 @@ test("#229 caminhos citados no texto são extraídos e filtrados", () => {
   ]);
   assert.deepEqual(mentionedUiPaths("sem caminho aqui"), []);
 });
+
+test("#229 URL de página não conta como arquivo de interface citado no pedido", () => {
+  assert.deepEqual(mentionedUiPaths("Confira https://example.com/app/index.html e depois."), []);
+  assert.deepEqual(mentionedUiPaths("Veja src/App.tsx e https://example.com/a/b.css"), ["src/App.tsx"]);
+});

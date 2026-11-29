@@ -14,11 +14,15 @@ export function isUiPath(path: string): boolean {
   return SCRIPT_EXT.test(p) && UI_DIR.test(p);
 }
 
+// keep: #229, "://" antes do trecho marca URL, não caminho de arquivo; sem isso uma página citada vira interface.
 const PATH_TOKEN = /[\w.@-]+(?:\/[\w.@-]+)+\.[A-Za-z]+\b/g;
 
 // keep: o caminho citado no pedido é o único sinal disponível antes da edição; a tarefa é lançada antes de tocar arquivos.
 export function mentionedUiPaths(text: string): string[] {
   const found = new Set<string>();
-  for (const m of text.matchAll(PATH_TOKEN)) if (isUiPath(m[0])) found.add(m[0]);
+  for (const m of text.matchAll(PATH_TOKEN)) {
+    if (m.index !== undefined && text.slice(0, m.index).endsWith("://")) continue;
+    if (isUiPath(m[0])) found.add(m[0]);
+  }
   return [...found];
 }
