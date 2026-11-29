@@ -29,4 +29,7 @@ fi
 if [ ${#commented[@]} -gt 0 ]; then
   node scripts/check-staged-comments.mjs "${commented[@]}"
 fi
+if [ ${#commented[@]} -gt 0 ]; then
+  node scripts/check-cognitive.mjs "${commented[@]}"
+fi
 npx jscpd src test scripts --threshold 0 --silent

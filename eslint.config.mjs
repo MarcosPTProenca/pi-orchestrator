@@ -1,7 +1,7 @@
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["node_modules/**", "quality/**"] },
+  { ignores: ["node_modules/**", "quality/**", "target/**", ".metrics/**"] },
   ...tseslint.configs.recommendedTypeChecked,
   {
     languageOptions: {

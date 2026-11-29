@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cognitiveRegressions,
   compare,
   countCommentLines,
   deadCodeCount,
@@ -89,4 +90,14 @@ test("meta é contrato: acima do alvo reprova, sem depender do baseline", () => 
   const current = { duplication_pct: 0.8, dead_code: 0, comment_lines: 0, type_errors: 0 };
   assert.deepEqual(overTarget(current, targets), [{ metric: "duplication_pct", current: 0.8, target: 0 }]);
   assert.deepEqual(overTarget({ ...current, duplication_pct: 0 }, targets), []);
+});
+
+test("ratchet cognitivo: arquivo novo com função acima do limite reprova; baseline igual passa; piora reprova", () => {
+  const baseline = { "src/a.ts": [18] };
+  assert.deepEqual(cognitiveRegressions({ "src/a.ts": [18] }, baseline), []);
+  assert.deepEqual(cognitiveRegressions({ "src/a.ts": [17] }, baseline), []);
+  assert.equal(cognitiveRegressions({ "src/a.ts": [19] }, baseline).length, 1);
+  assert.equal(cognitiveRegressions({ "src/a.ts": [18, 16] }, baseline).length, 1);
+  assert.equal(cognitiveRegressions({ "src/novo.ts": [16] }, baseline).length, 1);
+  assert.deepEqual(cognitiveRegressions({}, baseline), []);
 });
