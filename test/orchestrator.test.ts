@@ -316,10 +316,8 @@ test("reconcile: pane vivo mantém; pane sumido com relatório vira done; sem re
   assert.equal(h.orch.get(lost.task_id).status, "lost");
 });
 
-test("estado persiste entre instâncias do orquestrador (reinício)", async () => {
-  const h = makeHarness();
-  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
-  const again = new Orchestrator({
+function reopenOrchestrator(h: ReturnType<typeof makeHarness>): Orchestrator {
+  return new Orchestrator({
     leaseWorktree: (_p, id) => `/wt/${id}`,
     herdr: h.herdr,
     store: new Store(join(h.stateDir, "state.json")),
@@ -330,6 +328,12 @@ test("estado persiste entre instâncias do orquestrador (reinício)", async () =
     availableModels: () => ["claude-bridge/claude-haiku-5-5"],
     dryRun: false,
   });
+}
+
+test("estado persiste entre instâncias do orquestrador (reinício)", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  const again = reopenOrchestrator(h);
   assert.equal(again.get(t.task_id).status, "running");
 });
 
@@ -1195,4 +1199,15 @@ test("launch com pane projetado também carrega o hook e não leva PI_PR_REVIEW_
   assert.match(run.command, /^env PI_ORCH_ROLE=worker PI_ORCH_TASK_ID=/);
   assert.doesNotMatch(run.command, /PI_PR_REVIEW_CHILD/);
   assert.match(run.command, /-e \S*pr-review\/hook\.ts/);
+});
+
+test("#224 reinício: pane com mesmo id mas outro terminal não é o worker; reconcile não o toma por vivo", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  h.herdr.panesList = h.herdr.panesList.map((p) =>
+    p.pane_id === t.pane_id ? { ...p, terminal_id: "term_outro_processo" } : p,
+  );
+  const again = reopenOrchestrator(h);
+  await again.reconcile();
+  assert.notEqual(again.get(t.task_id).status, "running", "pane reutilizado não pode manter a tarefa viva");
 });
