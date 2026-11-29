@@ -702,6 +702,72 @@ test("tarefa cancelada não é reaberta por relatório tardio", async () => {
   assert.equal(h.orch.get(t.task_id).status, "cancelled");
 });
 
+// keep: 300 tarefas terminais já notificadas reproduzem a varredura de um estado real (issue #303).
+function seedNotifiedTerminal(stateDir: string, count: number): void {
+  const store = new Store(join(stateDir, "state.json"));
+  store.mutate((state) => {
+    for (let i = 0; i < count; i++) {
+      const id = `t-old-${i}`;
+      state.tasks[id] = {
+        task_id: id,
+        project_id: "project",
+        project_path: "/project",
+        role: "worker",
+        worker_id: "worker",
+        workspace_id: "workspace",
+        tab_id: "tab",
+        pane_id: "pane",
+        terminal_id: "terminal",
+        status: "done",
+        task_dir: join(stateDir, "tasks", id),
+        brief_path: join(stateDir, "tasks", id, "brief.md"),
+        created_at: "2026-11-01T00:00:00.000Z",
+        updated_at: "2026-11-01T00:00:00.000Z",
+        deadline_at: null,
+        question: null,
+        result: "ok",
+        artifacts: [],
+        last_report_key: null,
+        notified: true,
+        error: null,
+        model: null,
+      } as never;
+    }
+  });
+}
+
+test("sweep não relê o estado do disco a cada tarefa (issue #303)", async () => {
+  const h = makeHarness();
+  seedNotifiedTerminal(h.stateDir, 300);
+  let reads = 0;
+  const original = Store.prototype.load;
+  Store.prototype.load = function (this: Store) {
+    reads++;
+    return original.call(this);
+  };
+  try {
+    await h.orch.sweep();
+  } finally {
+    Store.prototype.load = original;
+  }
+  assert.ok(reads <= 3, `leituras de state.json no sweep: ${reads}; esperado no máximo 3 para 300 tarefas`);
+});
+
+test("sweep cede o event loop entre tarefas para processar entrada (issue #303)", async () => {
+  const h = makeHarness();
+  seedNotifiedTerminal(h.stateDir, 300);
+  let turns = 0;
+  let running = true;
+  const tick = (): void => {
+    turns++;
+    if (running) setImmediate(tick);
+  };
+  setImmediate(tick);
+  await h.orch.sweep();
+  running = false;
+  assert.ok(turns >= 150, `turnos do event loop durante o sweep: ${turns}; esperado >= 150 para 300 tarefas`);
+});
+
 test("noticeFor avisa uma vez, mesmo que outro refresh já tenha aplicado o relatório", async () => {
   const h = makeHarness();
   const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });

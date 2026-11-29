@@ -1039,6 +1039,9 @@ export class Orchestrator {
   }
 
   private takeAsk(taskId: string): WatchEvent | null {
+    // keep: sem pergunta pendente não abre escrita; cada escrita invalida o cache do Store e relê o state.json inteiro (issue #303).
+    const seen = this.get(taskId).pending_ask;
+    if (!seen || seen.notified) return null;
     const pending = this.d.store.mutate((state) => {
       const t = state.tasks[taskId];
       if (!t) throw new Error(`tarefa desconhecida: ${taskId}`);
@@ -1070,6 +1073,7 @@ export class Orchestrator {
       if (t.status === "cancelled") continue;
       const ev = await this.noticeFor(t.task_id);
       if (ev) out.push(ev);
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
     return out;
   }

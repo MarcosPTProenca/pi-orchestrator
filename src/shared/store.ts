@@ -20,6 +20,8 @@ const TERMINAL_STATUSES = new Set(["done", "failed", "cancelled", "timeout", "lo
 
 export class Store {
   private readonly file: string;
+  // keep: loadAll relia state.json e todo o archive a cada chamada; com centenas de tarefas isso bloqueia o event loop (issue #303). O cache só vale enquanto a assinatura dos arquivos não muda.
+  private cache: { signature: string; state: State } | null = null;
 
   constructor(file: string) {
     this.file = file;
@@ -38,15 +40,20 @@ export class Store {
   }
 
   loadAll(): State {
-    const state = this.load();
     const archiveDir = join(dirname(this.file), "archive");
-    if (!existsSync(archiveDir)) return state;
-    for (const file of readdirSync(archiveDir).filter((name) => /^\d{4}-\d{2}\.json$/.test(name))) {
+    const archiveFiles = existsSync(archiveDir)
+      ? readdirSync(archiveDir).filter((name) => /^\d{4}-\d{2}\.json$/.test(name))
+      : [];
+    const signature = [this.file, ...archiveFiles.map((f) => join(archiveDir, f))].map(fileSignature).join("|");
+    if (this.cache?.signature === signature) return this.cache.state;
+    const state = this.load();
+    for (const file of archiveFiles) {
       const archived = JSON.parse(readFileSync(join(archiveDir, file), "utf8")) as {
         tasks?: Record<string, TaskRecord>;
       };
       Object.assign(state.tasks, archived.tasks ?? {});
     }
+    this.cache = { signature, state };
     return state;
   }
 
@@ -115,6 +122,7 @@ export class Store {
 
   save(state: State): void {
     mkdirSync(dirname(this.file), { recursive: true });
+    this.cache = null;
     this.writeAtomic(this.file, state);
   }
 
@@ -151,6 +159,16 @@ export class Store {
 
 const LOCK_WAIT_MS = 5_000;
 const LOCK_STALE_MS = 10_000;
+
+// keep: rename gera novo inode a cada escrita; ino+size+mtime pega escrita de outro processo sem reler o arquivo.
+function fileSignature(path: string): string {
+  try {
+    const s = statSync(path);
+    return `${s.ino}:${s.size}:${s.mtimeMs}`;
+  } catch {
+    return "-";
+  }
+}
 
 function lockAge(lock: string): number {
   try {
