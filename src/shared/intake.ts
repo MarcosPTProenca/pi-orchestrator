@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
+import { mentionedUiPaths } from "./ui-files.ts";
 
 export const MODES = ["report", "direct-pr", "direct-push", "design"] as const;
 type Tracker = "github" | "plane" | "none";
@@ -49,7 +50,20 @@ function nonEmpty(field: string, value: string | undefined): string {
   return value.trim();
 }
 
-function acceptanceFor(mode: Mode, branch: string | null): string[] {
+// keep: #229, critérios de interface só para entrega que altera código e cita arquivo de interface. Detector e crítico de design continuam opcionais, fora deste caminho.
+const UI_CRITERIA = [
+  "Ler PRODUCT.md e DESIGN.md do projeto antes de editar, quando existirem.",
+  "Capturas reais das telas alteradas em desktop 1280x900, com console sem erros.",
+  "Estados vazio, carregando e erro das telas alteradas sem regressão visual.",
+];
+
+function acceptanceFor(mode: Mode, branch: string | null, uiPaths: string[] = []): string[] {
+  const base = baseAcceptanceFor(mode, branch);
+  if ((mode === "direct-pr" || mode === "direct-push") && uiPaths.length > 0) return [...base, ...UI_CRITERIA];
+  return base;
+}
+
+function baseAcceptanceFor(mode: Mode, branch: string | null): string[] {
   switch (mode) {
     case "report":
       return [
@@ -121,7 +135,7 @@ export function buildIntake(input: IntakeInput): IntakePack {
     spec: input.spec?.trim() ? nonEmpty("spec", input.spec) : null,
     model: input.model ?? null,
     vision: readVision(input.project_path),
-    acceptance: acceptanceFor(input.mode, branch),
+    acceptance: acceptanceFor(input.mode, branch, mentionedUiPaths(`${input.request}\n${input.objective}`)),
   };
 }
 
