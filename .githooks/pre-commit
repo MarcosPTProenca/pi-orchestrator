@@ -1,4 +1,24 @@
 #!/usr/bin/env bash
+# Bloqueia no commit o que o CI reprovaria: formato, tipos, lint, comentários e duplicação.
+# O gate completo (métricas e knip) roda no CI com `npm run quality`.
 set -e
+cd "$(git rev-parse --show-toplevel)"
+
+mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACM)
+code=()
+for f in "${staged[@]}"; do
+  case "$f" in
+    quality/*) ;;
+    *.ts | *.mjs) code+=("$f") ;;
+  esac
+done
+
+if [ ${#staged[@]} -gt 0 ]; then
+  npx prettier --check --ignore-unknown "${staged[@]}"
+fi
 npx tsc --noEmit -p tsconfig.json
-git diff --cached --name-only -z --diff-filter=ACM | xargs -0 -r npx prettier --check --ignore-unknown
+if [ ${#code[@]} -gt 0 ]; then
+  npx eslint "${code[@]}"
+  node scripts/check-staged-comments.mjs "${code[@]}"
+fi
+npx jscpd src test scripts --threshold 0 --silent
