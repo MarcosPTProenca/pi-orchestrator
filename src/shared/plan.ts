@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import type { ExecutionTicket } from "./execution-ticket.ts";
 import { maskSecrets } from "./logs.ts";
+import { git } from "./git.ts";
 
 const PLAN_SCHEMA_VERSION = 1;
 export const TICKET_FILE = "ticket.json";
@@ -377,14 +377,6 @@ export function writePhase(taskDir: string, state: PhaseState): void {
 export function editBlockReason(phase: Phase | null): string | null {
   if (phase === "PLAN_READY") return null;
   return `Edição bloqueada na fase ${phase ?? "sem fase"}: registre o plano com orch_submit_plan antes de editar (fase PLAN_READY).`;
-}
-
-function git(root: string, args: string[]): string | null {
-  try {
-    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return null;
-  }
 }
 
 export function writePreflight(taskDir: string, ticket: ExecutionTicket, root: string): void {

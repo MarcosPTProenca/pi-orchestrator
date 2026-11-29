@@ -3,6 +3,16 @@ import assert from "node:assert/strict";
 import { belowFloor, parseVersion } from "../src/shared/herdr.ts";
 import { makeHarness } from "./fakes.ts";
 
+function delegateAnalise(h: ReturnType<typeof makeHarness>) {
+  return h.orch.delegate({
+    project_path: h.project,
+    role: "investigate",
+    request: "Analise",
+    objective: "Analise",
+    mode: "report",
+  });
+}
+
 test("parseVersion lê a saída de herdr --version e recusa o que não é versão", () => {
   assert.equal(parseVersion("herdr 0.9.1\n"), "0.9.1");
   assert.equal(parseVersion("herdr 0.8.0"), "0.8.0");
@@ -46,13 +56,7 @@ test("presentation spaces: cada tarefa ganha workspace próprio, sem tab compart
 
 test("presentation spaces: cancel fecha o workspace da tarefa, não só a tab", async () => {
   const h = makeHarness({ presentationSpaces: true });
-  const t = await h.orch.delegate({
-    project_path: h.project,
-    role: "investigate",
-    request: "Analise",
-    objective: "Analise",
-    mode: "report",
-  });
+  const t = await delegateAnalise(h);
   await h.orch.cancel(t.task_id);
   assert.deepEqual(
     h.herdr.opsOf("closeWorkspace").map((o) => o.args),
@@ -64,13 +68,7 @@ test("presentation spaces: cancel fecha o workspace da tarefa, não só a tab", 
 
 test("presentation spaces: close também fecha o workspace da tarefa", async () => {
   const h = makeHarness({ presentationSpaces: true });
-  const t = await h.orch.delegate({
-    project_path: h.project,
-    role: "investigate",
-    request: "Analise",
-    objective: "Analise",
-    mode: "report",
-  });
+  const t = await delegateAnalise(h);
   await h.orch.close(t.task_id);
   assert.deepEqual(
     h.herdr.opsOf("closeWorkspace").map((o) => o.args),
@@ -96,13 +94,7 @@ test("presentation spaces: abaixo de 0.8.0 recusa antes de qualquer efeito", asy
 
 test("modo padrão continua flat: tab no workspace do projeto, sem marca de projeção", async () => {
   const h = makeHarness();
-  const t = await h.orch.delegate({
-    project_path: h.project,
-    role: "investigate",
-    request: "Analise",
-    objective: "Analise",
-    mode: "report",
-  });
+  const t = await delegateAnalise(h);
   assert.equal(h.herdr.opsOf("createTab").length, 1);
   assert.equal(h.herdr.opsOf("createWorkspace").length, 1);
   assert.ok(!t.projected);

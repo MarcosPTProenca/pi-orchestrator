@@ -1,31 +1,14 @@
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toExecutionTicket, type ExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { PHASE_FILE, ticketFingerprint, type ImplementationPlan } from "../src/shared/plan.ts";
-import workerExtension from "../src/worker/worker-ext.ts";
+import { loadWorker } from "./worker-harness.ts";
 
-type Handler = (event: Record<string, unknown>, ctx?: unknown) => unknown;
-type Tool = { execute: (id: string, params: Record<string, unknown>) => Promise<{ content: { text: string }[] }> };
 type Block = { block?: boolean; reason?: string } | undefined;
-
-function loadWorker(): { handlers: Record<string, Handler>; tools: Record<string, Tool> } {
-  const handlers: Record<string, Handler> = {};
-  const tools: Record<string, Tool> = {};
-  workerExtension({
-    on: (name: string, fn: Handler) => {
-      handlers[name] = fn;
-    },
-    registerTool: (t: { name: string } & Tool) => {
-      tools[t.name] = t;
-    },
-    registerEntryRenderer: () => {},
-    appendEntry: () => {},
-  } as never);
-  return { handlers, tools };
-}
 
 async function withWorkerTask(ticketJson: boolean, fn: (taskDir: string) => void | Promise<void>): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "gate-repo-"));
@@ -70,11 +53,10 @@ async function withWorkerTask(ticketJson: boolean, fn: (taskDir: string) => void
   }
 }
 
-const phaseOf = (taskDir: string): string | undefined =>
-  (JSON.parse(readFileSync(join(taskDir, PHASE_FILE), "utf8")) as { phase?: string }).phase;
+const phaseOf = (taskDir: string): string | undefined => readJson<{ phase?: string }>(join(taskDir, PHASE_FILE)).phase;
 
 function planFor(taskDir: string): ImplementationPlan {
-  const t = JSON.parse(readFileSync(join(taskDir, "ticket.json"), "utf8")) as ExecutionTicket;
+  const t = readJson<ExecutionTicket>(join(taskDir, "ticket.json"));
   return {
     schema_version: 1,
     task_id: t.task_id,

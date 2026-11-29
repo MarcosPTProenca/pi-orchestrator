@@ -2,8 +2,24 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeHarness, writeReport } from "./fakes.ts";
 
-async function running(h: ReturnType<typeof makeHarness>) {
+type Harness = ReturnType<typeof makeHarness>;
+type Running = { task_id: string; task_dir: string; pane_id: string };
+
+async function running(h: Harness): Promise<Running> {
   return h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+}
+
+function setPane(h: Harness, paneId: string, patch: Record<string, unknown>): void {
+  h.herdr.panesList = h.herdr.panesList.map((p) => (p.pane_id === paneId ? { ...p, ...patch } : p));
+}
+
+async function reportAndRefresh(h: Harness, t: Running, body: Record<string, unknown>, stamp?: string): Promise<void> {
+  writeReport(t.task_dir, t.task_id, body, stamp);
+  await h.orch.refresh(t.task_id);
+}
+async function expectSwapRefusal(h: Harness, taskId: string): Promise<void> {
+  await assert.rejects(h.orch.send(taskId, "oi"), /trocou de agente/);
+  assert.equal(h.herdr.opsOf("prompt").length, 0);
 }
 
 test("mensagem a worker em execução segue para o painel e o status não muda", async () => {
@@ -19,39 +35,29 @@ test("mensagem a worker em execução segue para o painel e o status não muda",
 test("retoma tarefa concluída no mesmo painel e recebe novo relatório", async () => {
   const h = makeHarness();
   const t = await running(h);
-  h.herdr.panesList = h.herdr.panesList.map((p) =>
-    p.pane_id === t.pane_id ? { ...p, agent: "pi", agent_status: "idle" } : p,
-  );
-  writeReport(t.task_dir, t.task_id, { status: "done", result: "revisado" }, "1");
-  await h.orch.refresh(t.task_id);
+  setPane(h, t.pane_id, { agent: "pi", agent_status: "idle" });
+  await reportAndRefresh(h, t, { status: "done", result: "revisado" }, "1");
   await h.orch.send(t.task_id, "corrija a revisão");
   assert.equal(h.orch.get(t.task_id).status, "running");
   assert.deepEqual(h.herdr.opsOf("prompt")[0].args, { target: t.pane_id, text: "corrija a revisão" });
-  writeReport(t.task_dir, t.task_id, { status: "done", result: "corrigido" }, "2");
-  await h.orch.refresh(t.task_id);
+  await reportAndRefresh(h, t, { status: "done", result: "corrigido" }, "2");
   assert.equal(h.orch.get(t.task_id).result, "corrigido");
 });
+
 test("não retoma tarefa concluída com painel trocado", async () => {
   const h = makeHarness();
   const t = await running(h);
-  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" });
-  await h.orch.refresh(t.task_id);
-  h.herdr.panesList = h.herdr.panesList.map((p) => (p.pane_id === t.pane_id ? { ...p, terminal_id: "outro" } : p));
-  await assert.rejects(h.orch.send(t.task_id, "oi"), /trocou de agente/);
-  assert.equal(h.herdr.opsOf("prompt").length, 0);
+  await reportAndRefresh(h, t, { status: "done", result: "ok" });
+  setPane(h, t.pane_id, { terminal_id: "outro" });
+  await expectSwapRefusal(h, t.task_id);
 });
 
 test("falha de envio preserva relatório anterior e estado concluído", async () => {
   const h = makeHarness();
   const t = await running(h);
-  h.herdr.panesList = h.herdr.panesList.map((p) =>
-    p.pane_id === t.pane_id ? { ...p, agent: "pi", agent_status: "idle" } : p,
-  );
-  writeReport(t.task_dir, t.task_id, { status: "done", result: "original" }, "1");
-  await h.orch.refresh(t.task_id);
-  h.herdr.prompt = async () => {
-    throw new Error("envio falhou");
-  };
+  setPane(h, t.pane_id, { agent: "pi", agent_status: "idle" });
+  await reportAndRefresh(h, t, { status: "done", result: "original" }, "1");
+  h.herdr.prompt = () => Promise.reject(new Error("envio falhou"));
   await assert.rejects(h.orch.send(t.task_id, "continue"), /envio falhou/);
   assert.equal(h.orch.get(t.task_id).status, "done");
   assert.equal(await h.orch.refresh(t.task_id), null);
@@ -61,11 +67,8 @@ test("falha de envio preserva relatório anterior e estado concluído", async ()
 test("não retoma worker concluído ainda ocupado", async () => {
   const h = makeHarness();
   const t = await running(h);
-  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" });
-  await h.orch.refresh(t.task_id);
-  h.herdr.panesList = h.herdr.panesList.map((p) =>
-    p.pane_id === t.pane_id ? { ...p, agent: "pi", agent_status: "working" } : p,
-  );
+  await reportAndRefresh(h, t, { status: "done", result: "ok" });
+  setPane(h, t.pane_id, { agent: "pi", agent_status: "working" });
   await assert.rejects(h.orch.send(t.task_id, "oi"), /não está disponível e ocioso/);
   assert.equal(h.orch.get(t.task_id).status, "done");
   assert.equal(h.herdr.opsOf("prompt").length, 0);
@@ -74,9 +77,8 @@ test("não retoma worker concluído ainda ocupado", async () => {
 test("painel trocado recusa e não envia", async () => {
   const h = makeHarness();
   const t = await running(h);
-  h.herdr.panesList = h.herdr.panesList.map((p) => (p.pane_id === t.pane_id ? { ...p, terminal_id: "outro" } : p));
-  await assert.rejects(h.orch.send(t.task_id, "oi"), /trocou de agente/);
-  assert.equal(h.herdr.opsOf("prompt").length, 0);
+  setPane(h, t.pane_id, { terminal_id: "outro" });
+  await expectSwapRefusal(h, t.task_id);
 });
 
 test("texto vazio recusa", async () => {
@@ -88,8 +90,7 @@ test("texto vazio recusa", async () => {
 test("worker bloqueado: envio vira resposta (reabre a tarefa)", async () => {
   const h = makeHarness();
   const t = await running(h);
-  writeReport(t.task_dir, t.task_id, { status: "blocked", question: "A ou B?" }, "1");
-  await h.orch.refresh(t.task_id);
+  await reportAndRefresh(h, t, { status: "blocked", question: "A ou B?" }, "1");
   await h.orch.send(t.task_id, "use A");
   assert.equal(h.orch.get(t.task_id).status, "running");
   assert.equal(h.herdr.opsOf("prompt")[0].args && (h.herdr.opsOf("prompt")[0].args as { text: string }).text, "use A");
@@ -98,9 +99,8 @@ test("worker bloqueado: envio vira resposta (reabre a tarefa)", async () => {
 test("worker bloqueado com painel trocado: recusa e não envia (mesma checagem de dono)", async () => {
   const h = makeHarness();
   const t = await running(h);
-  writeReport(t.task_dir, t.task_id, { status: "blocked", question: "A ou B?" }, "1");
-  await h.orch.refresh(t.task_id);
-  h.herdr.panesList = h.herdr.panesList.map((p) => (p.pane_id === t.pane_id ? { ...p, terminal_id: "outro" } : p));
+  await reportAndRefresh(h, t, { status: "blocked", question: "A ou B?" }, "1");
+  setPane(h, t.pane_id, { terminal_id: "outro" });
   await assert.rejects(h.orch.send(t.task_id, "use A"), /trocou de agente/);
   assert.equal(h.herdr.opsOf("prompt").length, 0);
   assert.equal(h.orch.get(t.task_id).status, "blocked");
@@ -109,11 +109,8 @@ test("worker bloqueado com painel trocado: recusa e não envia (mesma checagem d
 test("retoma worker concluído cujo painel está em done (estado que o Herdr reporta após terminar)", async () => {
   const h = makeHarness();
   const t = await running(h);
-  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" });
-  await h.orch.refresh(t.task_id);
-  h.herdr.panesList = h.herdr.panesList.map((p) =>
-    p.pane_id === t.pane_id ? { ...p, agent: "pi", agent_status: "done" } : p,
-  );
+  await reportAndRefresh(h, t, { status: "done", result: "ok" });
+  setPane(h, t.pane_id, { agent: "pi", agent_status: "done" });
   await h.orch.send(t.task_id, "corrija o conflito da PR");
   assert.equal(h.orch.get(t.task_id).status, "running");
   assert.equal(h.herdr.opsOf("prompt").length, 1);

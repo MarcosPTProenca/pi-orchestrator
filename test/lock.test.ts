@@ -1,6 +1,7 @@
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -11,7 +12,7 @@ function childAcquire(dir: string): { owner: boolean; holder?: { pid: number } }
   const code = `import("./src/shared/lock.ts").then(m=>{const r=m.acquireOwnership(${JSON.stringify(dir)});console.log(JSON.stringify(r));process.exit(0)})`;
   const out = spawnSync(process.execPath, ["--import", "tsx", "-e", code], { cwd: ROOT, encoding: "utf8" });
   if (out.status !== 0) throw new Error(out.stderr);
-  return JSON.parse(out.stdout.trim().split("\n").pop() as string);
+  return JSON.parse(out.stdout.trim().split("\n").pop() as string) as { owner: boolean; holder?: { pid: number } };
 }
 
 test("primeira instância vira dona; segunda instância viva não é dona", () => {
@@ -31,7 +32,7 @@ test("posse de processo morto é retomada", () => {
   const pidMorto = 2 ** 22 - 3;
   writeFileSync(join(dir, "owner.json"), JSON.stringify({ pid: pidMorto, started_at: "x" }));
   assert.equal(acquireOwnership(dir).owner, true);
-  assert.equal(JSON.parse(readFileSync(join(dir, "owner.json"), "utf8")).pid, process.pid);
+  assert.equal(readJson(join(dir, "owner.json")).pid, process.pid);
   releaseOwnership(dir);
 });
 

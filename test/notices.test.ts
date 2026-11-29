@@ -29,10 +29,15 @@ function fakeClock() {
 
 type Item = { key: string; text: string };
 
-test("três conclusões em 2 s viram um envio só", () => {
+function newBatcher() {
   const clock = fakeClock();
   const sent: Item[][] = [];
   const b = new NoticeBatcher<Item>(5000, (items) => sent.push(items), clock.sched);
+  return { clock, sent, b };
+}
+
+test("três conclusões em 2 s viram um envio só", () => {
+  const { clock, sent, b } = newBatcher();
   b.push({ key: "t-1:done", text: "a" });
   clock.advance(1000);
   b.push({ key: "t-2:done", text: "b" });
@@ -47,9 +52,7 @@ test("três conclusões em 2 s viram um envio só", () => {
 });
 
 test("duas conclusões com 10 s de diferença viram dois envios", () => {
-  const clock = fakeClock();
-  const sent: Item[][] = [];
-  const b = new NoticeBatcher<Item>(5000, (items) => sent.push(items), clock.sched);
+  const { clock, sent, b } = newBatcher();
   b.push({ key: "t-1:done", text: "a" });
   clock.advance(10000);
   b.push({ key: "t-2:done", text: "b" });
@@ -58,9 +61,7 @@ test("duas conclusões com 10 s de diferença viram dois envios", () => {
 });
 
 test("evento repetido na mesma janela não gera segundo item", () => {
-  const clock = fakeClock();
-  const sent: Item[][] = [];
-  const b = new NoticeBatcher<Item>(5000, (items) => sent.push(items), clock.sched);
+  const { clock, sent, b } = newBatcher();
   b.push({ key: "t-1:done", text: "a" });
   b.push({ key: "t-1:done", text: "a" });
   clock.advance(5000);
@@ -89,9 +90,7 @@ test("falha no envio tenta de novo e desiste após o limite, sem laço infinito"
 });
 
 test("drain cancela o envio pendente e devolve o que estava na janela", () => {
-  const clock = fakeClock();
-  const sent: Item[][] = [];
-  const b = new NoticeBatcher<Item>(5000, (items) => sent.push(items), clock.sched);
+  const { clock, sent, b } = newBatcher();
   b.push({ key: "t-1:done", text: "a" });
   assert.deepEqual(
     b.drain().map((i) => i.key),

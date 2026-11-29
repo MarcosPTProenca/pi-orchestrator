@@ -1,3 +1,4 @@
+import { asPromise } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { workerToolSet } from "../src/shared/worker-tools.ts";
@@ -16,10 +17,12 @@ test("nenhum modo expõe ferramenta de veredito de review ao worker", () => {
 });
 
 test("a extensão do worker não registra ferramenta de veredito de review", async () => {
-  await asWorker({ task_id: "t-review01", task_dir: process.cwd() }, async (w) => {
-    assert.equal(w.tools.orch_review_verdict, undefined);
-    assert.ok(w.tools.orch_report, "controle: contratos orch_* continuam");
-  });
+  await asWorker({ task_id: "t-review01", task_dir: process.cwd() }, (w) =>
+    asPromise(() => {
+      assert.equal(w.tools.orch_review_verdict, undefined);
+      assert.ok(w.tools.orch_report, "controle: contratos orch_* continuam");
+    }),
+  );
 });
 
 test("bash do worker que cita o store de review é bloqueado", async () => {

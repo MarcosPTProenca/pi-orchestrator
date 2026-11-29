@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { toError } from "./text-value.ts";
 
 export const DEFAULT_PRIORITY = [
   "claude-bridge/claude-haiku-5-5",
@@ -59,7 +60,7 @@ export function readQuota(): Promise<ProviderQuota[]> {
         try {
           resolve(parseQuota(JSON.parse(stdout)));
         } catch (e) {
-          reject(e);
+          reject(toError(e));
         }
       },
     );

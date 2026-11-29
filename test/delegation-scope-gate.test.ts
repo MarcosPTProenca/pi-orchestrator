@@ -63,6 +63,12 @@ const implementation = (project: string, n: number) => ({
   acceptance: [`Critério verificável da issue #${n}`, "npm test verde"],
 });
 
+function assertNothingLaunched(h: ReturnType<typeof makeHarness>): void {
+  assert.equal(h.herdr.opsOf("createTab").length, 0);
+  assert.equal(h.herdr.opsOf("createWorkspace").length, 0);
+  assert.equal(h.orch.list().length, 0);
+}
+
 test("delegação válida da #224 lança worker com ticket e Herdr", async () => {
   const h = makeHarness();
   withRepo(h);
@@ -90,9 +96,7 @@ test("escopo vago recusado antes do lançamento: sem pane, sem worktree, sem tar
     }),
     /recusada antes do lançamento: .*source ausente.*seleção não resolvido/,
   );
-  assert.equal(h.herdr.opsOf("createTab").length, 0);
-  assert.equal(h.herdr.opsOf("createWorkspace").length, 0);
-  assert.equal(h.orch.list().length, 0);
+  assertNothingLaunched(h);
 });
 
 test("lote com um item vago não lança nem o item válido", async () => {
@@ -160,9 +164,7 @@ test("direct-pr que proíbe publicação é recusado antes do lançamento: sem p
     }),
     /recusada antes do lançamento: .*restrição.*modo report/,
   );
-  assert.equal(h.herdr.opsOf("createTab").length, 0);
-  assert.equal(h.herdr.opsOf("createWorkspace").length, 0);
-  assert.equal(h.orch.list().length, 0);
+  assertNothingLaunched(h);
 });
 
 test("pesquisa que proíbe publicação continua lançando (caminho sem publicação, #244)", async () => {

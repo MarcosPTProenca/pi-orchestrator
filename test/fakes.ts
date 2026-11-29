@@ -1,6 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { asPromise } from "../src/shared/promise.ts";
+
+export { asPromise };
 import type { HerdrPort, PaneInfo, TabResult, WorkspaceResult } from "../src/shared/herdr.ts";
 import { Orchestrator, type OrchDeps } from "../src/orchestrator/orchestrator.ts";
 import { Store } from "../src/shared/store.ts";
@@ -19,7 +22,7 @@ export class FakeHerdr implements HerdrPort {
   nextId = 1;
   failStart = false;
   version = "0.9.1";
-  waitImpl: WaitFn = async () => ({ timeout: true });
+  waitImpl: WaitFn = () => Promise.resolve({ timeout: true });
 
   private newPane(cwd: string, tabId: string): { pane_id: string; terminal_id: string } {
     const n = this.nextId++;
@@ -30,65 +33,66 @@ export class FakeHerdr implements HerdrPort {
     return { pane_id, terminal_id };
   }
 
-  async createWorkspace(a: { cwd: string; label: string }): Promise<WorkspaceResult> {
+  createWorkspace(a: { cwd: string; label: string }): Promise<WorkspaceResult> {
     this.calls.push({ op: "createWorkspace", args: a });
     const workspace_id = `w${this.nextId++}`;
     this.workspaces.add(workspace_id);
     const seeded_tab_id = `${workspace_id}:t1`;
     const pane = this.newPane(a.cwd, seeded_tab_id);
-    return { workspace_id, seeded_tab_id, ...pane };
+    return Promise.resolve({ workspace_id, seeded_tab_id, ...pane });
   }
 
-  async workspaceIds(): Promise<string[]> {
-    return [...this.workspaces];
+  workspaceIds(): Promise<string[]> {
+    return Promise.resolve([...this.workspaces]);
   }
 
-  async createTab(a: {
-    workspaceId: string;
-    cwd: string;
-    label: string;
-    env: Record<string, string>;
-  }): Promise<TabResult> {
+  createTab(a: { workspaceId: string; cwd: string; label: string; env: Record<string, string> }): Promise<TabResult> {
     this.calls.push({ op: "createTab", args: a });
     const tab_id = `${a.workspaceId}:t${this.nextId++}`;
     const pane = this.newPane(a.cwd, tab_id);
-    return { tab_id, ...pane };
+    return Promise.resolve({ tab_id, ...pane });
   }
 
-  async closeTab(tabId: string): Promise<void> {
+  closeTab(tabId: string): Promise<void> {
     this.calls.push({ op: "closeTab", args: tabId });
     const paneIds = [...this.tabOf.entries()].filter(([, t]) => t === tabId).map(([p]) => p);
     this.panesList = this.panesList.filter((p) => !paneIds.includes(p.pane_id));
     const wsId = tabId.split(":")[0];
     if (![...this.panesList].some((p) => p.pane_id.startsWith(`${wsId}:`))) this.workspaces.delete(wsId);
+    return Promise.resolve();
   }
 
-  async closeWorkspace(workspaceId: string): Promise<void> {
+  closeWorkspace(workspaceId: string): Promise<void> {
     this.calls.push({ op: "closeWorkspace", args: workspaceId });
     this.panesList = this.panesList.filter((p) => !p.pane_id.startsWith(`${workspaceId}:`));
     this.workspaces.delete(workspaceId);
+    return Promise.resolve();
   }
 
-  async clientVersion(): Promise<string | null> {
-    return this.version;
+  clientVersion(): Promise<string | null> {
+    return Promise.resolve(this.version);
   }
 
-  async runInPane(paneId: string, command: string): Promise<void> {
+  runInPane(paneId: string, command: string): Promise<void> {
     this.calls.push({ op: "runInPane", args: { paneId, command } });
-    if (this.failStart) throw new Error("runInPane falhou (simulado)");
+    if (this.failStart) return Promise.reject(new Error("runInPane falhou (simulado)"));
+    return Promise.resolve();
   }
 
-  async renamePane(paneId: string, label: string): Promise<void> {
+  renamePane(paneId: string, label: string): Promise<void> {
     this.calls.push({ op: "renamePane", args: { paneId, label } });
+    return Promise.resolve();
   }
 
-  async startAgent(a: { name: string; paneId: string; piArgs: string[]; timeoutMs: number }): Promise<void> {
+  startAgent(a: { name: string; paneId: string; piArgs: string[]; timeoutMs: number }): Promise<void> {
     this.calls.push({ op: "startAgent", args: a });
-    if (this.failStart) throw new Error("start falhou (simulado)");
+    if (this.failStart) return Promise.reject(new Error("start falhou (simulado)"));
+    return Promise.resolve();
   }
 
-  async prompt(target: string, text: string): Promise<void> {
+  prompt(target: string, text: string): Promise<void> {
     this.calls.push({ op: "prompt", args: { target, text } });
+    return Promise.resolve();
   }
 
   async waitAgent(target: string, until: string[], timeoutMs: number, signal?: AbortSignal) {
@@ -97,13 +101,13 @@ export class FakeHerdr implements HerdrPort {
     return this.waitImpl(target, until, timeoutMs);
   }
 
-  async panes(): Promise<PaneInfo[]> {
-    return this.panesList.map((p) => ({ ...p }));
+  panes(): Promise<PaneInfo[]> {
+    return Promise.resolve(this.panesList.map((p) => ({ ...p })));
   }
 
-  async readRecent(_target: string, _lines: number): Promise<string> {
-    this.calls.push({ op: "readRecent", args: _target });
-    return this.recentText;
+  readRecent(target: string): Promise<string> {
+    this.calls.push({ op: "readRecent", args: target });
+    return Promise.resolve(this.recentText);
   }
 
   recentText = "";
@@ -175,4 +179,25 @@ export function writeReport(taskDir: string, taskId: string, body: Record<string
     join(taskDir, "report.json"),
     JSON.stringify({ task_id: taskId, question: null, artifacts: [], result: "", reported_at: stamp, ...body }),
   );
+}
+
+export type Json = Record<string, unknown>;
+
+export function readJson<T = Json>(file: string): T {
+  return JSON.parse(readFileSync(file, "utf8")) as T;
+}
+
+export function orchestratorIn(h: Harness, name: string, extra: Partial<OrchDeps>): Orchestrator {
+  return new Orchestrator({
+    leaseWorktree: (_p, id) => `/wt/${id}`,
+    herdr: h.herdr,
+    store: new Store(join(h.stateDir, `${name}.json`)),
+    tasksDir: join(h.stateDir, `${name}-tasks`),
+    workerExtPath: "/x",
+    now: () => h.clock.ms,
+    newHex: () => "fefefefe",
+    availableModels: () => [],
+    dryRun: false,
+    ...extra,
+  });
 }

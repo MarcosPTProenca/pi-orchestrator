@@ -48,7 +48,7 @@ test("orch_plan expõe as seis ações e exige action", () => {
 
 test("orch_status, orch_close e orch_send expõem os parâmetros consolidados", () => {
   const tools = registeredTools();
-  const keys = (name: string) => Object.keys((tools.get(name)?.parameters.properties ?? {}) as object);
+  const keys = (name: string) => Object.keys(tools.get(name)?.parameters.properties ?? {});
   assert.ok(keys("orch_status").includes("idle"));
   assert.ok(keys("orch_close").includes("action"));
   assert.ok(keys("orch_send").includes("ask_id"));
@@ -58,9 +58,9 @@ test("orch_send encaminha resposta blocked para o fluxo de resposta e orch_close
   const calls: string[] = [];
   const orch = {
     get: () => ({ status: "blocked" }),
-    send: async (taskId: string, text: string, askId?: string) => {
+    send: (taskId: string, text: string, askId?: string) => {
       calls.push(`send:${taskId}:${text}:${askId ?? "sem-id"}`);
-      return { task_id: taskId, status: "running" };
+      return Promise.resolve({ task_id: taskId, status: "running" });
     },
     release: (taskId: string) => {
       calls.push(`release:${taskId}`);

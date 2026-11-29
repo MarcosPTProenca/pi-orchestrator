@@ -1,3 +1,4 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
@@ -46,7 +47,7 @@ test("código de saída diferente de zero é repassado", async () => {
   try {
     const r = await runProcessGroup("sh", ["-c", "echo erro 1>&2; exit 3"], { cwd: dir, env, timeout: 10_000 });
     assert.equal(r.code, 3);
-    assert.match(r.stderr, /erro/);
+    assert.match(textOf(r.stderr), /erro/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

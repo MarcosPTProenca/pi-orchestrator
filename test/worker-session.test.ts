@@ -13,9 +13,9 @@ test("o worker grava o caminho da própria sessão Pi na pasta da tarefa", () =>
     process.env.PI_ORCH_ROLE = "worker";
     process.env.PI_ORCH_TASK_ID = "t-sess";
     process.env.PI_ORCH_TASK_DIR = dir;
-    const handlers: Record<string, Function> = {};
+    const handlers: Record<string, (...args: unknown[]) => unknown> = {};
     workerExtension({
-      on: (name: string, fn: Function) => {
+      on: (name: string, fn: (...args: unknown[]) => unknown) => {
         handlers[name] = fn;
       },
       registerTool: () => {},

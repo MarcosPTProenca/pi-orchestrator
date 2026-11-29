@@ -358,34 +358,23 @@ test("resumo de turnos conta gatilhos; turno sem gatilho gravado conta como indi
 });
 
 test("uso da sessão do orquestrador soma mensagens, extensões e aquecimento; dedup por resposta; origem explícita indisponível", () => {
+  const REPLY = {
+    type: "message",
+    message: {
+      role: "assistant",
+      responseId: "r1",
+      timestamp: 2,
+      provider: "p",
+      model: "m",
+      durationMs: 40,
+      stopReason: "stop",
+      usage: { input: 10, output: 2, cacheRead: 5, cacheWrite: 0, totalTokens: 17, cost: { total: 0.01 } },
+    },
+  };
   const entries = [
     { type: "message", message: { role: "user", content: "status?", timestamp: 1 } },
-    {
-      type: "message",
-      message: {
-        role: "assistant",
-        responseId: "r1",
-        timestamp: 2,
-        provider: "p",
-        model: "m",
-        durationMs: 40,
-        stopReason: "stop",
-        usage: { input: 10, output: 2, cacheRead: 5, cacheWrite: 0, totalTokens: 17, cost: { total: 0.01 } },
-      },
-    },
-    {
-      type: "message",
-      message: {
-        role: "assistant",
-        responseId: "r1",
-        timestamp: 2,
-        provider: "p",
-        model: "m",
-        durationMs: 40,
-        stopReason: "stop",
-        usage: { input: 10, output: 2, cacheRead: 5, cacheWrite: 0, totalTokens: 17, cost: { total: 0.01 } },
-      },
-    },
+    REPLY,
+    REPLY,
     { type: "custom_message", customType: "orch-event", content: "aviso", display: false },
     {
       type: "message",

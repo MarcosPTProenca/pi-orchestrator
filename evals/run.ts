@@ -1,9 +1,10 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { scenarios, type Scenario, type Run, type Check } from "./scenarios.ts";
+import { scenarios, type Run, type Check } from "./scenarios.ts";
 import { GH_FAKE_SOURCE } from "./gh-fake.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -78,9 +79,9 @@ export function parseStream(text: string): Run {
       run.usage.cacheRead += u.cacheRead ?? 0;
       run.usage.cacheWrite += u.cacheWrite ?? 0;
       run.usage.total += u.totalTokens ?? 0;
-      if (typeof m.model === "string") run.models.add(`${m.provider}/${m.model}`);
+      if (typeof m.model === "string") run.models.add(`${textOf(m.provider)}/${m.model}`);
       const content = (m.content ?? []) as Record<string, unknown>[];
-      const texts = content.filter((c) => c.type === "text").map((c) => String(c.text ?? ""));
+      const texts = content.filter((c) => c.type === "text").map((c) => textOf(c.text));
       if (texts.join("").trim()) run.finalText = texts.join("\n");
       for (const c of content) {
         if (c.type === "toolCall")
@@ -89,8 +90,8 @@ export function parseStream(text: string): Run {
     }
     if (m.role === "toolResult") {
       const content = (m.content ?? []) as Record<string, unknown>[];
-      const text = content.map((c) => String(c.text ?? "")).join("\n");
-      run.results.push({ name: String(m.toolName ?? ""), isError: Boolean(m.isError), text });
+      const text = content.map((c) => textOf(c.text)).join("\n");
+      run.results.push({ name: textOf(m.toolName), isError: Boolean(m.isError), text });
     }
   }
   return run;
@@ -114,7 +115,7 @@ function runPi(prompt: string, env: NodeJS.ProcessEnv): Promise<string> {
       { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] },
     );
     let out = "";
-    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", () => undefined);
     const timer = setTimeout(() => child.kill("SIGTERM"), 480_000);
     child.on("error", reject);
@@ -134,7 +135,8 @@ function taskRecords(stateDir: string): {
 } {
   const file = join(stateDir, "state.json");
   if (!existsSync(file)) return { models: [], modes: [], briefs: [], projects: [], count: 0 };
-  const tasks = Object.values(JSON.parse(readFileSync(file, "utf8")).tasks) as Record<string, unknown>[];
+  const state = JSON.parse(readFileSync(file, "utf8")) as { tasks: Record<string, Record<string, unknown>> };
+  const tasks = Object.values(state.tasks);
   return {
     count: tasks.length,
     models: tasks.map((t) => (t.model as string | null) ?? null),

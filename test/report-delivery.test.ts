@@ -1,12 +1,13 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateReport } from "../src/shared/contract.ts";
 import { fallbackReportFor } from "../src/worker/fallback.ts";
 import workerExtension from "../src/worker/worker-ext.ts";
-import { makeHarness, writeReport } from "./fakes.ts";
+import { makeHarness, writeReport, readJson } from "./fakes.ts";
 
 async function started(h: ReturnType<typeof makeHarness>) {
   return h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
@@ -58,7 +59,11 @@ test("primeira execução sem orch_report continua falha", async () => {
   assert.equal(h.orch.get(t.task_id).result, "Encerrou o turno sem chamar orch_report.");
 });
 
-function withWorkerEnv(taskId: string, dir: string, fn: (handlers: Record<string, Function>) => Promise<void>) {
+function withWorkerEnv(
+  taskId: string,
+  dir: string,
+  fn: (handlers: Record<string, (...args: unknown[]) => unknown>) => Promise<void>,
+) {
   return async () => {
     const previous = { ...process.env };
     try {
@@ -67,9 +72,9 @@ function withWorkerEnv(taskId: string, dir: string, fn: (handlers: Record<string
       process.env.PI_ORCH_TASK_DIR = dir;
       delete process.env.PI_ORCH_HOOK_URL;
       delete process.env.PI_ORCH_HOOK_TOKEN;
-      const handlers: Record<string, Function> = {};
+      const handlers: Record<string, (...args: unknown[]) => unknown> = {};
       workerExtension({
-        on: (name: string, f: Function) => {
+        on: (name: string, f: (...args: unknown[]) => unknown) => {
           handlers[name] = f;
         },
         registerTool: () => {},
@@ -92,10 +97,10 @@ test(
     await handlers.agent_end({ messages: [] }, { sessionManager: { getEntries: () => [] } });
     await handlers.agent_before_settle({ entries: [], continue: false, context: {}, outcome: {} }, {});
     await handlers.agent_end({ messages: [] }, { sessionManager: { getEntries: () => [] } });
-    const r = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    const r = readJson(join(dir, "report.json"));
     assert.equal(r.task_id, "t-end1");
     assert.equal(r.status, "failed");
-    assert.match(r.result, /relatório inválido/);
+    assert.match(textOf(r.result), /relatório inválido/);
     assert.ok(
       readdirSync(dir).some((n) => /^report-invalid-/.test(n)),
       "relatório inválido preservado",
@@ -109,6 +114,6 @@ test(
     const dir = process.env.PI_ORCH_TASK_DIR as string;
     writeReport(dir, "t-end2", { status: "done", result: "ok" });
     await handlers.agent_end({ messages: [] }, { sessionManager: { getEntries: () => [] } });
-    assert.equal(JSON.parse(readFileSync(join(dir, "report.json"), "utf8")).status, "done");
+    assert.equal(readJson(join(dir, "report.json")).status, "done");
   }),
 );

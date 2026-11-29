@@ -30,7 +30,10 @@ function workerTools(): Record<string, Tool> {
       appendEntry: () => {},
     } as never);
   } finally {
-    for (const [key, value] of previous) value === undefined ? delete process.env[key] : (process.env[key] = value);
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
     rmSync(taskDir, { recursive: true, force: true });
   }
   return tools;
