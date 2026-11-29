@@ -90,11 +90,7 @@ export function addNewUsage(
       ids.push(key);
     }
     const u = m.usage ?? {};
-    out.input += u.input ?? 0;
-    out.output += u.output ?? 0;
-    out.cacheRead += u.cacheRead ?? 0;
-    out.cacheWrite += u.cacheWrite ?? 0;
-    out.totalTokens += u.totalTokens ?? 0;
+    addTokens(out, u);
     if (typeof u.cost?.total === "number") {
       out.cost += u.cost.total;
       anyCost = true;
@@ -235,6 +231,17 @@ interface SessionUsageEntry {
   usage?: Partial<Omit<Usage, "cost" | "costFromProvider">> & { cost?: { total?: number } };
 }
 
+function addTokens(
+  out: Usage,
+  u: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number },
+): void {
+  out.input += u.input ?? 0;
+  out.output += u.output ?? 0;
+  out.cacheRead += u.cacheRead ?? 0;
+  out.cacheWrite += u.cacheWrite ?? 0;
+  out.totalTokens += u.totalTokens ?? 0;
+}
+
 export function addCacheWarmUsage(
   prev: { warm?: Usage; warmIds?: string[] },
   entries: unknown[],
@@ -248,11 +255,7 @@ export function addCacheWarmUsage(
     seen.add(e.id);
     ids.push(e.id);
     const u = e.usage ?? {};
-    out.input += u.input ?? 0;
-    out.output += u.output ?? 0;
-    out.cacheRead += u.cacheRead ?? 0;
-    out.cacheWrite += u.cacheWrite ?? 0;
-    out.totalTokens += u.totalTokens ?? 0;
+    addTokens(out, u);
     if (typeof u.cost?.total === "number") {
       out.cost += u.cost.total;
       out.costAvailable = true;

@@ -38,6 +38,15 @@ async function askAndNotice(
   return h.orch.noticeFor(t.task_id);
 }
 
+function refusedWith(motivo: RegExp): (err: Error) => boolean {
+  return (err) => {
+    assert.match(err.message, motivo);
+    assert.match(err.message, /a1 segue pendente/);
+    assert.match(err.message, /orch_status/);
+    return true;
+  };
+}
+
 test("pergunta operacional chega como aviso sem mudar o status nem entrar no inbox", async () => {
   const { h, t } = await startTask();
   appendAsk(t.task_dir, entry("a1"));
@@ -225,9 +234,7 @@ test("falha ao enviar ao painel mantém a pergunta pendente e a retentativa com 
   const { h, t } = await startTask();
   await askAndNotice(h, t, entry("a1"));
   const real = h.herdr.prompt.bind(h.herdr);
-  h.herdr.prompt = async () => {
-    throw new Error("painel ocupado");
-  };
+  h.herdr.prompt = () => Promise.reject(new Error("painel ocupado"));
   await assert.rejects(h.orch.send(t.task_id, "use o helper", "a1"), /painel ocupado/);
   assert.equal(h.orch.get(t.task_id).pending_ask?.id, "a1", "não marca como entregue");
   h.herdr.prompt = real;
@@ -271,12 +278,7 @@ test("painel inexistente com pergunta pendente: nada enviado, pergunta segue pen
   const { h, t } = await startTask();
   await askAndNotice(h, t, entry("a1"));
   h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
-  await assert.rejects(h.orch.send(t.task_id, "resposta", "a1"), (err: Error) => {
-    assert.match(err.message, /não existe mais; nada foi enviado/);
-    assert.match(err.message, /a1 segue pendente/);
-    assert.match(err.message, /orch_status/);
-    return true;
-  });
+  await assert.rejects(h.orch.send(t.task_id, "resposta", "a1"), refusedWith(/não existe mais; nada foi enviado/));
   assert.equal(h.herdr.opsOf("prompt").length, 0);
   assert.equal(h.orch.get(t.task_id).pending_ask?.id, "a1", "a pergunta não se perde");
   assert.match(h.orch.get(t.task_id).pending_ask?.send_error ?? "", /não existe mais/, "o motivo fica registrado");
@@ -286,12 +288,7 @@ test("painel trocado de agente com pergunta pendente: não envia a outro agente 
   const { h, t } = await startTask();
   await askAndNotice(h, t, entry("a1"));
   h.herdr.panesList = h.herdr.panesList.map((p) => (p.pane_id === t.pane_id ? { ...p, terminal_id: "outro" } : p));
-  await assert.rejects(h.orch.send(t.task_id, "resposta", "a1"), (err: Error) => {
-    assert.match(err.message, /trocou de agente; nada foi enviado/);
-    assert.match(err.message, /a1 segue pendente/);
-    assert.match(err.message, /orch_status/);
-    return true;
-  });
+  await assert.rejects(h.orch.send(t.task_id, "resposta", "a1"), refusedWith(/trocou de agente; nada foi enviado/));
   assert.equal(h.herdr.opsOf("prompt").length, 0);
   assert.equal(h.orch.get(t.task_id).pending_ask?.id, "a1");
   assert.match(h.orch.get(t.task_id).pending_ask?.send_error ?? "", /trocou de agente/);
@@ -300,9 +297,7 @@ test("painel trocado de agente com pergunta pendente: não envia a outro agente 
 test("falha do painel ao receber a resposta: pergunta segue pendente, motivo registrado e a retentativa diz como repetir", async () => {
   const { h, t } = await startTask();
   await askAndNotice(h, t, entry("a1"));
-  h.herdr.prompt = async () => {
-    throw new Error("painel ocupado");
-  };
+  h.herdr.prompt = () => Promise.reject(new Error("painel ocupado"));
   await assert.rejects(h.orch.send(t.task_id, "resposta", "a1"), (err: Error) => {
     assert.match(err.message, /painel ocupado/);
     assert.match(err.message, /a1 segue pendente/);

@@ -9,6 +9,10 @@ async function delegated(h: Harness) {
 }
 
 // keep: avança o relógio, ajusta o estado do pane e reconcilia a tarefa, como o sweep periódico faz.
+async function idleMinutes(h: Harness, t: { task_id: string; pane_id: string }, minutes: number[]) {
+  for (const m of minutes) await tick(h, t.task_id, t.pane_id, "idle", m);
+}
+
 async function tick(h: Harness, taskId: string, paneId: string, agentStatus: string, minutes: number) {
   h.clock.ms += minutes * MIN;
   h.herdr.panesList = h.herdr.panesList.map((p) =>
@@ -20,8 +24,7 @@ async function tick(h: Harness, taskId: string, paneId: string, agentStatus: str
 test("worker encerra o turno sem orch_report e o pane fica ocioso: falha com motivo após o limite (#227)", async () => {
   const h = makeHarness();
   const t = await delegated(h);
-  await tick(h, t.task_id, t.pane_id, "idle", 0);
-  await tick(h, t.task_id, t.pane_id, "idle", 9);
+  await idleMinutes(h, t, [0, 9]);
   assert.equal(h.orch.get(t.task_id).status, "running", "abaixo do limite ainda não falha");
 
   const ev = await tick(h, t.task_id, t.pane_id, "idle", 2);
@@ -52,8 +55,7 @@ test("pane trabalhando nunca falha por ociosidade", async () => {
 test("reenvio a tarefa concluída recomeça o relógio ocioso do zero (#231)", async () => {
   const h = makeHarness();
   const t = await delegated(h);
-  await tick(h, t.task_id, t.pane_id, "idle", 0);
-  await tick(h, t.task_id, t.pane_id, "idle", 9);
+  await idleMinutes(h, t, [0, 9]);
   writeReport(t.task_dir, t.task_id, { status: "done", result: "primeiro" }, "1");
   await h.orch.refresh(t.task_id);
   assert.equal(h.orch.get(t.task_id).status, "done");

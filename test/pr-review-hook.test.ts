@@ -1,3 +1,5 @@
+import { reviewVerdictJson } from "./review-fixtures.ts";
+import { asPromise } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -13,18 +15,7 @@ const H1 = "a".repeat(40);
 const H2 = "c".repeat(40);
 const PR = { owner: "MarcosPTProenca", name: "pi-orchestrator", number: 300 };
 
-const verdictJson = (reviewed: string, verdict = "approve") =>
-  JSON.stringify({
-    schema_version: 2,
-    verdict,
-    reviewed_sha: reviewed,
-    risk_assessment: { level: "L1", category: "local", reason: "ajuste", evidence: ["src/x.ts:1"], confidence: "high" },
-    requires_human_judgment: false,
-    scope_drift: false,
-    criteria: [{ id: "AC-1", status: "pass", evidence: "src/x.ts:1" }],
-    findings: [],
-    suggestions: [],
-  });
+const verdictJson = (reviewed: string, verdict = "approve") => reviewVerdictJson(reviewed, verdict);
 
 const CREATE = "gh pr create --title t --body b";
 const PUSH = "git push origin feat/x";
@@ -36,11 +27,12 @@ function setup(opts: { runner: (prompt: string) => string | Promise<string>; sta
   const stateDir = mkdtempSync(join(tmpdir(), "prhook-"));
   const hook = createReviewHook({
     stateDir,
-    gh: async (args) => {
-      if (args[0] === "pr" && args[1] === "diff") return "diff --git a/src/x.ts b/src/x.ts\n+ok\n";
-      if (args.includes("url")) return JSON.stringify({ url: URL });
-      return JSON.stringify({ state: state.state, headRefOid: state.head, baseRefOid: BASE, title: "t", body: "b" });
-    },
+    gh: (args) =>
+      asPromise(() => {
+        if (args[0] === "pr" && args[1] === "diff") return "diff --git a/src/x.ts b/src/x.ts\n+ok\n";
+        if (args.includes("url")) return JSON.stringify({ url: URL });
+        return JSON.stringify({ state: state.state, headRefOid: state.head, baseRefOid: BASE, title: "t", body: "b" });
+      }),
     runner: async (input) => {
       runs.push(input.prompt);
       return opts.runner(input.prompt);

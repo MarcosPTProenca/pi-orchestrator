@@ -6,6 +6,8 @@ import { availableModels, resolveModel } from "../shared/models.ts";
 import { MODES, type Orchestrator } from "./orchestrator.ts";
 import type { DelegateInput } from "../shared/task.ts";
 import { fixInputFor, listRedPrs } from "../shared/prs.ts";
+import { textOf } from "../shared/text-value.ts";
+import { asPromise } from "../shared/promise.ts";
 import { FixQueue } from "./queue.ts";
 import { locateProject } from "./locate.ts";
 import {
@@ -243,10 +245,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       required: ["query"],
       additionalProperties: false,
     },
-    async execute(_id: string, params: { query: string }) {
-      const root = process.env.PI_ORCH_PROJECTS_ROOT ?? join(process.env.HOME ?? "", "github");
-      const candidates = locateProject(params.query, root);
-      return asText({ query: params.query, root, candidates });
+    execute(_id: string, params: { query: string }) {
+      return asPromise(() => {
+        const root = process.env.PI_ORCH_PROJECTS_ROOT ?? join(process.env.HOME ?? "", "github");
+        const candidates = locateProject(params.query, root);
+        return asText({ query: params.query, root, candidates });
+      });
     },
   });
 
@@ -541,8 +545,8 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     },
     async execute(_id: string, raw: Record<string, unknown>) {
       assertWritable();
-      const action = String(raw.action ?? "");
-      const id = String(raw.id ?? "");
+      const action = textOf(raw.action);
+      const id = textOf(raw.id);
       if (action === "show") return asText(id ? planStore.show(id) : { plans: planStore.list() });
       if (action === "approve" || action === "pause" || action === "cancel") {
         if (!id) throw new Error(`${action} exige id`);
@@ -558,9 +562,9 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       if (action === "update") {
         if (typeof raw.plan !== "string" || typeof raw.item !== "string") throw new Error("update exige plan e item");
         const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
-        if (raw.status !== undefined) fields.status = String(raw.status) as ItemStatus;
-        if (raw.task_id !== undefined) fields.task_id = String(raw.task_id);
-        if (raw.pr !== undefined) fields.pr = String(raw.pr);
+        if (raw.status !== undefined) fields.status = textOf(raw.status) as ItemStatus;
+        if (raw.task_id !== undefined) fields.task_id = textOf(raw.task_id);
+        if (raw.pr !== undefined) fields.pr = textOf(raw.pr);
         return asText(planStore.update(String(raw.plan ?? ""), String(raw.item ?? ""), fields));
       }
       if (action !== "create") throw new Error(`ação de plano inválida: ${action}`);
@@ -626,7 +630,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     },
     async execute(_id: string, params: Record<string, unknown>) {
       assertWritable();
-      const taskId = String(params.task_id ?? "");
+      const taskId = textOf(params.task_id);
       if (params.action === "release") {
         const task = orch.release(taskId);
         return asText({ task_id: task.task_id, status: task.status, worktree_note: task.worktree_note ?? null });

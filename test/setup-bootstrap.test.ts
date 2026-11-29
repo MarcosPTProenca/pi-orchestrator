@@ -1,3 +1,4 @@
+import { assertFreshBootstrap } from "./assert-helpers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
@@ -51,10 +52,7 @@ test("primeira execução instala e aponta hooks; segunda não duplica nada", ()
   const root = repo();
   const { runner, calls, gitConfig } = fakeRunner();
   const first = bootstrap(root, runner, "22.22.1", "22.18.0");
-  assert.deepEqual(
-    first.map((s) => s.outcome),
-    ["feito", "feito"],
-  );
+  assertFreshBootstrap(first);
   const second = bootstrap(root, runner, "22.22.1", "22.18.0");
   assert.deepEqual(
     second.map((s) => s.outcome),

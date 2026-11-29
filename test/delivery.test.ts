@@ -20,6 +20,12 @@ function planAB(store: PlanStore): void {
   store.act("entrega", "approve");
 }
 
+function launchedEntrega(store: PlanStore): void {
+  planAB(store);
+  store.reserve("entrega", "1");
+  store.launched("entrega", "1", T_A);
+}
+
 test("fix loop vira contrato de eventos sem decidir nada novo", () => {
   const sha = "abc123";
   assert.deepEqual(deliveryFromFix({ kind: "request_review", head_sha: sha }, T_A), {
@@ -92,9 +98,7 @@ test("trackedItems ignora pending e merged", () => {
 test("recordDelivery com fase igual não regrava o plano (sem escrita a cada ciclo)", () => {
   const d = dir();
   const store = new PlanStore(d, () => "2026-11-23T00:00:00.000Z");
-  planAB(store);
-  store.reserve("entrega", "1");
-  store.launched("entrega", "1", T_A);
+  launchedEntrega(store);
   store.recordDelivery({ name: "pr_open", task_id: T_A, pr: PR_A, head_sha: "h1" });
   const before = readFileSync(join(d, "entrega.json"), "utf8");
   store.recordDelivery({ name: "pr_open", task_id: T_A, pr: PR_A, head_sha: "h1" });
@@ -103,9 +107,7 @@ test("recordDelivery com fase igual não regrava o plano (sem escrita a cada cic
 
 test("pausa e cancelamento bloqueiam fix da tarefa; plano aprovado não", () => {
   const store = new PlanStore(dir(), () => "2026-11-23T00:00:00.000Z");
-  planAB(store);
-  store.reserve("entrega", "1");
-  store.launched("entrega", "1", T_A);
+  launchedEntrega(store);
   assert.equal(store.pausedFor(T_A), false, "aprovado: fix segue");
   store.act("entrega", "pause");
   assert.equal(store.pausedFor(T_A), true, "pausado: fix para");
@@ -116,9 +118,7 @@ test("pausa e cancelamento bloqueiam fix da tarefa; plano aprovado não", () => 
 
 test("pr_open repetido no ciclo seguinte não apaga a fase já registrada pelo fix loop", () => {
   const store = new PlanStore(dir(), () => "2026-11-23T00:00:00.000Z");
-  planAB(store);
-  store.reserve("entrega", "1");
-  store.launched("entrega", "1", T_A);
+  launchedEntrega(store);
   store.recordDelivery({ name: "pr_open", task_id: T_A, pr: PR_A, head_sha: "h1" });
   store.recordDelivery({ name: "changes_required", task_id: T_A, head_sha: "h1" });
   store.recordDelivery({ name: "pr_open", task_id: T_A, pr: PR_A, head_sha: "h1" });

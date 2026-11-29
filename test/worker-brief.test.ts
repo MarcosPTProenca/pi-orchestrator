@@ -37,6 +37,7 @@ function withTask(brief: string | null, fn: (dir: string) => void): void {
     rmSync(dir, { recursive: true, force: true });
   }
 }
+const sameMessages = (captured: unknown[], after: unknown[]) => captured.every((msg, i) => after[i] === msg);
 
 test("o brief não entra no prompt de sistema nem como mensagem: o worker o lê por ferramenta (#102)", () =>
   withTask("## Pedido do usuário\nCorrija a revisão", () => {
@@ -103,10 +104,7 @@ test("regressão #102: entradas de exibição não quebram a identidade do conte
     const captured = sm.buildSessionProjection().messages;
     sm.appendMessage(assistantStub());
     const after = sm.buildSessionProjection().messages;
-    assert.equal(
-      captured.every((msg, i) => after[i] === msg),
-      true,
-    );
+    assert.equal(sameMessages(captured, after), true);
     assert.equal(
       sm.getEntries().some((e) => e.type === "custom_message"),
       false,
@@ -120,10 +118,7 @@ test("regressão #102 (controle): brief como custom_message quebra a identidade"
   const captured = sm.buildSessionProjection().messages;
   sm.appendMessage(assistantStub());
   const after = sm.buildSessionProjection().messages;
-  assert.equal(
-    captured.every((msg, i) => after[i] === msg),
-    false,
-  );
+  assert.equal(sameMessages(captured, after), false);
 });
 
 function assistantStub(): never {

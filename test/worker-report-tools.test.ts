@@ -1,6 +1,7 @@
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import workerExtension from "../src/worker/worker-ext.ts";
@@ -35,9 +36,9 @@ test("orch_report registra as ferramentas MCP liberadas pela política da tarefa
     } as never);
 
     await tools.orch_report.execute("call-1", { status: "done", result: "ok" });
-    const report = JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as {
+    const report = readJson<{
       released_tools?: string[];
-    };
+    }>(join(dir, "report.json"));
     assert.deepEqual(report.released_tools, ["mcp__plane__*"]);
   } finally {
     for (const [key, value] of Object.entries({

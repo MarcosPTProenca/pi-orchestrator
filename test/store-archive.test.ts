@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TaskRecord } from "../src/shared/contract.ts";
 import { Store } from "../src/shared/store.ts";
 import { buildStatus } from "../src/orchestrator/status.ts";
 import { appendHistory } from "../src/shared/history.ts";
-import { makeHarness, reopenHarness } from "./fakes.ts";
+import { makeHarness, reopenHarness, readJson } from "./fakes.ts";
 
 function task(task_id: string, status: TaskRecord["status"], updated_at: string): TaskRecord {
   return {
@@ -82,9 +82,9 @@ test("archive move old terminal tasks to monthly files and keeps active/recent t
       "starting",
     ]);
     assert.deepEqual(Object.keys(store.load().workspaces), ["p"]);
-    const october = JSON.parse(readFileSync(join(dir, "archive", "2026-10.json"), "utf8")) as {
+    const october = readJson<{
       tasks: Record<string, TaskRecord>;
-    };
+    }>(join(dir, "archive", "2026-10.json"));
     assert.deepEqual(october.tasks, {
       old,
       "old-failed": oldFailed,
@@ -93,7 +93,7 @@ test("archive move old terminal tasks to monthly files and keeps active/recent t
       "old-lost": oldLost,
     });
     assert.equal(existsSync(`${file}.bak`), true);
-    assert.deepEqual(JSON.parse(readFileSync(`${file}.bak`, "utf8")), {
+    assert.deepEqual(readJson(`${file}.bak`), {
       version: 1,
       tasks: Object.fromEntries(tasks.map((t) => [t.task_id, t])),
       workspaces: { p: { workspace_id: "w", seeded_tab_id: null } },
@@ -117,7 +117,7 @@ test("archive move old terminal tasks to monthly files and keeps active/recent t
       ],
     );
     assert.equal(store.archiveOldTasks(now), 0, "second run is idempotent");
-    assert.deepEqual(JSON.parse(readFileSync(join(dir, "archive", "2026-10.json"), "utf8")), october);
+    assert.deepEqual(readJson(join(dir, "archive", "2026-10.json")), october);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

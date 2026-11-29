@@ -1,3 +1,4 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -153,7 +154,7 @@ test("pi-subagents sem versão fixada é opcional no perfil complete", () => {
   const probe = fakeProbe({ files: pinnedFiles(["npm:pi-subagents"]) });
   const r = byId(runDoctor(manifest, probe, complete), "pi-subagents");
   assert.equal(r.status, "optional");
-  assert.match(r.detail, /sem versão fixada/);
+  assert.match(textOf(r.detail), /sem versão fixada/);
 });
 
 test("pi-subagents fixado (string e objeto), instalado e com integridade: ready", () => {
@@ -170,7 +171,7 @@ test("pi-subagents com integridade divergente: missing e detalhe diz diverge", (
   });
   const r = byId(runDoctor(manifest, fakeProbe({ files }), complete), "pi-subagents");
   assert.equal(r.status, "optional");
-  assert.match(r.detail, /diverge/);
+  assert.match(textOf(r.detail), /diverge/);
 });
 
 test("variáveis de ambiente: mostra só se estão definidas, nunca o valor", () => {

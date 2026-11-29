@@ -1,7 +1,9 @@
+import { textOf } from "../src/shared/text-value.ts";
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toExecutionTicket } from "../src/shared/execution-ticket.ts";
@@ -213,10 +215,10 @@ test("retomada: prompt recebe a branch e a PR já publicadas, e não manda criar
       { systemPrompt: "base" },
       { sessionManager: { getBranch: () => [] } },
     )) as { systemPrompt: string };
-    assert.match(r.systemPrompt, /branch feat\/x/);
-    assert.match(r.systemPrompt, /pull\/77/);
-    assert.match(r.systemPrompt, /não crie outra PR/);
-    assert.match(r.systemPrompt, /não acione o subagent pr-reviewer/);
+    assert.match(textOf(r.systemPrompt), /branch feat\/x/);
+    assert.match(textOf(r.systemPrompt), /pull\/77/);
+    assert.match(textOf(r.systemPrompt), /não crie outra PR/);
+    assert.match(textOf(r.systemPrompt), /não acione o subagent pr-reviewer/);
   } finally {
     f.cleanup();
   }
@@ -264,10 +266,10 @@ test("agent_end grava execution-evidence.json: incompleto sem skill, completo co
       sessionManager: { getEntries: () => entries, getBranch: () => entries, getSessionFile: () => null },
     });
     await w.handlers.agent_end({ messages: [] }, ctxWith([]));
-    const without = JSON.parse(readFileSync(join(f.taskDir, EVIDENCE_FILE), "utf8")) as {
+    const without = readJson<{
       complete: boolean;
       missing: string[];
-    };
+    }>(join(f.taskDir, EVIDENCE_FILE));
     assert.equal(without.complete, false);
     assert.match(without.missing.join(";"), /skill implement não carregada/);
 
@@ -276,12 +278,12 @@ test("agent_end grava execution-evidence.json: incompleto sem skill, completo co
       message: { role: "user", content: '<skill name="implement" location="/x/SKILL.md">\nbody\n</skill>\n\nLeia' },
     };
     await w.handlers.agent_end({ messages: [] }, ctxWith([skillEntry]));
-    const withSkill = JSON.parse(readFileSync(join(f.taskDir, EVIDENCE_FILE), "utf8")) as {
+    const withSkill = readJson<{
       complete: boolean;
       missing: string[];
       tdd: { seams: unknown[] };
       skill: { loaded: boolean };
-    };
+    }>(join(f.taskDir, EVIDENCE_FILE));
     assert.equal(withSkill.skill.loaded, true);
     assert.deepEqual(withSkill.missing, []);
     assert.equal(withSkill.complete, true);

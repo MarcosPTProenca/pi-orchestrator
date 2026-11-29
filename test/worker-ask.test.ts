@@ -1,6 +1,7 @@
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadWorker, type Handler, type Tool } from "./worker-harness.ts";
@@ -36,9 +37,9 @@ test("orch_ask operacional grava a pergunta sem finalizar a tarefa", async () =>
     const r = await ask(tools, { kind: "operacional" });
     const text = r.content[0].text;
     assert.match(text, /encerre o turno/i, "manda encerrar o turno, sem report");
-    const file = JSON.parse(readFileSync(join(dir, "ask.json"), "utf8")) as {
+    const file = readJson<{
       asks: { kind: string; question: string }[];
-    };
+    }>(join(dir, "ask.json"));
     assert.equal(file.asks.length, 1);
     assert.equal(file.asks[0].kind, "operacional");
     assert.equal(file.asks[0].question, "Reutilizar qual contrato?");
@@ -72,7 +73,7 @@ test("orch_ask limita perguntas operacionais por tarefa", async () => {
     for (let i = 0; i < 3; i++) await ask(tools, { kind: "operacional", question: `p${i}` });
     const r = await ask(tools, { kind: "operacional", question: "p4" });
     assert.match(r.content[0].text, /limite de 3/);
-    const file = JSON.parse(readFileSync(join(dir, "ask.json"), "utf8")) as { asks: unknown[] };
+    const file = readJson<{ asks: unknown[] }>(join(dir, "ask.json"));
     assert.equal(file.asks.length, 3);
   });
 });

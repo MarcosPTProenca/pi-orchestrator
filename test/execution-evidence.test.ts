@@ -1,6 +1,7 @@
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -164,7 +165,7 @@ test("arquivos de evidência persistem na pasta da tarefa", () => {
     assert.equal(log.commands.length, 1);
     assert.deepEqual(log.marks, [{ seam: "S1", phase: "red", command_index: 0 }]);
     writeEvidence(dir, buildEvidence(input({ log })));
-    const written = JSON.parse(readFileSync(join(dir, EVIDENCE_FILE), "utf8")) as { complete: boolean };
+    const written = readJson<{ complete: boolean }>(join(dir, EVIDENCE_FILE));
     assert.equal(typeof written.complete, "boolean");
   } finally {
     rmSync(dir, { recursive: true, force: true });

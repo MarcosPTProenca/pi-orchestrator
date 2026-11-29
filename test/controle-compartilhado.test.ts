@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ownsByRepo, scopeKey } from "../src/shared/lock.ts";
@@ -20,7 +20,7 @@ function layout(): { parent: string; repoA: string; repoB: string } {
 }
 
 test("controle compartilhado: sessão do repo controla as tarefas do próprio repo, dono pasta-pai incluído", () => {
-  const { parent, repoA } = layout();
+  const { repoA } = layout();
   assert.equal(ownsByRepo(repoA, scopeKey(repoA), repoA), true, "tarefa do repo, sessão do repo");
   assert.equal(ownsByRepo(repoA, scopeKey(repoA), repoA), true);
 });

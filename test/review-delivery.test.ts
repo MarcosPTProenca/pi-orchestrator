@@ -1,3 +1,4 @@
+import { reviewVerdictJson } from "./review-fixtures.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -39,25 +40,10 @@ const dir = () => mkdtempSync(join(tmpdir(), "t118-"));
 const PR: PrRef = { owner: "MarcosPTProenca", name: "pi-orchestrator", number: 200 };
 const delegate = { project_path: "/tmp/repo", request: "faça", objective: "obj", mode: "direct-pr" };
 
-const approveJson = (head: string, over: Record<string, unknown> = {}) =>
-  JSON.stringify({
-    schema_version: 2,
-    verdict: "approve",
-    reviewed_sha: head,
-    risk_assessment: { level: "L1", category: "local", reason: "ajuste", evidence: ["src/x.ts:1"], confidence: "high" },
-    requires_human_judgment: false,
-    scope_drift: false,
-    criteria: [{ id: "AC-1", status: "pass", evidence: "src/x.ts:1" }],
-    findings: [],
-    suggestions: [],
-    ...over,
-  });
+const approveJson = (head: string, over: Record<string, unknown> = {}) => reviewVerdictJson(head, "approve", over);
 
 const rejectJson = (head: string) =>
-  JSON.stringify({
-    schema_version: 2,
-    verdict: "request_changes",
-    reviewed_sha: head,
+  reviewVerdictJson(head, "request_changes", {
     risk_assessment: {
       level: "L0",
       category: "fixture",
@@ -65,15 +51,21 @@ const rejectJson = (head: string) =>
       evidence: ["src/x.ts:9"],
       confidence: "high",
     },
-    requires_human_judgment: false,
-    scope_drift: false,
     criteria: [{ id: "AC-1", status: "fail", evidence: "src/x.ts:9" }],
     findings: [{ file: "src/x.ts", line: 9, cause: "falta teste", blocking: true }],
-    suggestions: [],
   });
 
 const fixStore = () =>
   new FixLoopStore(join(dir(), "fix.json"), { maxAttempts: 2, now: () => "2026-11-24T00:00:00.000Z" });
+function authorizedPolicyAndTicket() {
+  const pol = new MergePolicyStore(dir());
+  pol.save({ ...defaultMergePolicy(REPO), auto_merge: true });
+  const base = repoPolicyFor(pol, REPO, T_A)!;
+  return {
+    policy: { ...base, auto_merge: true, authorization: { granted_by: "user" as const, ticket_id: T_A } },
+    ticket: { ...ticketFor(T_A), branch: "feat/x", allowed_paths: ["src/"] },
+  };
+}
 
 test("veredito de approve válido é gravado e vira evento de review sem bloqueante", () => {
   const d = dir();
@@ -231,11 +223,7 @@ test("política existente não é sobrescrita pela default", () => {
 });
 
 test("review aprovado + autorização + escopo: pede merge uma vez; repetição não repete", async () => {
-  const pol = new MergePolicyStore(dir());
-  pol.save({ ...defaultMergePolicy(REPO), auto_merge: true });
-  const base = repoPolicyFor(pol, REPO, T_A)!;
-  const policy = { ...base, auto_merge: true, authorization: { granted_by: "user" as const, ticket_id: T_A } };
-  const ticket = { ...ticketFor(T_A), branch: "feat/x", allowed_paths: ["src/"] };
+  const { policy, ticket } = authorizedPolicyAndTicket();
   const { github, merges } = githubFake();
   const store = new IntegrationStore(dir());
   const first = await requestIntegration(request(policy, ticket), { github, store });
@@ -298,11 +286,7 @@ test("encadeamento do checkPr: PR aberta -> review -> merge_eligible -> merged -
   plans.reserve("entrega", "1");
   plans.launched("entrega", "1", T_A);
 
-  const pol = new MergePolicyStore(dir());
-  pol.save({ ...defaultMergePolicy(REPO), auto_merge: true });
-  const base = repoPolicyFor(pol, REPO, T_A)!;
-  const policy = { ...base, auto_merge: true, authorization: { granted_by: "user" as const, ticket_id: T_A } };
-  const ticket = { ...ticketFor(T_A), branch: "feat/x", allowed_paths: ["src/"] };
+  const { policy, ticket } = authorizedPolicyAndTicket();
 
   const { github, merges } = githubFake();
   const prState: PrState = {
@@ -416,7 +400,7 @@ test("integration: o plano autoriza paths declarados e bloqueia alteração fora
   );
   const ticket = ticketFacts({ task_id: T_A, task_dir: taskDir, status: "done", branch: "feat/x" } as TaskRecord);
   const inside = await requestIntegration(request(authorizedPolicy(), ticket), {
-    github: githubFake({ ...pr(), files: [{ ...pr().files[0]!, path: "src/worker/change.ts" }] }).github,
+    github: githubFake({ ...pr(), files: [{ ...pr().files[0], path: "src/worker/change.ts" }] }).github,
     store: new IntegrationStore(dir()),
   });
   assert.ok(
@@ -424,7 +408,7 @@ test("integration: o plano autoriza paths declarados e bloqueia alteração fora
     JSON.stringify({ ticket, reasons: inside.reasons }),
   );
   const outside = await requestIntegration(request(authorizedPolicy(), ticket), {
-    github: githubFake({ ...pr(), files: [{ ...pr().files[0]!, path: "test/change.ts" }] }).github,
+    github: githubFake({ ...pr(), files: [{ ...pr().files[0], path: "test/change.ts" }] }).github,
     store: new IntegrationStore(dir()),
   });
   assert.ok(

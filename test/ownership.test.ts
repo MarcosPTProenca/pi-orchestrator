@@ -154,7 +154,7 @@ test("orquestrador: cada sessão vê, avisa e altera só as tarefas do próprio 
   await assert.rejects(h.orch.send("t-b", "oi"), /outra sessão do orquestrador/);
 });
 
-test("sem escopo definido (simulação e testes) todas as tarefas são desta sessão", async () => {
+test("sem escopo definido (simulação e testes) todas as tarefas são desta sessão", () => {
   const h = makeHarness();
   new Store(join(h.stateDir, "state.json")).mutate((s) => {
     s.tasks["t-a"] = task({ task_id: "t-a", owner_key: "A" });
@@ -211,7 +211,7 @@ test("dono de processo morto não bloqueia a adoção; dono vivo bloqueia", () =
   assert.equal(hasLiveOwner(dir), true, "pid vivo é dono vivo");
 });
 
-test("superfícies ociosas: cada sessão só vê as candidatas do próprio escopo", async () => {
+test("superfícies ociosas: cada sessão só vê as candidatas do próprio escopo", () => {
   const h = makeHarness();
   const live = {
     tabIds: new Set(["w1:t1", "w2:t1"]),
