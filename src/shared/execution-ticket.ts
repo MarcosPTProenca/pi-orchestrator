@@ -60,6 +60,7 @@ const GRANTS: Record<Mode, Grant> = {
   report: { execute_plan: false, integrate: false, actions: [] },
   design: { execute_plan: false, integrate: false, actions: [] },
   "direct-pr": { execute_plan: true, integrate: true, actions: ["create_branch", "commit", "push", "open_pr"] },
+  "direct-push": { execute_plan: true, integrate: true, actions: ["create_branch", "commit", "push"] },
 };
 
 const mask = (value: string): string => maskSecrets(value);
@@ -128,7 +129,7 @@ export function toExecutionTicket(
     clarification: ready ? null : `sem critérios de aceite verificáveis para o modo ${pack.mode}: informe acceptance`,
     acceptance: criteria ?? [],
     artifacts: { report_path: ctx.report_path },
-    validation: parseValidationPolicy(ctx.validation, pack.mode !== "direct-pr"),
+    validation: parseValidationPolicy(ctx.validation, pack.mode !== "direct-pr" && pack.mode !== "direct-push"),
   });
 }
 
@@ -254,6 +255,6 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
     clarification,
     acceptance,
     artifacts: { report_path: text(artifacts, "report_path") },
-    validation: parseValidationPolicy(o.validation, mode !== "direct-pr"),
+    validation: parseValidationPolicy(o.validation, mode !== "direct-pr" && mode !== "direct-push"),
   });
 }

@@ -64,6 +64,12 @@ test("conversão é determinística para o mesmo IntakeInput e contexto", () => 
   assert.equal(JSON.stringify(a), JSON.stringify(b));
 });
 
+test("direct-push concede branch, commit e push, mas nunca open_pr", () => {
+  const ticket = toExecutionTicket(input({ mode: "direct-push" }), ctx());
+  assert.equal(ticket.status, "ready");
+  assert.deepEqual(ticket.allowed_actions, ["create_branch", "commit", "push"]);
+});
+
 test("direct-pr com critérios explícitos fica pronto e ganha IDs estáveis", () => {
   const t = toExecutionTicket(input(), ctx());
   assert.equal(t.schema_version, TICKET_SCHEMA_VERSION);

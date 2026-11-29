@@ -261,6 +261,25 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           const state = await fetchPrState(remote, pr.number, pr.owner, pr.name, task.project_path);
           return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
         },
+        remoteBranchCheck: (branch, sha) => {
+          const remote = execFileSync("git", ["remote", "get-url", "origin"], {
+            cwd: task.project_path,
+            encoding: "utf8",
+          }).trim();
+          const refs = execFileSync("git", ["ls-remote", remote, `refs/heads/${branch}`], {
+            cwd: task.project_path,
+            encoding: "utf8",
+            timeout: 15_000,
+          }).trim();
+          const actual = refs.split(/\s+/)[0] ?? "";
+          return Promise.resolve({
+            ok: actual === sha,
+            line:
+              actual === sha
+                ? `Branch ${branch} publicada em ${sha}.`
+                : `Branch ${branch} remota aponta para ${actual || "nenhum commit"}, esperado ${sha}.`,
+          });
+        },
         pathExists: (path) => existsSync(path),
       };
       const v = await judgeDone(task.mode ?? "", event.status, event.artifacts, env);

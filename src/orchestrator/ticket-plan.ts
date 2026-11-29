@@ -22,7 +22,9 @@ export function planItemsFromTickets(
       request: t.what,
       objective: t.scenarios.map((s) => s.then).join(" | "),
       ...(t.source ? { source: t.source } : {}),
-      ...(target.mode === "direct-pr" ? { acceptance: t.scenarios.map((s) => s.then) } : {}),
+      ...(target.mode === "direct-pr" || target.mode === "direct-push"
+        ? { acceptance: t.scenarios.map((s) => s.then) }
+        : {}),
     },
   }));
 }

@@ -397,6 +397,24 @@ test("direct-pr sem acceptance é recusado ao criar o plano, sem gravar", async 
   }
 });
 
+test("direct-push com critérios é aceito em plano e gera ticket sem open_pr", async () => {
+  const h = setup();
+  try {
+    const items = [{ title: "#224", delegate: acceptanceDelegate(h.project, { mode: "direct-push" }) }];
+    await h.f.call("orch_plan", { action: "create", id: "direct-push", title: "x", items });
+    await h.f.call("orch_plan", { action: "approve", id: "direct-push" });
+    const task = h.tasks()[0];
+    const ticket = JSON.parse(readFileSync(join(dirname(task.brief_path), TICKET_FILE), "utf8")) as {
+      mode: string;
+      allowed_actions: string[];
+    };
+    assert.equal(ticket.mode, "direct-push");
+    assert.deepEqual(ticket.allowed_actions, ["create_branch", "commit", "push"]);
+  } finally {
+    h.restore();
+  }
+});
+
 test("direct-pr com critério em branco é recusado ao criar o plano", async () => {
   const h = setup();
   try {

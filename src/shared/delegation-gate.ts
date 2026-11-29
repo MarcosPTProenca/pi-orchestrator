@@ -37,10 +37,15 @@ const PUBLICATION_PROHIBITION =
   /\b(n(ã|a)o|nem|sem|proibid\w*)\b(?:[^.;\n]{0,40}?\b(commit|(?<!force[- ])push|publi(c|qu))\w*\b|(?:(?!\b(?:fech|merg|mescl|outr[oa]s?)\w*\b)[^.;\n]){0,40}?\b(PRs?|pull requests?)\b|[^.;\n]{0,40}?\b(abr|cri)\w*\b(?:(?!\boutr[oa]s?\b)[^.;\n]){0,20}?\b(PRs?|pull requests?)\b)/i;
 
 export function publicationConflict(input: Pick<DelegateInput, "mode" | "constraints">): string | null {
-  if (input.mode !== "direct-pr") return null;
-  const blocking = (input.constraints ?? []).filter((c) => PUBLICATION_PROHIBITION.test(c));
+  if (input.mode !== "direct-pr" && input.mode !== "direct-push") return null;
+  const blocking = (input.constraints ?? []).filter((c) => {
+    const match = PUBLICATION_PROHIBITION.exec(c)?.[0];
+    if (!match) return false;
+    return input.mode === "direct-pr" || /\b(commit|(?<!force[- ])push|publi(c|qu))\w*\b/i.test(match);
+  });
   if (blocking.length === 0) return null;
-  return `delegação recusada antes do lançamento: a restrição "${blocking.join('", "')}" proíbe commit, push ou PR, mas o modo direct-pr exige publicação. Para manter a restrição, delegue em modo report (pesquisa, sem publicação); para publicar, remova a restrição. Nada foi lançado.`;
+  const required = input.mode === "direct-pr" ? "commit, push ou PR" : "commit ou push";
+  return `delegação recusada antes do lançamento: a restrição "${blocking.join('", "')}" proíbe ${required}, mas o modo ${input.mode} exige publicação. Para manter a restrição, delegue em modo report (pesquisa, sem publicação); para publicar, remova a restrição. Nada foi lançado.`;
 }
 
 export function issueNumberOf(source: string | null | undefined): number | string | null {
@@ -59,7 +64,7 @@ export function repoFromRemote(url: string): string | null {
 }
 
 export function isIssueWork(input: Pick<DelegateInput, "mode" | "source" | "request" | "objective">): boolean {
-  if (input.mode !== "direct-pr") return false;
+  if (input.mode !== "direct-pr" && input.mode !== "direct-push") return false;
   const text = `${input.request}\n${input.objective ?? ""}`;
   const source = input.source?.trim() ?? "";
   const isPullRequest = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/i.test(source);
@@ -106,6 +111,6 @@ export function issueSendScope(
   const others = [...issueRefs(text)].filter((n) => n !== own);
   if (others.length === 0) return null;
   // keep: pesquisa pode comparar com outra issue; só a menção acompanhada de ação de implementação é troca de escopo.
-  if (task.mode !== "direct-pr" && !IMPLEMENT_CUE.test(text)) return null;
+  if (task.mode !== "direct-pr" && task.mode !== "direct-push" && !IMPLEMENT_CUE.test(text)) return null;
   return `troca de escopo recusada: a tarefa é da issue #${own} e o texto cita #${others.join(", #")}. Outra issue exige nova delegação com orch_delegate; nada foi enviado.`;
 }
