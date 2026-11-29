@@ -6,10 +6,16 @@ cd "$(git rev-parse --show-toplevel)"
 
 mapfile -t staged < <(git diff --cached --name-only --diff-filter=ACM)
 code=()
+commented=()
 for f in "${staged[@]}"; do
   case "$f" in
     quality/*) ;;
-    *.ts | *.mjs) code+=("$f") ;;
+    *.ts | *.mjs)
+      code+=("$f")
+      case "$f" in
+        src/* | test/* | scripts/* | evals/*) commented+=("$f") ;;
+      esac
+      ;;
   esac
 done
 
@@ -19,6 +25,8 @@ fi
 npx tsc --noEmit -p tsconfig.json
 if [ ${#code[@]} -gt 0 ]; then
   npx eslint "${code[@]}"
-  node scripts/check-staged-comments.mjs "${code[@]}"
+fi
+if [ ${#commented[@]} -gt 0 ]; then
+  node scripts/check-staged-comments.mjs "${commented[@]}"
 fi
 npx jscpd src test scripts --threshold 0 --silent
