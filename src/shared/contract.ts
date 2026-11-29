@@ -54,6 +54,7 @@ export interface TaskRecord {
   workspace_id: string;
   projected?: boolean;
   owner_key?: string;
+  auto_merge?: boolean;
   tab_id: string;
   pane_id: string;
   terminal_id: string;

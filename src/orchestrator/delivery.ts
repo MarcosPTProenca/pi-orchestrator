@@ -72,20 +72,8 @@ export function ticketFor(taskId: string): TicketFacts {
 export function ticketFacts(t: TaskRecord): TicketFacts {
   const state: TicketFacts["state"] = t.status === "cancelled" ? "cancelled" : t.status === "done" ? "done" : "running";
   let allowed_paths: string[] = [];
-  let auto_merge: boolean | undefined;
-  try {
-    const rawTicket: unknown = JSON.parse(readFileSync(join(t.task_dir, "ticket.json"), "utf8"));
-    if (
-      typeof rawTicket === "object" &&
-      rawTicket !== null &&
-      "task_id" in rawTicket &&
-      rawTicket.task_id === t.task_id &&
-      "auto_merge" in rawTicket &&
-      typeof rawTicket.auto_merge === "boolean"
-    ) {
-      auto_merge = rawTicket.auto_merge;
-    }
-  } catch {}
+  // keep: auto_merge vem da tarefa gravada pelo orquestrador; ticket.json é editável pelo worker e não concede autorização (issue #308).
+  const auto_merge = t.auto_merge;
   try {
     const plan: unknown = JSON.parse(readFileSync(join(t.task_dir, "implementation-plan.json"), "utf8"));
     if (

@@ -78,3 +78,15 @@ test("ferramenta que não é bash não recebe timeout", () => {
     assert.equal(input.timeout, undefined);
   });
 });
+
+test("worker não edita ticket.json pelas ferramentas write e edit (issue #308)", () => {
+  withWorkerEnv((dir) => {
+    const handlers: Record<string, Handler[]> = {};
+    workerExtension(fakePi(handlers));
+    for (const toolName of ["write", "edit"]) {
+      const result = toolCallHandler(handlers)({ toolName, input: { path: join(dir, "ticket.json") } }) as
+        { block?: boolean } | undefined;
+      assert.equal(result?.block, true, `${toolName} em ticket.json deve ser bloqueado`);
+    }
+  });
+});
