@@ -1,6 +1,6 @@
 // keep: #226, comando explícito para a ordenação por atenção da barra lateral do Herdr; status não escreve, enable/disable escrevem. Uso: npm run herdr:sidebar -- status | enable [--force] | disable.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -22,7 +22,8 @@ function herdr(args: string[]): string {
 function writeAtomic(path: string, text: string): void {
   const target = existsSync(path) ? realpathSync(path) : path;
   const tmp = `${target}.tmp`;
-  writeFileSync(tmp, text, existsSync(target) ? { mode: statSync(target).mode & 0o777 } : undefined);
+  writeFileSync(tmp, text);
+  if (existsSync(target)) chmodSync(tmp, statSync(target).mode & 0o777);
   renameSync(tmp, target);
 }
 
