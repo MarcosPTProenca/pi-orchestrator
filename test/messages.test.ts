@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { formatEvent, modelMessageFor, ORCHESTRATOR_ROLE } from "../src/orchestrator/extension.ts";
-import { makeHarness, writeReport } from "./fakes.ts";
+import { makeHarness, writeReport, readJson } from "./fakes.ts";
 
 const base = { task_id: "t-abcdef123456", project_id: "rko", result: null, question: null, artifacts: [], error: null };
 
@@ -42,7 +42,7 @@ test(
   "worker do pi-subagents está desabilitado no settings do usuário",
   { skip: !existsSync(userSettings) && "settings.json do usuário ausente" },
   () => {
-    const settings = JSON.parse(readFileSync(userSettings, "utf8"));
+    const settings = readJson<{ subagents: { agentOverrides: { worker: { disabled: boolean } } } }>(userSettings);
     assert.equal(settings.subagents.agentOverrides.worker.disabled, true);
   },
 );

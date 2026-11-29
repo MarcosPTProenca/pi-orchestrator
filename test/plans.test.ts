@@ -202,8 +202,8 @@ test("item que não pôde ser lançado fica bloqueado com o motivo, e não é la
   s.create("bl", "B", [{ title: "A", delegate: spec }]);
   s.blocked("bl", "1", "modelo indisponível");
   const plan = s.show("bl");
-  assert.equal(plan.items[0]!.status, "blocked");
-  assert.equal(plan.items[0]!.error, "modelo indisponível");
+  assert.equal(plan.items[0].status, "blocked");
+  assert.equal(plan.items[0].error, "modelo indisponível");
   assert.deepEqual(s.ready(plan), []);
 });
 
@@ -218,8 +218,8 @@ test("plano gravado antes dos campos novos continua legível e sem itens lançá
   writeFileSync(join(dir, "antigo.json"), JSON.stringify(old));
   const s = new PlanStore(dir);
   const plan = s.show("antigo");
-  assert.deepEqual(plan.items[0]!.depends_on, []);
-  assert.equal(plan.items[0]!.delegate, null);
+  assert.deepEqual(plan.items[0].depends_on, []);
+  assert.equal(plan.items[0].delegate, null);
   assert.deepEqual(s.ready(plan), []);
 });
 
@@ -227,7 +227,7 @@ test("reserva impede o segundo lançamento do mesmo item", () => {
   const s = fresh();
   s.create("res", "R", [{ title: "A", delegate: spec }]);
   s.reserve("res", "1");
-  assert.equal(s.show("res").items[0]!.status, "in_progress");
+  assert.equal(s.show("res").items[0].status, "in_progress");
   assert.throws(() => s.reserve("res", "1"), /não está disponível/);
   assert.deepEqual(s.ready(s.show("res")), [], "item reservado não aparece como lançável");
 });

@@ -1,8 +1,18 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { DelegateInput } from "./task.ts";
+import { textOf, toError } from "./text-value.ts";
+
+function rollupContexts(pr: Record<string, unknown>): Record<string, unknown>[] {
+  const commit = (
+    pr.commits as {
+      nodes?: { commit?: { statusCheckRollup?: { contexts?: { nodes?: Record<string, unknown>[] } } } }[];
+    }
+  )?.nodes?.[0]?.commit;
+  return commit?.statusCheckRollup?.contexts?.nodes ?? [];
+}
 
 export interface RedPr {
   number: number;
@@ -23,18 +33,18 @@ export function parseRedPrs(json: unknown): RedPr[] {
   for (const raw of json as Record<string, unknown>[]) {
     const rollup = Array.isArray(raw.statusCheckRollup) ? (raw.statusCheckRollup as Record<string, unknown>[]) : [];
     const failing = rollup
-      .filter((c) => FAILING.has(String(c.conclusion ?? c.state ?? "").toUpperCase()))
-      .map((c) => String(c.name ?? c.context ?? "check"));
+      .filter((c) => FAILING.has(textOf(c.conclusion ?? c.state).toUpperCase()))
+      .map((c) => textOf(c.name ?? c.context, "check"));
     if (failing.length === 0) continue;
     out.push({
       number: Number(raw.number),
-      title: String(raw.title ?? ""),
-      headRefName: String(raw.headRefName ?? ""),
-      baseRefName: String(raw.baseRefName ?? ""),
-      url: String(raw.url ?? ""),
+      title: textOf(raw.title),
+      headRefName: textOf(raw.headRefName),
+      baseRefName: textOf(raw.baseRefName),
+      url: textOf(raw.url),
       failing: [...new Set(failing)],
-      mergeable: String(raw.mergeable ?? "UNKNOWN"),
-      mergeStateStatus: String(raw.mergeStateStatus ?? "UNKNOWN"),
+      mergeable: textOf(raw.mergeable, "UNKNOWN"),
+      mergeStateStatus: textOf(raw.mergeStateStatus, "UNKNOWN"),
     });
   }
   return out;
@@ -59,20 +69,15 @@ export function parseGraphqlRedPrs(json: unknown): RedPr[] {
   if (!Array.isArray(nodes)) throw new Error("resposta do GraphQL sem pullRequests");
   const flat = nodes.map((raw) => {
     const pr = raw as Record<string, unknown>;
-    const commit = (
-      pr.commits as {
-        nodes?: { commit?: { statusCheckRollup?: { contexts?: { nodes?: Record<string, unknown>[] } } } }[];
-      }
-    )?.nodes?.[0]?.commit;
-    const contexts = commit?.statusCheckRollup?.contexts?.nodes ?? [];
+    const contexts = rollupContexts(pr);
     return {
       number: Number(pr.number),
-      title: String(pr.title ?? ""),
-      headRefName: String(pr.headRefName ?? ""),
-      baseRefName: String(pr.baseRefName ?? ""),
-      url: String(pr.url ?? ""),
-      mergeable: String(pr.mergeable ?? "UNKNOWN"),
-      mergeStateStatus: String(pr.mergeStateStatus ?? "UNKNOWN"),
+      title: textOf(pr.title),
+      headRefName: textOf(pr.headRefName),
+      baseRefName: textOf(pr.baseRefName),
+      url: textOf(pr.url),
+      mergeable: textOf(pr.mergeable, "UNKNOWN"),
+      mergeStateStatus: textOf(pr.mergeStateStatus, "UNKNOWN"),
       statusCheckRollup: contexts.map((c) => ({ name: c.name ?? c.context, conclusion: c.conclusion, state: c.state })),
     };
   });
@@ -98,7 +103,7 @@ export function listRedPrs(repoPath: string, remoteUrl: string): Promise<RedPr[]
         try {
           resolve(parseGraphqlRedPrs(JSON.parse(stdout)));
         } catch (e) {
-          reject(e);
+          reject(toError(e));
         }
       },
     );
@@ -152,6 +157,17 @@ export interface PrState {
   checks: { name: string; conclusion: string | null; status: string | null; run_id?: number }[];
 }
 
+export function originUrl(projectPath: string): string {
+  return execFileSync("git", ["remote", "get-url", "origin"], { cwd: projectPath, encoding: "utf8" }).trim();
+}
+
+export function fetchPrStateAt(
+  projectPath: string,
+  pr: { owner: string; name: string; number: number },
+): Promise<PrState> {
+  return fetchPrState(originUrl(projectPath), pr.number, pr.owner, pr.name, projectPath);
+}
+
 export function fetchPrState(
   remoteUrl: string,
   number: number,
@@ -172,22 +188,17 @@ export function fetchPrState(
         try {
           const pr = (JSON.parse(stdout) as { data: { repository: { pullRequest: Record<string, unknown> } } }).data
             .repository.pullRequest;
-          const commit = (
-            pr.commits as {
-              nodes?: { commit?: { statusCheckRollup?: { contexts?: { nodes?: Record<string, unknown>[] } } } }[];
-            }
-          )?.nodes?.[0]?.commit;
-          const ctx = commit?.statusCheckRollup?.contexts?.nodes ?? [];
+          const ctx = rollupContexts(pr);
           resolve({
             number,
-            state: String(pr.state),
-            mergeable: String(pr.mergeable),
-            mergeStateStatus: String(pr.mergeStateStatus),
-            headRefOid: String(pr.headRefOid),
+            state: textOf(pr.state),
+            mergeable: textOf(pr.mergeable),
+            mergeStateStatus: textOf(pr.mergeStateStatus),
+            headRefOid: textOf(pr.headRefOid),
             checks: ctx.map((c) => ({
-              name: String(c.name ?? c.context ?? "check"),
-              conclusion: c.conclusion ? String(c.conclusion) : c.state ? String(c.state) : null,
-              status: c.status ? String(c.status) : null,
+              name: textOf(c.name ?? c.context, "check"),
+              conclusion: textOf(c.conclusion) || textOf(c.state) || null,
+              status: textOf(c.status) || null,
               run_id:
                 typeof (c.checkSuite as { databaseId?: unknown } | undefined)?.databaseId === "number"
                   ? (c.checkSuite as { databaseId: number }).databaseId
@@ -195,7 +206,7 @@ export function fetchPrState(
             })),
           });
         } catch (e) {
-          reject(e);
+          reject(toError(e));
         }
       },
     );

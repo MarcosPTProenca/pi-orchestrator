@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { PHASE_FILE, TICKET_FILE } from "../src/shared/plan.ts";
-import { makeHarness } from "./fakes.ts";
+import { makeHarness, readJson } from "./fakes.ts";
 import workerExtension from "../src/worker/worker-ext.ts";
 
 type Handler = (event: Record<string, unknown>, ctx?: unknown) => unknown;
@@ -38,7 +38,7 @@ test("delegação com critérios grava ticket.json válido na pasta da tarefa", 
   const t = await h.orch.delegate(delegateInput(h.project));
   const file = join(t.task_dir, TICKET_FILE);
   assert.ok(existsSync(file), "delegação real deve criar ticket.json");
-  const ticket = parseExecutionTicket(JSON.parse(readFileSync(file, "utf8")));
+  const ticket = parseExecutionTicket(readJson(file));
   assert.equal(ticket.task_id, t.task_id);
   assert.equal(ticket.status, "ready");
   assert.equal(ticket.mode, "direct-pr");
@@ -57,7 +57,7 @@ test("report com critérios não ganha permissão de publicação no ticket", as
   const h = makeHarness();
   realProject(h);
   const t = await h.orch.delegate(delegateInput(h.project, { mode: "report" }));
-  const ticket = parseExecutionTicket(JSON.parse(readFileSync(join(t.task_dir, TICKET_FILE), "utf8")));
+  const ticket = parseExecutionTicket(readJson(join(t.task_dir, TICKET_FILE)));
   assert.deepEqual(ticket.allowed_actions, []);
   assert.deepEqual(ticket.authority, { execute_plan: false, integrate: false });
 });
@@ -119,9 +119,12 @@ test("delegação deriva validações de manifests não-Node e combina comandos 
     const h = makeHarness();
     realProject(h);
     rmSync(join(h.project, "package.json"));
-    for (const [name, contents] of Object.entries(item.files)) writeFileSync(join(h.project, name), contents);
+    const files: Record<string, string | undefined> = item.files;
+    for (const [name, contents] of Object.entries(files)) {
+      if (contents !== undefined) writeFileSync(join(h.project, name), contents);
+    }
     const task = await h.orch.delegate(delegateInput(h.project));
-    const ticket = parseExecutionTicket(JSON.parse(readFileSync(join(task.task_dir, TICKET_FILE), "utf8")));
+    const ticket = parseExecutionTicket(readJson(join(task.task_dir, TICKET_FILE)));
     assert.deepEqual(ticket.validation.commands, item.commands, item.name);
   }
 });
@@ -132,7 +135,7 @@ test("report e design sem manifests recebem política de validação vazia", asy
     realProject(h);
     rmSync(join(h.project, "package.json"));
     const task = await h.orch.delegate(delegateInput(h.project, { mode }));
-    const ticket = parseExecutionTicket(JSON.parse(readFileSync(join(task.task_dir, TICKET_FILE), "utf8")));
+    const ticket = parseExecutionTicket(readJson(join(task.task_dir, TICKET_FILE)));
     assert.deepEqual(ticket.validation.commands, []);
   }
 });
@@ -170,7 +173,7 @@ test("worker consome o ticket gerado pela delegação real e exige plano", async
       { sessionManager: { getEntries: () => [] } },
     )) as { systemPrompt: string };
     assert.match(out.systemPrompt, /orch_submit_plan/, "ticket válido ativa o protocolo de plano");
-    const phase = JSON.parse(readFileSync(join(t.task_dir, PHASE_FILE), "utf8")) as { phase: string };
+    const phase = readJson<{ phase: string }>(join(t.task_dir, PHASE_FILE));
     assert.equal(phase.phase, "PREFLIGHT", "sem plano reutilizável o worker passa a PREFLIGHT");
   } finally {
     process.chdir(cwd);

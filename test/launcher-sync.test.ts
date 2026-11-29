@@ -1,3 +1,4 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -40,30 +41,35 @@ function setup() {
 }
 
 function run(cwd: string, stub: string, env: Record<string, string> = {}) {
-  const { HERDR_ENV, HERDR_PANE_ID, ...rest } = process.env;
+  const rest: NodeJS.ProcessEnv = { ...process.env };
+  delete rest.HERDR_ENV;
+  delete rest.HERDR_PANE_ID;
   return spawnSync("bash", [join(cwd, "bin", "pi-orch")], {
     cwd,
     encoding: "utf8",
     env: { ...rest, PATH: `${stub}:${process.env.PATH}`, HERDR_ENV: "1", HERDR_PANE_ID: "p1", ...env },
   });
 }
+function runKeepingHead(t: ReturnType<typeof setup>, env: Record<string, string> = {}) {
+  const before = head(t.inst);
+  const r = run(t.inst, t.stub, env);
+  assert.equal(r.status, 0);
+  assert.equal(head(t.inst), before);
+  return r;
+}
 
 test("launcher avança para master quando está atrás do origin", () => {
   const t = setup();
-  writeFileSync(join(t.seed, "f.txt"), "b\n");
-  git(t.seed, "commit", "-qam", "up");
-  git(t.seed, "push", "-q", "origin", "master");
+  advanceOrigin(t, "f.txt", "b\n");
   const r = run(t.inst, t.stub);
   assert.equal(r.status, 0);
-  assert.match(r.stderr, /atualizado com master/);
+  assert.match(textOf(r.stderr), /atualizado com master/);
   assert.equal(head(t.inst), git(t.inst, "rev-parse", "origin/master").stdout.trim());
 });
 
 test("launcher respeita PI_ORCH_NO_SYNC=1", () => {
   const t = setup();
-  writeFileSync(join(t.seed, "f.txt"), "b\n");
-  git(t.seed, "commit", "-qam", "up");
-  git(t.seed, "push", "-q", "origin", "master");
+  advanceOrigin(t, "f.txt", "b\n");
   const before = head(t.inst);
   const r = run(t.inst, t.stub, { PI_ORCH_NO_SYNC: "1" });
   assert.equal(r.status, 0);
@@ -75,8 +81,8 @@ test("launcher não bloqueia quando o origin some", () => {
   git(t.inst, "remote", "set-url", "origin", join(t.root, "nao-existe.git"));
   const r = run(t.inst, t.stub);
   assert.equal(r.status, 0);
-  assert.match(r.stderr, /sync com master não aplicado/);
-  assert.match(r.stdout, /stub pi/);
+  assert.match(textOf(r.stderr), /sync com master não aplicado/);
+  assert.match(textOf(r.stdout), /stub pi/);
 });
 
 test("launcher pula o sync com mudanças locais em arquivo rastreado", () => {
@@ -85,7 +91,7 @@ test("launcher pula o sync com mudanças locais em arquivo rastreado", () => {
   const before = head(t.inst);
   const r = run(t.inst, t.stub);
   assert.equal(r.status, 0);
-  assert.match(r.stderr, /sync com master pulado/);
+  assert.match(textOf(r.stderr), /sync com master pulado/);
   assert.equal(head(t.inst), before);
   assert.equal(readFileSync(join(t.inst, "f.txt"), "utf8"), "local\n");
 });
@@ -102,19 +108,16 @@ test("launcher sempre informa o commit efetivamente carregado", () => {
   const r = run(t.inst, t.stub);
   assert.equal(r.status, 0);
   const sha = head(t.inst).slice(0, 7);
-  assert.match(r.stderr, new RegExp(`pi-factory: versão ${sha}\\b`));
+  assert.match(textOf(r.stderr), new RegExp(`pi-factory: versão ${sha}\\b`));
 });
 
 test("launcher avisa, sem mover o HEAD, quando a branch de trabalho está atrás de master", () => {
   const t = setup();
   git(t.inst, "switch", "-q", "-c", "feat/x");
   advanceOrigin(t, "f.txt", "b\n");
-  const before = head(t.inst);
-  const r = run(t.inst, t.stub);
-  assert.equal(r.status, 0);
-  assert.equal(head(t.inst), before);
-  assert.match(r.stderr, /branch feat\/x está atrás de origin\/master \(1 commit/);
-  assert.match(r.stdout, /stub pi/);
+  const r = runKeepingHead(t);
+  assert.match(textOf(r.stderr), /branch feat\/x está atrás de origin\/master \(1 commit/);
+  assert.match(textOf(r.stdout), /stub pi/);
 });
 
 test("launcher não avança master quando o histórico local divergiu do origin", () => {
@@ -123,11 +126,8 @@ test("launcher não avança master quando o histórico local divergiu do origin"
   git(t.inst, "add", "-A");
   git(t.inst, "commit", "-qm", "local");
   advanceOrigin(t, "f.txt", "b\n");
-  const before = head(t.inst);
-  const r = run(t.inst, t.stub);
-  assert.equal(r.status, 0);
-  assert.equal(head(t.inst), before);
-  assert.match(r.stderr, /sync com master não aplicado/);
+  const r = runKeepingHead(t);
+  assert.match(textOf(r.stderr), /sync com master não aplicado/);
 });
 
 test("launcher avisa para reinstalar dependências quando o sync trouxe package-lock.json", () => {
@@ -138,7 +138,7 @@ test("launcher avisa para reinstalar dependências quando o sync trouxe package-
   git(t.seed, "push", "-q", "origin", "master");
   const r = run(t.inst, t.stub);
   assert.equal(r.status, 0);
-  assert.match(r.stderr, /package-lock\.json mudou.*npm ci/);
+  assert.match(textOf(r.stderr), /package-lock\.json mudou.*npm ci/);
 });
 
 test("pi sobe com o código atualizado, não com a cópia antiga", () => {

@@ -1,6 +1,8 @@
+import { textOf } from "../src/shared/text-value.ts";
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import workerExtension, { REPORT_REMINDER } from "../src/worker/worker-ext.ts";
@@ -65,10 +67,10 @@ test("fim de turno sem relatório e sem erro: uma continuação com lembrete, de
     assert.equal(r.continue, true);
     assert.ok(r.entries.some((e) => e.customType === "orch-report-reminder" && e.content === REPORT_REMINDER));
     await h.agent_end(silentEnd);
-    const rep = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    const rep = readJson(join(dir, "report.json"));
     assert.equal(rep.status, "failed");
     assert.equal(rep.source, "fallback");
-    assert.match(rep.result, /Encerrou o turno sem chamar orch_report/);
+    assert.match(textOf(rep.result), /Encerrou o turno sem chamar orch_report/);
   }));
 
 test("lembrete é único: a segunda passagem por before_settle não pede outra continuação", () =>
@@ -82,9 +84,9 @@ test("lembrete é único: a segunda passagem por before_settle não pede outra c
 test("erro do modelo não ganha continuação: falha na hora, com o erro", () =>
   withWorker("t-c3", async (h, dir) => {
     await h.agent_end(errorEnd);
-    const rep = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    const rep = readJson(join(dir, "report.json"));
     assert.equal(rep.status, "failed");
-    assert.match(rep.result, /erro do modelo/);
+    assert.match(textOf(rep.result), /erro do modelo/);
     assert.equal(await h.agent_before_settle(settleEvent), undefined);
   }));
 
@@ -104,7 +106,7 @@ test("relatório válido que chega durante a continuação não é sobrescrito p
       }),
     );
     await h.agent_end(silentEnd);
-    const rep = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    const rep = readJson(join(dir, "report.json"));
     assert.equal(rep.status, "done");
     assert.equal(rep.result, "entregue na continuação");
   }));
@@ -114,7 +116,7 @@ test("execução termina sem segundo agent_end (abort, sem contexto): agent_sett
     await h.agent_end(silentEnd);
     assert.equal(existsSync(join(dir, "report.json")), false);
     await h.agent_settled({ aborted: true });
-    const rep = JSON.parse(readFileSync(join(dir, "report.json"), "utf8"));
+    const rep = readJson(join(dir, "report.json"));
     assert.equal(rep.status, "failed");
     assert.equal(rep.source, "fallback");
   }));
@@ -142,5 +144,5 @@ test("agent_settled depois da continuação concluída não regrava nem sobrescr
     );
     await h.agent_end(silentEnd);
     await h.agent_settled({ aborted: false });
-    assert.equal(JSON.parse(readFileSync(join(dir, "report.json"), "utf8")).status, "done");
+    assert.equal(readJson(join(dir, "report.json")).status, "done");
   }));

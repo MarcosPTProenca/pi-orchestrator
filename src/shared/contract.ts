@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { TurnSummary } from "./usage.ts";
+import { textOf } from "./text-value.ts";
 import type { DialogueRecord } from "./dialogue.ts";
 
 export const REPORT_STATUSES = ["done", "blocked", "failed"] as const;
@@ -121,7 +122,7 @@ export function validateReport(input: unknown, taskId: string): Report {
     throw new Error(`relatório sem task_id (esperado ${taskId})`);
   }
   if (r.task_id !== taskId) {
-    throw new Error(`relatório de outra tarefa: ${String(r.task_id)} (esperado ${taskId})`);
+    throw new Error(`relatório de outra tarefa: ${textOf(r.task_id)} (esperado ${taskId})`);
   }
   if (!(REPORT_STATUSES as readonly unknown[]).includes(r.status)) {
     throw new Error(`status de relatório inválido: ${String(r.status)}`);
@@ -147,7 +148,7 @@ export function validateReport(input: unknown, taskId: string): Report {
     question,
     artifacts: r.artifacts ?? [],
     reported_at: typeof r.reported_at === "string" ? r.reported_at : "",
-    ...(r.released_tools === undefined ? {} : { released_tools: r.released_tools as string[] }),
+    ...(r.released_tools === undefined ? {} : { released_tools: r.released_tools }),
   };
 }
 

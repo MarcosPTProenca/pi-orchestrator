@@ -1,4 +1,4 @@
-import { recordReviewVerdict } from "../shared/review-verdict.ts";
+import { asPromise } from "../shared/promise.ts";
 import { isToolRelease, toolCallBlockReason, type ToolPolicy } from "../shared/worker-tools.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -14,6 +14,7 @@ import { postToHook } from "../shared/hook.ts";
 import { addCacheWarmUsage, addNewUsage, newUsage, turnsFromState, type UsageState } from "../shared/usage.ts";
 import { maskSecrets } from "../shared/logs.ts";
 import { SESSION_POINTER } from "../shared/session-file.ts";
+import { git } from "../shared/git.ts";
 import { parseExecutionTicket, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
   appendCommand,
@@ -168,14 +169,6 @@ const REVIEW_STORE_BLOCK_REASON =
   "O veredito de review fica fora do alcance do worker: o diretório reviews do orquestrador não é acessível por bash.";
 const TDD_NOTE =
   "Para cada test seam do plano: rode o teste antes da correção e chame orch_mark_tdd com phase red; depois da correção, rode de novo e marque green. O exit code vem da ferramenta.";
-
-function git(root: string, args: string[]): string | null {
-  try {
-    return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return null;
-  }
-}
 
 function gitFacts(root: string): GitNow & { pushed_sha: string | null } {
   const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
@@ -334,18 +327,20 @@ export default function workerExtension(pi: ExtensionAPI): void {
   let deferredNoReport = false;
   let deferredInvalidReason: string | null = null;
   let deferredMessages: unknown[] | null = null;
-  pi.on("agent_before_settle", async (event) => {
-    if (!deferredNoReport || reminded) return;
-    reminded = true;
-    deferredNoReport = false;
-    return {
-      entries: [
-        ...event.entries,
-        { type: "custom_message", customType: "orch-report-reminder", content: REPORT_REMINDER, display: false },
-      ],
-      continue: true,
-    };
-  });
+  pi.on("agent_before_settle", (event) =>
+    asPromise(() => {
+      if (!deferredNoReport || reminded) return;
+      reminded = true;
+      deferredNoReport = false;
+      return {
+        entries: [
+          ...event.entries,
+          { type: "custom_message", customType: "orch-report-reminder", content: REPORT_REMINDER, display: false },
+        ],
+        continue: true,
+      };
+    }),
+  );
   pi.registerEntryRenderer(BRIEF_ENTRY, (entry) => {
     const text = (entry.data as { content?: string } | undefined)?.content ?? "";
     return { render: () => text.split("\n"), invalidate: () => {} };
@@ -632,23 +627,25 @@ export default function workerExtension(pi: ExtensionAPI): void {
       required: ["status", "result"],
       additionalProperties: false,
     },
-    async execute(_toolCallId: string, params: Record<string, unknown>) {
-      const report = validateReport(
-        {
-          ...params,
-          task_id: taskId,
-          reported_at: new Date().toISOString(),
-          released_tools: releasedToolsFromPolicy(),
-        },
-        taskId,
-      );
-      const file = join(taskDir, "report.json");
-      writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
-      renameSync(`${file}.tmp`, file);
-      return {
-        content: [{ type: "text" as const, text: `Relatório registrado (${report.status}).` }],
-        details: report,
-      };
+    execute(_toolCallId: string, params: Record<string, unknown>) {
+      return asPromise(() => {
+        const report = validateReport(
+          {
+            ...params,
+            task_id: taskId,
+            reported_at: new Date().toISOString(),
+            released_tools: releasedToolsFromPolicy(),
+          },
+          taskId,
+        );
+        const file = join(taskDir, "report.json");
+        writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
+        renameSync(`${file}.tmp`, file);
+        return {
+          content: [{ type: "text" as const, text: `Relatório registrado (${report.status}).` }],
+          details: report,
+        };
+      });
     },
   });
 }

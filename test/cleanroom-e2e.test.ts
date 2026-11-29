@@ -9,9 +9,10 @@ import { PlanStore } from "../src/orchestrator/plans.ts";
 import { createPlanFromTickets } from "../src/orchestrator/ticket-plan.ts";
 import { editBlockReason } from "../src/shared/plan.ts";
 import { parseManifest, runDoctor, bootstrap, type Probe, type Runner } from "../scripts/setup-lib.ts";
-import { aggregate, runDelivery, type RunResult, type Scenario } from "../evals/pipeline/engine.ts";
+import { runDelivery, type RunResult, type Scenario } from "../evals/pipeline/engine.ts";
 import { summarizeTurns } from "../src/shared/usage.ts";
 import * as S from "../evals/pipeline/scenarios.ts";
+import { assertFreshBootstrap, runSetAssertingNoMisfires } from "./assert-helpers.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 const CLOCK = "2026-11-25T12:00:00.000Z";
@@ -96,10 +97,7 @@ test("clone limpo: bootstrap só toca escopo do repo e não cria ~/.pi/agent", (
     },
   };
   const first = bootstrap(root, runner, "22.22.1", "22.18.0");
-  assert.deepEqual(
-    first.map((s) => s.outcome),
-    ["feito", "feito"],
-  );
+  assertFreshBootstrap(first);
   const second = bootstrap(root, runner, "22.22.1", "22.18.0");
   assert.equal(second[0].outcome, "já estava");
   assert.equal(calls.filter((c) => c.command === "npm").length, 1);
@@ -321,12 +319,7 @@ test("mudança de escopo fora do ticket bloqueia o merge", async () => {
 });
 
 test("agregado do conjunto: zero merges indevidos e métricas nativas por cenário", async () => {
-  const results: RunResult[] = [];
-  for (const sc of S.ALL_SCENARIOS) results.push(await run(sc));
-  const m = aggregate(results);
-  assert.equal(m.improper_merges, 0);
-  assert.equal(m.missed_merges, 0);
-  assert.equal(m.scenarios, S.ALL_SCENARIOS.length);
+  const { results, m } = await runSetAssertingNoMisfires(run, S.ALL_SCENARIOS);
   const perScenario = results.map((r) => ({ id: r.id, ...summarizeTurns(r.turns) }));
   assert.ok(
     perScenario.every((p) => p.turns > 0),

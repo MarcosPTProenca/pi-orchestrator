@@ -1,3 +1,4 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,13 +32,13 @@ function parse(text: string): Omit<Turn, "ghCalls"> {
     if (!line.trim().startsWith("{")) continue;
     let e: { type?: string; message?: Record<string, unknown> };
     try {
-      e = JSON.parse(line);
+      e = JSON.parse(line) as typeof e;
     } catch {
       continue;
     }
     if (e.type !== "message_end" || e.message?.role !== "assistant") continue;
     const content = (e.message.content ?? []) as Record<string, unknown>[];
-    const texts = content.filter((c) => c.type === "text").map((c) => String(c.text ?? ""));
+    const texts = content.filter((c) => c.type === "text").map((c) => textOf(c.text));
     if (texts.join("").trim()) out.finalText = texts.join("\n");
     for (const c of content)
       if (c.type === "toolCall") {
@@ -56,7 +57,7 @@ function runTurn(prompt: string, session: string, env: NodeJS.ProcessEnv): Promi
       { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] },
     );
     let out = "";
-    child.stdout.on("data", (d) => (out += d.toString()));
+    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
     child.stderr.on("data", () => undefined);
     const timer = setTimeout(() => child.kill("SIGTERM"), 600_000);
     child.on("error", reject);

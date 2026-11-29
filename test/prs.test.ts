@@ -1,3 +1,4 @@
+import { asPromise } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -73,10 +74,12 @@ test("ghEnvFor não usa a credencial pessoal em repositório de outro dono", () 
 
 test("FixQueue mantém no máximo N em execução e avança quando um termina", async () => {
   const started: string[] = [];
-  const q = new FixQueue<string>(2, async (item) => {
-    started.push(item);
-    return `t-${item}`;
-  });
+  const q = new FixQueue<string>(2, (item) =>
+    asPromise(() => {
+      started.push(item);
+      return `t-${item}`;
+    }),
+  );
   await q.enqueue(["a", "b", "c", "d", "e"]);
   assert.deepEqual(started, ["a", "b"], "só dois em paralelo");
   assert.equal(q.pendingCount, 3);
@@ -93,10 +96,11 @@ test("FixQueue mantém no máximo N em execução e avança quando um termina", 
 test("FixQueue: falha ao iniciar um item não trava a fila", async () => {
   const q = new FixQueue<string>(
     2,
-    async (item) => {
-      if (item === "bad") throw new Error("delegação recusada");
-      return `t-${item}`;
-    },
+    (item) =>
+      asPromise(() => {
+        if (item === "bad") throw new Error("delegação recusada");
+        return `t-${item}`;
+      }),
     { maxAttempts: 1 },
   );
   await q.enqueue(["bad", "a", "b"]);
@@ -295,13 +299,14 @@ test("FixQueue tenta de novo um início que falhou e só desiste depois do limit
   const calls: string[] = [];
   const q = new FixQueue<string>(
     2,
-    async (item) => {
-      calls.push(item);
-      if (item === "flaky" && calls.filter((c) => c === "flaky").length === 1)
-        throw new Error("timeout de inicialização");
-      if (item === "dead") throw new Error("sempre falha");
-      return `t-${item}`;
-    },
+    (item) =>
+      asPromise(() => {
+        calls.push(item);
+        if (item === "flaky" && calls.filter((c) => c === "flaky").length === 1)
+          throw new Error("timeout de inicialização");
+        if (item === "dead") throw new Error("sempre falha");
+        return `t-${item}`;
+      }),
     { maxAttempts: 2 },
   );
   await q.enqueue(["flaky", "dead", "a"]);

@@ -1,3 +1,4 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -154,7 +155,7 @@ test("handler do worker report bloqueia ferramenta de tracker com a mensagem de 
   withToolPolicy({ mode: "report", allowed: workerToolSet("report", []) }, (h) => {
     const r = h.tool_call({ toolName: "mcp__plane__workitem", input: {} }) as { block: boolean; reason: string };
     assert.equal(r.block, true);
-    assert.match(r.reason, /mcp__plane__workitem não liberada para o modo report/);
+    assert.match(textOf(r.reason), /mcp__plane__workitem não liberada para o modo report/);
     assert.equal(h.tool_call({ toolName: "read", input: { path: "x" } }), undefined);
   });
 });

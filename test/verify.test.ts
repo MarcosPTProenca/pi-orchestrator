@@ -1,6 +1,7 @@
+import { readJson } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { judgeDone, type VerifyEnv } from "../src/orchestrator/verify.ts";
@@ -50,6 +51,13 @@ function env(over: Partial<VerifyEnv> = {}): VerifyEnv {
   };
 }
 
+function writePublishState(taskDir: string): void {
+  writeFileSync(
+    join(taskDir, "publish-state.json"),
+    JSON.stringify({ branch: "feat/x", pushed_sha: "abc123", pr_url: null }),
+  );
+}
+
 test("status diferente de done não é conferido", async () => {
   const v = await judgeDone("direct-pr", "failed", [], env());
   assert.equal(v.verdict, "not_applicable");
@@ -57,10 +65,7 @@ test("status diferente de done não é conferido", async () => {
 
 test("direct-push aprova branch/commit remotos com execution-evidence sem URL de PR", async () => {
   await withEvidence(async (taskDir) => {
-    writeFileSync(
-      join(taskDir, "publish-state.json"),
-      JSON.stringify({ branch: "feat/x", pushed_sha: "abc123", pr_url: null }),
-    );
+    writePublishState(taskDir);
     const v = await judgeDone("direct-push", "done", [], {
       ...env({
         remoteBranchCheck: (branch: string, sha: string) =>
@@ -74,10 +79,7 @@ test("direct-push aprova branch/commit remotos com execution-evidence sem URL de
 
 test("#292 direct-push é reprovado quando a branch remota não aponta para o commit publicado", async () => {
   await withEvidence(async (taskDir) => {
-    writeFileSync(
-      join(taskDir, "publish-state.json"),
-      JSON.stringify({ branch: "feat/x", pushed_sha: "abc123", pr_url: null }),
-    );
+    writePublishState(taskDir);
     const v = await judgeDone("direct-push", "done", [], {
       ...env({
         remoteBranchCheck: () => Promise.resolve({ ok: false, line: "branch remota aponta para outro commit" }),
@@ -135,7 +137,7 @@ test("direct-pr aceita TDD red→green declarado no plano", async () => {
   await withEvidence(async (taskDir) => {
     writeFileSync(join(taskDir, "implementation-plan.json"), JSON.stringify({ test_seams: [{ name: "S1" }] }));
     const file = join(taskDir, "execution-evidence.json");
-    const evidence = JSON.parse(readFileSync(file, "utf8")) as EvidenceFixture;
+    const evidence = readJson<EvidenceFixture>(file);
     evidence.commands.unshift({ command: "node --test slice.test.ts", exit_code: 1 });
     evidence.commands.splice(1, 0, { command: "node --test slice.test.ts", exit_code: 0 });
     evidence.tdd = {
@@ -156,7 +158,7 @@ test("direct-pr aceita TDD red→green declarado no plano", async () => {
 test("direct-pr rejeita validações sem exit 0 e TDD incompleto", async () => {
   await withEvidence(async (taskDir) => {
     const file = join(taskDir, "execution-evidence.json");
-    const evidence = JSON.parse(readFileSync(file, "utf8")) as EvidenceFixture;
+    const evidence = readJson<EvidenceFixture>(file);
     evidence.commands[0].exit_code = 1;
     evidence.tdd = { applicable: true, seams: [] };
     writeFileSync(file, JSON.stringify(evidence));

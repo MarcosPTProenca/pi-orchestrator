@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { parseExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { approveSpec, renderSpec, verifySpec } from "../src/shared/spec.ts";
 import { TICKET_FILE } from "../src/shared/plan.ts";
-import { writeManifest } from "./fakes.ts";
+import { writeManifest, readJson } from "./fakes.ts";
 import orchestratorExtension from "../src/orchestrator/extension.ts";
 import { PlanStore } from "../src/orchestrator/plans.ts";
 
@@ -124,9 +124,9 @@ function setup() {
   const tasks = () => {
     const file = join(stateDir, "state.json");
     if (!existsSync(file)) return [] as { task_id: string; brief_path: string }[];
-    const state = JSON.parse(readFileSync(file, "utf8")) as {
+    const state = readJson<{
       tasks: Record<string, { task_id: string; brief_path: string }>;
-    };
+    }>(file);
     return Object.values(state.tasks);
   };
   return { stateDir, project, f, tasks, restore };
@@ -442,7 +442,7 @@ test("integração: create → approve → launchReady → delegate grava ticket
     const task = h.tasks()[0];
     const file = join(dirname(task.brief_path), TICKET_FILE);
     assert.ok(existsSync(file), "ticket.json gravado na pasta da tarefa");
-    const ticket = parseExecutionTicket(JSON.parse(readFileSync(file, "utf8")));
+    const ticket = parseExecutionTicket(readJson(file));
     assert.equal(ticket.task_id, task.task_id);
     assert.equal(ticket.status, "ready");
     assert.equal(ticket.mode, "direct-pr");

@@ -104,13 +104,16 @@ function paneGone(h: Harness, paneId: string): void {
   h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== paneId);
 }
 
+async function loseWorker(s: ReturnType<typeof setup>, w: { t: { pane_id: string; task_id: string } }) {
+  paneGone(s.h, w.t.pane_id);
+  await s.h.orch.reconcile();
+  return s.h.orch.get(w.t.task_id);
+}
+
 test("1. pane sumido sem trabalho: nível none, com a worktree conferida e sem ler o painel", async () => {
   const s = setup();
   const w = await delegateWithWorktree(s, "a");
-  paneGone(s.h, w.t.pane_id);
-  await s.h.orch.reconcile();
-
-  const rec = s.h.orch.get(w.t.task_id);
+  const rec = await loseWorker(s, w);
   assert.equal(rec.status, "lost");
   assert.equal(rec.diagnosis?.level, "none");
   const wt = rec.diagnosis?.sources.find((x) => x.source === "worktree");
@@ -126,10 +129,7 @@ for (const withPublish of [true, false]) {
     const w = await delegateWithWorktree(s, "a");
     const head = commitWork(w.clone);
     if (withPublish) recordPublish(w, { head_sha: head });
-    paneGone(s.h, w.t.pane_id);
-    await s.h.orch.reconcile();
-
-    const rec = s.h.orch.get(w.t.task_id);
+    const rec = await loseWorker(s, w);
     assert.equal(rec.status, "lost");
     assert.equal(rec.diagnosis?.level, "partial");
     assert.ok(rec.diagnosis?.evidence.includes(`commit ${head.slice(0, 12)} criado na worktree, não publicado`));
@@ -146,10 +146,7 @@ test("3. PR registrada: nível partial, checks pendentes, tarefa segue lost e n�
   git(w.clone, "push", "-q", "origin", "HEAD:refs/heads/feat/x");
   const prUrl = "https://github.com/o/r/pull/12";
   recordPublish(w, { branch: "feat/x", head_sha: head, pushed_sha: head, pr_url: prUrl });
-  paneGone(s.h, w.t.pane_id);
-  await s.h.orch.reconcile();
-
-  const rec = s.h.orch.get(w.t.task_id);
+  const rec = await loseWorker(s, w);
   assert.equal(rec.status, "lost");
   assert.equal(rec.diagnosis?.level, "partial");
   assert.ok(rec.diagnosis?.evidence.includes(`PR ${prUrl}`));
@@ -211,10 +208,7 @@ test("6. fonte indisponível (worktree) é registrada com o motivo e não impede
     throw new Error("treehouse status falhou");
   });
   const w = await delegateWithWorktree(s, "a");
-  paneGone(s.h, w.t.pane_id);
-  await s.h.orch.reconcile();
-
-  const rec = s.h.orch.get(w.t.task_id);
+  const rec = await loseWorker(s, w);
   assert.equal(rec.status, "lost");
   const wt = rec.diagnosis?.sources.find((x) => x.source === "worktree");
   assert.equal(wt?.state, "indisponivel");

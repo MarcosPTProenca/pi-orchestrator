@@ -10,7 +10,16 @@ import { HerdrCli } from "../shared/herdr.ts";
 import { availableModels, resolveModel } from "../shared/models.ts";
 import { cacheWarmingOverride } from "./cache-warming.ts";
 import { Orchestrator, type DelegateInput, type WatchEvent } from "./orchestrator.ts";
-import { prFromUrl, fetchPrState, verificationLine, verifyPr, prStateLine, ghEnvFor } from "../shared/prs.ts";
+import {
+  prFromUrl,
+  fetchPrState,
+  fetchPrStateAt,
+  originUrl,
+  verificationLine,
+  verifyPr,
+  prStateLine,
+  ghEnvFor,
+} from "../shared/prs.ts";
 import {
   NoticeClaims,
   PrActionWatch,
@@ -102,7 +111,6 @@ const PR_CHECK_MS = envPositive(process.env.PI_ORCH_PR_CHECK_MIN, 5) * 60_000;
 
 const here = dirname(fileURLToPath(import.meta.url));
 
-const TERMINAL = new Set(["done", "failed", "timeout", "lost"]);
 // keep: no escopo do módulo, não da instância: o mesmo arquivo pode ser carregado 2x no processo (-e + .pi/extensions), e cada instância tem estado próprio.
 const mergeNotices = new NoticeClaims();
 
@@ -178,11 +186,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
       const pr = input.source ? prFromUrl(input.source) : null;
       if (!pr) return input;
       try {
-        const remote = execFileSync("git", ["remote", "get-url", "origin"], {
-          cwd: input.project_path,
-          encoding: "utf8",
-        }).trim();
-        const state = await fetchPrState(remote, pr.number, pr.owner, pr.name, input.project_path);
+        const state = await fetchPrStateAt(input.project_path, pr);
         const conflict = state.mergeStateStatus === "DIRTY" || state.mergeable === "CONFLICTING";
         const note = `${prStateLine(state)} Consultado agora, no lançamento.`;
         return {
@@ -258,18 +262,11 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
         prCheck: async (url) => {
           const pr = prFromUrl(url);
           if (!pr) return { ok: false, line: `${url} não é PR` };
-          const remote = execFileSync("git", ["remote", "get-url", "origin"], {
-            cwd: task.project_path,
-            encoding: "utf8",
-          }).trim();
-          const state = await fetchPrState(remote, pr.number, pr.owner, pr.name, task.project_path);
+          const state = await fetchPrStateAt(task.project_path, pr);
           return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
         },
         remoteBranchCheck: (branch, sha) => {
-          const remote = execFileSync("git", ["remote", "get-url", "origin"], {
-            cwd: task.project_path,
-            encoding: "utf8",
-          }).trim();
+          const remote = originUrl(task.project_path);
           const refs = execFileSync("git", ["ls-remote", remote, `refs/heads/${branch}`], {
             cwd: task.project_path,
             encoding: "utf8",
@@ -504,11 +501,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
     }
     if (!url || !pr || Date.now() - (prChecked.get(task.task_id) ?? 0) < PR_CHECK_MS) return;
     prChecked.set(task.task_id, Date.now());
-    const remote = execFileSync("git", ["remote", "get-url", "origin"], {
-      cwd: task.project_path,
-      encoding: "utf8",
-    }).trim();
-    const state = await fetchPrState(remote, pr.number, pr.owner, pr.name, task.project_path);
+    const state = await fetchPrStateAt(task.project_path, pr);
     if (prVerdict(state) !== "merged") return;
     if (planStore.markMerged(task.task_id).length === 0) return;
     emitEvent(eventSink, EVENT_POLICY["plan-transition"], {
@@ -689,10 +682,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
     source: string,
     pr: { owner: string; name: string; number: number },
   ): Promise<void> => {
-    const remote = execFileSync("git", ["remote", "get-url", "origin"], {
-      cwd: t.project_path,
-      encoding: "utf8",
-    }).trim();
+    const remote = originUrl(t.project_path);
     const s = await fetchPrState(remote, pr.number, pr.owner, pr.name, t.project_path);
     const label = projectLabel(t.project_id);
     const verdict = prVerdict(s);

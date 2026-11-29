@@ -29,7 +29,7 @@ test("direct-pr, direct-push e report continuam aceitos", () => {
 });
 
 test("modo legado local-only não recebe verificação de conclusão", async () => {
-  const env = { prCheck: async () => ({ ok: true, line: "" }), pathExists: () => true };
+  const env = { prCheck: () => Promise.resolve({ ok: true, line: "" }), pathExists: () => true };
   const v = await judgeDone("local-only", "done", ["commit 3b4ac36"], env);
   assert.equal(v.verdict, "not_applicable");
 });

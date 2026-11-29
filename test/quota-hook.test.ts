@@ -1,12 +1,10 @@
+import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { parseQuota, pickModel, checkRequestedQuota, DEFAULT_PRIORITY, quotaProviderOf } from "../src/shared/quota.ts";
 import { fallbackReportFor, lastModelError } from "../src/worker/fallback.ts";
 import { startHook, postToHook } from "../src/shared/hook.ts";
-import { makeHarness, writeReport } from "./fakes.ts";
+import { asPromise, makeHarness, orchestratorIn } from "./fakes.ts";
 
 const AVAIL = [
   "claude-bridge/claude-haiku-5-5",
@@ -45,7 +43,7 @@ test("Claude sem cota: cai para luna 6 do Codex", () => {
 test("sem cota em Claude nem Codex: kiro/auto como último recurso", () => {
   const r = pickModel(DEFAULT_PRIORITY, [q("claude", 0), q("codex", 2)], AVAIL);
   assert.equal(r.model, "kiro/auto");
-  assert.match(r.reason, /último recurso/);
+  assert.match(textOf(r.reason), /último recurso/);
 });
 
 test("cota desconhecida não conta como disponível; sem nenhum modelo, erro explícito", () => {
@@ -119,9 +117,11 @@ test("relatório de falha distingue cota de outros erros do modelo", () => {
 
 test("webhook: sem token é 401; corpo inválido é 400; POST válido chama o handler", async () => {
   const seen: string[] = [];
-  const hook = await startHook("tok", async (id) => {
-    seen.push(id);
-  });
+  const hook = await startHook("tok", (id) =>
+    asPromise(() => {
+      seen.push(id);
+    }),
+  );
   try {
     const noAuth = await fetch(hook.url, { method: "POST", body: JSON.stringify({ task_id: "t-1" }) });
     assert.equal(noAuth.status, 401);
@@ -136,7 +136,7 @@ test("webhook: sem token é 401; corpo inválido é 400; POST válido chama o ha
 });
 
 test("worker não quebra se o orquestrador está fora do ar: POST falha sem lançar", async () => {
-  const hook = await startHook("tok", async () => undefined);
+  const hook = await startHook("tok", () => Promise.resolve());
   const url = hook.url;
   hook.close();
   await new Promise((r) => setTimeout(r, 50));
@@ -145,21 +145,10 @@ test("worker não quebra se o orquestrador está fora do ar: POST falha sem lan�
 
 test("orquestrador: escolha de modelo que falha impede o lançamento de qualquer worker", async () => {
   const h = makeHarness();
-  const { Orchestrator } = await import("../src/orchestrator/orchestrator.ts");
-  const { Store } = await import("../src/shared/store.ts");
-  const orch = new Orchestrator({
-    leaseWorktree: (_p, id) => `/wt/${id}`,
-    herdr: h.herdr,
-    store: new Store(join(h.stateDir, "q.json")),
-    tasksDir: join(h.stateDir, "q-tasks"),
-    workerExtPath: "/x",
-    now: () => h.clock.ms,
+  const orch = orchestratorIn(h, "q", {
     newHex: () => "abababab",
     availableModels: () => AVAIL,
-    dryRun: false,
-    chooseModel: async () => {
-      throw new Error("cota esgotada (teste)");
-    },
+    chooseModel: () => Promise.reject(new Error("cota esgotada (teste)")),
   });
   await assert.rejects(
     orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" }),

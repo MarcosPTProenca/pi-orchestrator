@@ -11,6 +11,16 @@ const entry = (id: string, question = "Qual helper usar?", context = "encontrei 
   asked_at: "2026-11-16T12:00:00Z",
 });
 
+async function ask(
+  h: { orch: { refresh: (id: string) => Promise<unknown> } },
+  t: { task_id: string; task_dir: string },
+  id: string,
+  text: string,
+) {
+  appendAsk(t.task_dir, entry(id, text));
+  await h.orch.refresh(t.task_id);
+}
+
 async function startTask(dialogue_budget?: number) {
   const h = makeHarness();
   const t = await h.orch.delegate({
@@ -59,14 +69,11 @@ test("repetição sem evidência nova: primeira vez oferece uma estratégia, seg
 
 test("orçamento esgotado bloqueia com resumo e saldo de perguntas", async () => {
   const { h, t } = await startTask(2);
-  appendAsk(t.task_dir, entry("a1", "pergunta um"));
-  await h.orch.refresh(t.task_id);
-  appendAsk(t.task_dir, entry("a2", "pergunta dois"));
-  await h.orch.refresh(t.task_id);
+  await ask(h, t, "a1", "pergunta um");
+  await ask(h, t, "a2", "pergunta dois");
   assert.equal(h.orch.get(t.task_id).status, "running");
 
-  appendAsk(t.task_dir, entry("a3", "pergunta tres"));
-  await h.orch.refresh(t.task_id);
+  await ask(h, t, "a3", "pergunta tres");
   const rec = h.orch.get(t.task_id);
   assert.equal(rec.status, "blocked");
   assert.match(rec.question ?? "", /orçamento de 2 perguntas operacionais esgotado/);
@@ -77,10 +84,8 @@ test("orçamento esgotado bloqueia com resumo e saldo de perguntas", async () =>
 
 test("bloqueio do diálogo chega pelo caminho de decisão, sem aviso de pergunta", async () => {
   const { h, t } = await startTask(1);
-  appendAsk(t.task_dir, entry("a1", "pergunta um"));
-  await h.orch.refresh(t.task_id);
-  appendAsk(t.task_dir, entry("a2", "pergunta dois"));
-  await h.orch.refresh(t.task_id);
+  await ask(h, t, "a1", "pergunta um");
+  await ask(h, t, "a2", "pergunta dois");
   const ev = await h.orch.noticeFor(t.task_id);
   assert.ok(ev, "o bloqueio gera aviso");
   assert.equal(ev.status, "blocked");
@@ -89,10 +94,8 @@ test("bloqueio do diálogo chega pelo caminho de decisão, sem aviso de pergunta
 
 test("após reinício, o orçamento não é reiniciado nem a pergunta é recontada", async () => {
   const { h, t } = await startTask(2);
-  appendAsk(t.task_dir, entry("a1", "pergunta um"));
-  await h.orch.refresh(t.task_id);
-  appendAsk(t.task_dir, entry("a2", "pergunta dois"));
-  await h.orch.refresh(t.task_id);
+  await ask(h, t, "a1", "pergunta um");
+  await ask(h, t, "a2", "pergunta dois");
   const before = h.orch.get(t.task_id).dialogue;
 
   const restarted = reopenHarness(h);
@@ -122,12 +125,10 @@ test("reenvio da mesma pergunta (duplicada) não gasta orçamento", async () => 
 
 test("bloqueio por orçamento com pergunta anterior sem resposta registra o descarte", async () => {
   const { h, t } = await startTask(1);
-  appendAsk(t.task_dir, entry("a1", "pergunta um"));
-  await h.orch.refresh(t.task_id);
+  await ask(h, t, "a1", "pergunta um");
   assert.equal(h.orch.get(t.task_id).pending_ask?.id, "a1", "a1 fica pendente sem resposta");
 
-  appendAsk(t.task_dir, entry("a2", "pergunta dois"));
-  await h.orch.refresh(t.task_id);
+  await ask(h, t, "a2", "pergunta dois");
   const rec = h.orch.get(t.task_id);
   assert.equal(rec.status, "blocked");
   assert.equal(rec.pending_ask ?? null, null);

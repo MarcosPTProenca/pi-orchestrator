@@ -7,7 +7,7 @@ import { validateReport, reportKey } from "../src/shared/contract.ts";
 import { parsePanes, parseTabCreate, parseWorkspaceCreate, parseWorkspaceIds } from "../src/shared/herdr.ts";
 import { Orchestrator } from "../src/orchestrator/orchestrator.ts";
 import { Store } from "../src/shared/store.ts";
-import { makeHarness, writeManifest, writeReport } from "./fakes.ts";
+import { makeHarness, orchestratorIn, writeManifest, writeReport, readJson } from "./fakes.ts";
 
 test("validateReport: blocked exige question e id de tarefa correto", () => {
   assert.throws(() => validateReport({ task_id: "t1", status: "blocked", result: "" }, "t1"), /exige question/);
@@ -24,7 +24,7 @@ test("reportKey é estável para o mesmo conteúdo e muda com o conteúdo", () =
 });
 
 test("parsers leem o formato real do Herdr 0.9.1 (capturado em execução)", () => {
-  const ws = JSON.parse(
+  const ws: unknown = JSON.parse(
     '{"id":"cli:workspace:create","result":{"root_pane":{"pane_id":"w16:p1","terminal_id":"term_66066a317ab33f","tab_id":"w16:t1","workspace_id":"w16"},"tab":{"label":"1","tab_id":"w16:t1","workspace_id":"w16"},"type":"workspace_created","workspace":{"active_tab_id":"w16:t1","label":"probe-proj","workspace_id":"w16"}}}',
   );
   assert.deepEqual(parseWorkspaceCreate(ws), {
@@ -33,7 +33,7 @@ test("parsers leem o formato real do Herdr 0.9.1 (capturado em execução)", () 
     pane_id: "w16:p1",
     terminal_id: "term_66066a317ab33f",
   });
-  const tab = JSON.parse(
+  const tab: unknown = JSON.parse(
     '{"id":"cli:tab:create","result":{"root_pane":{"pane_id":"w16:p2","terminal_id":"term_66066a3186bfb10","tab_id":"w16:t2"},"tab":{"label":"probe-task","tab_id":"w16:t2","workspace_id":"w16"},"type":"tab_created"}}',
   );
   assert.deepEqual(parseTabCreate(tab), { tab_id: "w16:t2", pane_id: "w16:p2", terminal_id: "term_66066a3186bfb10" });
@@ -651,19 +651,8 @@ test("brief de PR: primeiro consultar o estado de merge e resolver conflito ante
 
 test("enrichSource lê o estado da PR no lançamento (não na listagem)", async () => {
   const h = makeHarness();
-  const { Orchestrator } = await import("../src/orchestrator/orchestrator.ts");
-  const { Store } = await import("../src/shared/store.ts");
-  const orch = new Orchestrator({
-    leaseWorktree: (_p, id) => `/wt/${id}`,
-    herdr: h.herdr,
-    store: new Store(join(h.stateDir, "e.json")),
-    tasksDir: join(h.stateDir, "e-tasks"),
-    workerExtPath: "/x",
-    now: () => h.clock.ms,
-    newHex: () => "fefefefe",
-    availableModels: () => [],
-    dryRun: false,
-    enrichSource: async (i) => ({ ...i, constraints: [...(i.constraints ?? []), "PR com conflito agora"] }),
+  const orch = orchestratorIn(h, "e", {
+    enrichSource: (i) => Promise.resolve({ ...i, constraints: [...(i.constraints ?? []), "PR com conflito agora"] }),
   });
   const t = await orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
   assert.match(readFileSync(t.brief_path, "utf8"), /PR com conflito agora/);
@@ -740,7 +729,7 @@ test("sweep não relê o estado do disco a cada tarefa (issue #303)", async () =
   const h = makeHarness();
   seedNotifiedTerminal(h.stateDir, 300);
   let reads = 0;
-  const original = Store.prototype.load;
+  const original = Reflect.get<Store, "load">(Store.prototype, "load");
   Store.prototype.load = function (this: Store) {
     reads++;
     return original.call(this);
@@ -895,7 +884,7 @@ test("mesma branch no mesmo projeto também bloqueia; outro projeto não", async
   );
 });
 
-test("lote com o mesmo item duas vezes é recusado inteiro, antes de lançar", async () => {
+test("lote com o mesmo item duas vezes é recusado inteiro, antes de lançar", () => {
   const h = makeHarness();
   const item = {
     project_path: h.project,
@@ -987,7 +976,7 @@ test("registro de tarefa não tem campos mortos; estado antigo com eles carrega 
   const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
   const file = join(h.stateDir, "state.json");
   assert.equal(readFileSync(file, "utf8").includes("worker_started"), false, "tarefa nova não grava o campo");
-  const old = JSON.parse(readFileSync(file, "utf8"));
+  const old = readJson<{ tasks: Record<string, Record<string, unknown>> }>(file);
   old.tasks[t.task_id].worker_started = true;
   old.tasks[t.task_id].prompt_attempts = 1;
   writeFileSync(file, JSON.stringify(old));

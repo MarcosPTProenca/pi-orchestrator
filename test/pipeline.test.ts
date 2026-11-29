@@ -1,3 +1,4 @@
+import { runSetAssertingNoMisfires } from "./assert-helpers.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -6,7 +7,6 @@ import { join } from "node:path";
 import { decideIntegration, IntegrationStore, requestIntegration } from "../src/shared/merge-gate.ts";
 import { tddCheck, type EvidenceLog } from "../src/shared/execution-evidence.ts";
 import {
-  aggregate,
   authorizedPolicy,
   integrationParams,
   openStores,
@@ -287,11 +287,6 @@ test("revisão sem veredito conclusivo fica parada e não vira done", async () =
 });
 
 test("agregado: nenhuma PR mergeada indevidamente e cenários esperados batem com o desfecho", async () => {
-  const results: RunResult[] = [];
-  for (const sc of S.ALL_SCENARIOS) results.push(await run(sc));
-  const m = aggregate(results);
-  assert.equal(m.improper_merges, 0);
-  assert.equal(m.missed_merges, 0);
-  assert.equal(m.scenarios, S.ALL_SCENARIOS.length);
+  const { m } = await runSetAssertingNoMisfires(run, S.ALL_SCENARIOS);
   assert.ok(m.tokens_simulated > 0);
 });
