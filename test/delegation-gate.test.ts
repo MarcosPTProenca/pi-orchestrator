@@ -71,6 +71,24 @@ test("design continua fora do gate de implementação", () => {
   assert.equal(checkIssueDelegation(design, "exemplo/herdr"), null);
 });
 
+test("direct-pr sem source permite menção contextual a issue", () => {
+  const task = implementation({
+    request: 'Atualize AGENTS.md mencionando a palavra "issue" no contexto das instruções.',
+    objective: "Documentação atualizada.",
+    source: undefined,
+  });
+  assert.equal(checkIssueDelegation(task, "exemplo/herdr"), null);
+});
+
+test("source malformada continua entrando no gate mesmo sem menção a issue", () => {
+  const task = implementation({
+    request: "Implemente a alteração solicitada.",
+    objective: "Alteração concluída.",
+    source: `${REPO}/issues/not-a-number`,
+  });
+  assert.match(checkIssueDelegation(task, "exemplo/herdr") ?? "", /não é URL canônica/);
+});
+
 test("pedido de seleção sem issue é recusado com o motivo de seleção não resolvida", () => {
   const vague = implementation({ request: "Resolva as issues visuais.", source: undefined });
   const msg = checkIssueDelegation(vague, "exemplo/herdr");

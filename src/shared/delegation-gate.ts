@@ -65,7 +65,10 @@ export function repoFromRemote(url: string): string | null {
 
 export function isIssueWork(input: Pick<DelegateInput, "mode" | "source" | "request" | "objective">): boolean {
   if (input.mode !== "direct-pr" && input.mode !== "direct-push") return false;
-  return issueNumberOf(input.source) !== null || ISSUE_WORD.test(`${input.request}\n${input.objective ?? ""}`);
+  const text = `${input.request}\n${input.objective ?? ""}`;
+  const source = input.source?.trim() ?? "";
+  const isPullRequest = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/i.test(source);
+  return (source !== "" && (!isPullRequest || ISSUE_WORD.test(text))) || SELECTION.test(text);
 }
 
 export function checkIssueDelegation(input: DelegateInput, originRepo: string | null): string | null {
@@ -89,7 +92,7 @@ export function checkIssueDelegation(input: DelegateInput, originRepo: string | 
     if (originRepo && srcRepo && srcRepo !== originRepo)
       problems.push(`source é do repositório ${srcRepo}, mas o origin do projeto é ${originRepo}`);
   }
-  if (SELECTION.test(input.request))
+  if (SELECTION.test(`${input.request}\n${input.objective ?? ""}`))
     problems.push(
       "pedido de seleção não resolvido (trabalho de escolher issues, não de uma issue): escolha a issue antes e delegue a específica",
     );
