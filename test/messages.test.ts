@@ -23,8 +23,10 @@ test("prazo vencido pergunta o que fazer, não diz que vai cancelar sozinho", ()
   assert.match(msg, /Quer que eu cancele\?/);
 });
 
-test("papel do orquestrador: não executa trabalho de projeto e lança pelas tools", () => {
-  assert.match(ORCHESTRATOR_ROLE, /Não executa o trabalho do projeto/);
+test("papel do orquestrador: investiga com ferramentas nativas e lança pelas tools (issue #307)", () => {
+  assert.doesNotMatch(ORCHESTRATOR_ROLE, /Não executa o trabalho do projeto/);
+  assert.match(ORCHESTRATOR_ROLE, /bash/);
+  assert.match(ORCHESTRATOR_ROLE, /sem pedir autorização a cada comando/);
   assert.match(ORCHESTRATOR_ROLE, /orch_delegate/);
   assert.match(ORCHESTRATOR_ROLE, /orch_fix_red_prs/);
   assert.match(ORCHESTRATOR_ROLE, /orch_locate_project antes de perguntar/);
@@ -134,11 +136,12 @@ test("papel não proíbe dividir quando o usuário pede um conjunto de issues", 
   assert.match(ORCHESTRATOR_ROLE, /orch_plan\(action='create'\)/);
 });
 
-test("papel aciona subagents para pesquisa e levantamento, sem pesquisar sozinho", () => {
-  assert.match(ORCHESTRATOR_ROLE, /Pesquisa e levantamento não são seus/);
+test("papel investiga o que precisa diretamente e usa subagents só para fatos externos ou logs (issue #307)", () => {
+  assert.doesNotMatch(ORCHESTRATOR_ROLE, /Pesquisa e levantamento não são seus/);
+  assert.doesNotMatch(ORCHESTRATOR_ROLE, /Nunca pesquise ou levante sozinho/);
   assert.match(ORCHESTRATOR_ROLE, /`researcher`/);
   assert.match(ORCHESTRATOR_ROLE, /`log-researcher`/);
-  assert.match(ORCHESTRATOR_ROLE, /Nunca pesquise ou levante sozinho/);
+  assert.match(ORCHESTRATOR_ROLE, /não delega a triagem/);
 });
 
 test("papel executa pedido claro e relata o erro quando falha", () => {
