@@ -11,6 +11,8 @@ type ChangeKind = "added" | "modified" | "deleted" | "renamed";
 interface MergeAuthorization {
   granted_by: "user" | null;
   ticket_id: string | null;
+  // keep: teto opcional de risco concedido pelo usuário; ausente = sem teto, preserva planos já aprovados (issue #308).
+  max_risk?: RiskLevel | null;
 }
 
 export interface MergePolicy {
@@ -151,6 +153,19 @@ export function defaultMergePolicy(repo: string, ticketId: string | null = null)
   };
 }
 
+function parseMaxRisk(v: unknown): RiskLevel | null | undefined {
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (typeof v !== "string" || !(RISK_LEVELS as readonly string[]).includes(v)) {
+    throw new Error("authorization.max_risk inválido");
+  }
+  return v as RiskLevel;
+}
+
+function riskRank(r: RiskLevel): number {
+  return RISK_LEVELS.indexOf(r);
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -183,6 +198,7 @@ export function parseMergePolicy(raw: unknown): MergePolicy {
   if (!isRecord(raw.authorization)) throw new Error("authorization precisa ser objeto");
   const grantedBy = raw.authorization.granted_by;
   if (grantedBy !== "user" && grantedBy !== null) throw new Error("granted_by inválido");
+  const maxRisk = parseMaxRisk(raw.authorization.max_risk);
   return {
     schema_version: MERGE_POLICY_SCHEMA_VERSION,
     version: raw.version,
@@ -194,6 +210,7 @@ export function parseMergePolicy(raw: unknown): MergePolicy {
     authorization: {
       granted_by: grantedBy,
       ticket_id: nullableText(raw.authorization.ticket_id, "authorization.ticket_id"),
+      ...(maxRisk === undefined ? {} : { max_risk: maxRisk }),
     },
   };
 }
@@ -401,6 +418,16 @@ export function evaluateMergeGate(input: MergeGateInput): MergeGateResult {
       risk: finalRisk,
       policy_version: policyVer,
       reasons: [block("no_merge_authorization", "sem autorização explícita de auto-merge")],
+      evidence,
+    };
+  }
+  const ceiling = policy.authorization.max_risk;
+  if (ceiling && riskRank(finalRisk) > riskRank(ceiling)) {
+    return {
+      decision: "manual_approval",
+      risk: finalRisk,
+      policy_version: policyVer,
+      reasons: [block("risk_above_authorized", `risco ${finalRisk} acima do teto autorizado ${ceiling}`), ...reasons],
       evidence,
     };
   }
