@@ -3,7 +3,7 @@
 const UI_EXT = /\.(tsx|jsx|vue|svelte|astro|html|css|scss|sass|less)$/i;
 const SCRIPT_EXT = /\.(ts|js|mjs|cjs)$/i;
 const UI_DIR = /(^|\/)(frontend|web|client|ui|site|pages|components|styles|views)(\/|$)/i;
-// Fora da interface: backend, infra, scripts, docs e testes, mesmo com extensão de UI.
+// keep: #229 fora da interface ficam backend, infra, scripts, docs e testes, mesmo com extensão de UI.
 const NOT_UI =
   /(^|\/)(backend|server|api|infra|scripts|docs?|tests?|__tests__|e2e)(\/|$)|\.(test|spec)\.[cm]?[jt]sx?$/i;
 
