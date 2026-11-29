@@ -316,10 +316,8 @@ test("reconcile: pane vivo mantém; pane sumido com relatório vira done; sem re
   assert.equal(h.orch.get(lost.task_id).status, "lost");
 });
 
-test("estado persiste entre instâncias do orquestrador (reinício)", async () => {
-  const h = makeHarness();
-  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
-  const again = new Orchestrator({
+function reopenOrchestrator(h: ReturnType<typeof makeHarness>): Orchestrator {
+  return new Orchestrator({
     leaseWorktree: (_p, id) => `/wt/${id}`,
     herdr: h.herdr,
     store: new Store(join(h.stateDir, "state.json")),
@@ -330,6 +328,12 @@ test("estado persiste entre instâncias do orquestrador (reinício)", async () =
     availableModels: () => ["claude-bridge/claude-haiku-5-5"],
     dryRun: false,
   });
+}
+
+test("estado persiste entre instâncias do orquestrador (reinício)", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  const again = reopenOrchestrator(h);
   assert.equal(again.get(t.task_id).status, "running");
 });
 
@@ -1195,4 +1199,71 @@ test("launch com pane projetado também carrega o hook e não leva PI_PR_REVIEW_
   assert.match(run.command, /^env PI_ORCH_ROLE=worker PI_ORCH_TASK_ID=/);
   assert.doesNotMatch(run.command, /PI_PR_REVIEW_CHILD/);
   assert.match(run.command, /-e \S*pr-review\/hook\.ts/);
+});
+
+test("#224 reinício: pane com mesmo id mas outro terminal não é o worker; reconcile não o toma por vivo", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  h.herdr.panesList = h.herdr.panesList.map((p) =>
+    p.pane_id === t.pane_id ? { ...p, terminal_id: "term_outro_processo" } : p,
+  );
+  const again = reopenOrchestrator(h);
+  await again.reconcile();
+  assert.notEqual(again.get(t.task_id).status, "running", "pane reutilizado não pode manter a tarefa viva");
+});
+
+const reportTask = (h: ReturnType<typeof makeHarness>, n: string) => ({
+  project_path: h.project,
+  role: "a",
+  request: n,
+  objective: n,
+  mode: "report" as const,
+});
+
+const reportsOf = (h: ReturnType<typeof makeHarness>) =>
+  h.herdr.calls.filter((c) => c.op === "reportPaneState") as { op: string; args: { paneId: string; state: string } }[];
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+test("#225 worker lançado reporta estado 'executando' no pane, uma vez", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  await settle();
+  const reports = reportsOf(h);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].args.paneId, t.pane_id);
+  assert.equal(reports[0].args.state, "executando");
+});
+
+test("#225 estado sem mudança não é reenviado na mesma instância", async () => {
+  const h = makeHarness();
+  await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  await settle();
+  await h.orch.reconcile();
+  await settle();
+  assert.equal(reportsOf(h).length, 1);
+});
+
+test("#225 reinício reaplica o estado nos panes vivos, sem tocar pane reutilizado por outro terminal", async () => {
+  const h = makeHarness();
+  const live = await h.orch.delegate(reportTask(h, "1"));
+  const reused = await h.orch.delegate(reportTask(h, "2"));
+  await settle();
+  h.herdr.calls = [];
+  h.herdr.panesList = h.herdr.panesList.map((p) =>
+    p.pane_id === reused.pane_id ? { ...p, terminal_id: "term_outro" } : p,
+  );
+  await reopenOrchestrator(h).reconcile();
+  await settle();
+  const targets = reportsOf(h).map((c) => c.args.paneId);
+  assert.deepEqual(targets, [live.pane_id]);
+});
+
+test("#225 Herdr que recusa o comando não derruba a tarefa", async () => {
+  const h = makeHarness();
+  h.herdr.failPresentation = true;
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  await settle();
+  assert.equal(h.orch.get(t.task_id).status, "running");
 });

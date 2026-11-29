@@ -194,6 +194,12 @@ Demais tools do orquestrador:
 - **Layout:** um workspace Herdr por projeto (rótulo = nome do diretório). Cada tarefa
   é uma tab nesse workspace. A tab criada junto com o workspace fica como âncora, para o
   agrupamento não sumir.
+- **Barra lateral do Herdr (verificado no Herdr 0.9.5):** cada worker mostra o estado (`executando`, `bloqueado`,
+  `concluido`, `falhou`) como metadado do pane (#225). O Herdr **não** tem pin de agente nem de workspace nessa versão,
+  e a ordem dos workspaces não é configurável; por isso a Pi Factory não tenta fixar o orquestrador. Para pôr o que pede
+  decisão primeiro, o usuário pode ativar a ordenação por atenção no próprio config do Herdr
+  (`~/.config/herdr/config.toml`, `[ui]`): `agent_panel_sort = "priority"`. A Pi Factory não escreve nessa configuração;
+  para desfazer, basta remover a linha ou usar `"spaces"`.
 - **Modo opcional, workspace por tarefa (`PI_ORCH_PRESENTATION_SPACES=1`):** cada tarefa ganha um workspace
   Herdr próprio, como os presentation spaces do FirstMate, e não uma tab no workspace do projeto. Padrão desligado.
   Exige Herdr 0.8.0 ou mais (`herdr --version`); abaixo disso a tarefa não é lançada. Cancelar ou fechar a tarefa
