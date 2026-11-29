@@ -30,6 +30,7 @@ export interface HerdrPort {
   clientVersion(): Promise<string | null>;
   runInPane(paneId: string, command: string): Promise<void>;
   renamePane(paneId: string, label: string): Promise<void>;
+  reportPaneState(paneId: string, a: { source: string; state: string; seq: number }): Promise<void>;
   startAgent(args: { name: string; paneId: string; piArgs: string[]; timeoutMs: number }): Promise<void>;
   prompt(target: string, text: string): Promise<void>;
   waitAgent(
@@ -187,6 +188,21 @@ export class HerdrCli implements HerdrPort {
 
   async renamePane(paneId: string, label: string): Promise<void> {
     await this.runOk(["pane", "rename", paneId, label]);
+  }
+
+  // keep: #225, metadado só de apresentação (token na barra lateral); --seq evita que um relatório antigo sobrescreva o novo.
+  async reportPaneState(paneId: string, a: { source: string; state: string; seq: number }): Promise<void> {
+    await this.runOk([
+      "pane",
+      "report-metadata",
+      paneId,
+      "--source",
+      a.source,
+      "--token",
+      `state=${a.state}`,
+      "--seq",
+      String(a.seq),
+    ]);
   }
 
   async startAgent(a: { name: string; paneId: string; piArgs: string[]; timeoutMs: number }): Promise<void> {
