@@ -1070,6 +1070,7 @@ export class Orchestrator {
       if (t.status === "cancelled") continue;
       const ev = await this.noticeFor(t.task_id);
       if (ev) out.push(ev);
+      await new Promise<void>((resolve) => setImmediate(resolve));
     }
     return out;
   }

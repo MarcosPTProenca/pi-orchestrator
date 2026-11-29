@@ -702,6 +702,19 @@ test("tarefa cancelada não é reaberta por relatório tardio", async () => {
   assert.equal(h.orch.get(t.task_id).status, "cancelled");
 });
 
+test("sweep permite processar entrada enquanto verifica tarefas concluídas", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" });
+  await h.orch.noticeFor(t.task_id);
+  let handled = false;
+  setImmediate(() => {
+    handled = true;
+  });
+  await h.orch.sweep();
+  assert.equal(handled, true, "o ciclo deve ceder ao processamento de entrada");
+});
+
 test("noticeFor avisa uma vez, mesmo que outro refresh já tenha aplicado o relatório", async () => {
   const h = makeHarness();
   const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
