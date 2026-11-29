@@ -1,6 +1,7 @@
 import { workerSessionFile } from "../shared/session-file.ts";
 import { resolveModel } from "../shared/models.ts";
 import { workerAgentName, workerTabName } from "../shared/label.ts";
+import { workerPresentation } from "../shared/presentation.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
@@ -170,6 +171,8 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+const PRESENTATION_SOURCE = "pi-factory";
+
 export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
@@ -276,13 +279,38 @@ export class Orchestrator {
   }
 
   private update(taskId: string, fn: (t: TaskRecord) => void): TaskRecord {
-    return this.d.store.mutate((state) => {
+    const t = this.d.store.mutate((state) => {
       const t = state.tasks[taskId];
       if (!t) throw new Error(`tarefa desconhecida: ${taskId}`);
       fn(t);
       t.updated_at = this.iso();
       return t;
     });
+    this.present(t);
+    return t;
+  }
+
+  // keep: #225, último estado enviado por tarefa; evita reenviar o mesmo rótulo e, ao reiniciar (mapa vazio), reaplica em todos os panes vivos.
+  private readonly presented = new Map<string, string>();
+
+  private present(t: TaskRecord): void {
+    const state = workerPresentation(t.status);
+    if (state === null || !t.pane_id) return;
+    if (this.presented.get(t.task_id) === state) return;
+    this.presented.set(t.task_id, state);
+    void this.reportPresentation(t, state).catch(() => {
+      // keep: Herdr que recusa o comando (versão antiga) não pode derrubar a tarefa; a próxima transição tenta de novo.
+      this.presented.delete(t.task_id);
+    });
+  }
+
+  private async reportPresentation(t: TaskRecord, state: string): Promise<void> {
+    const { owner } = await this.paneOwnership(t);
+    if (owner !== "owned") {
+      this.presented.delete(t.task_id);
+      return;
+    }
+    await this.d.herdr.reportPaneState(t.pane_id, { source: PRESENTATION_SOURCE, state, seq: Date.now() });
   }
 
   private reportPath(t: TaskRecord): string {
@@ -1346,5 +1374,6 @@ export class Orchestrator {
 
   async reconcile(): Promise<void> {
     await this.refreshAll();
+    for (const t of this.owned()) this.present(t);
   }
 }

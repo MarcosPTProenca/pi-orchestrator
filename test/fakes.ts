@@ -21,6 +21,7 @@ export class FakeHerdr implements HerdrPort {
   tabOf = new Map<string, string>();
   nextId = 1;
   failStart = false;
+  failPresentation = false;
   version = "0.9.1";
   waitImpl: WaitFn = () => Promise.resolve({ timeout: true });
 
@@ -76,6 +77,12 @@ export class FakeHerdr implements HerdrPort {
   runInPane(paneId: string, command: string): Promise<void> {
     this.calls.push({ op: "runInPane", args: { paneId, command } });
     if (this.failStart) return Promise.reject(new Error("runInPane falhou (simulado)"));
+    return Promise.resolve();
+  }
+
+  reportPaneState(paneId: string, a: { source: string; state: string; seq: number }): Promise<void> {
+    this.calls.push({ op: "reportPaneState", args: { paneId, ...a } });
+    if (this.failPresentation) return Promise.reject(new Error("herdr pane report-metadata: comando desconhecido"));
     return Promise.resolve();
   }
 

@@ -1211,3 +1211,59 @@ test("#224 reinício: pane com mesmo id mas outro terminal não é o worker; rec
   await again.reconcile();
   assert.notEqual(again.get(t.task_id).status, "running", "pane reutilizado não pode manter a tarefa viva");
 });
+
+const reportTask = (h: ReturnType<typeof makeHarness>, n: string) => ({
+  project_path: h.project,
+  role: "a",
+  request: n,
+  objective: n,
+  mode: "report" as const,
+});
+
+const reportsOf = (h: ReturnType<typeof makeHarness>) =>
+  h.herdr.calls.filter((c) => c.op === "reportPaneState") as { op: string; args: { paneId: string; state: string } }[];
+const settle = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+test("#225 worker lançado reporta estado 'executando' no pane, uma vez", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  await settle();
+  const reports = reportsOf(h);
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0].args.paneId, t.pane_id);
+  assert.equal(reports[0].args.state, "executando");
+});
+
+test("#225 estado sem mudança não é reenviado na mesma instância", async () => {
+  const h = makeHarness();
+  await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  await settle();
+  await h.orch.reconcile();
+  await settle();
+  assert.equal(reportsOf(h).length, 1);
+});
+
+test("#225 reinício reaplica o estado nos panes vivos, sem tocar pane reutilizado por outro terminal", async () => {
+  const h = makeHarness();
+  const live = await h.orch.delegate(reportTask(h, "1"));
+  const reused = await h.orch.delegate(reportTask(h, "2"));
+  await settle();
+  h.herdr.calls = [];
+  h.herdr.panesList = h.herdr.panesList.map((p) =>
+    p.pane_id === reused.pane_id ? { ...p, terminal_id: "term_outro" } : p,
+  );
+  await reopenOrchestrator(h).reconcile();
+  await settle();
+  const targets = reportsOf(h).map((c) => c.args.paneId);
+  assert.deepEqual(targets, [live.pane_id]);
+});
+
+test("#225 Herdr que recusa o comando não derruba a tarefa", async () => {
+  const h = makeHarness();
+  h.herdr.failPresentation = true;
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
+  await settle();
+  assert.equal(h.orch.get(t.task_id).status, "running");
+});
