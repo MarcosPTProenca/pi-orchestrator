@@ -90,3 +90,17 @@ test("worker não edita ticket.json pelas ferramentas write e edit (issue #308)"
     }
   });
 });
+
+test("worker pode editar ticket.json de arquivo do projeto, não o da própria tarefa (issue #308)", () => {
+  withWorkerEnv((dir) => {
+    const handlers: Record<string, Handler[]> = {};
+    workerExtension(fakePi(handlers));
+    const projectTicket = join(tmpdir(), "outro-projeto", "fixtures", "ticket.json");
+    const result = toolCallHandler(handlers)({ toolName: "write", input: { path: projectTicket } }) as
+      { block?: boolean } | undefined;
+    assert.notEqual(result?.block, true, "ticket.json fora da pasta da tarefa não é bloqueado");
+    const own = toolCallHandler(handlers)({ toolName: "edit", input: { path: join(dir, "ticket.json") } }) as
+      { block?: boolean } | undefined;
+    assert.equal(own?.block, true, "ticket.json da própria tarefa continua bloqueado");
+  });
+});

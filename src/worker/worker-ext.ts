@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { REPORT_STATUSES, validateReport } from "../shared/contract.ts";
 import { appendAsk, askRefusal, ASK_KINDS, readAsks } from "../shared/ask.ts";
@@ -170,7 +170,11 @@ const REVIEW_STORE_BLOCK_REASON =
 // keep: a autorização de integração vem do orquestrador; ticket.json editado pelo worker não concede nada (issue #308).
 const TICKET_WRITE_BLOCK_REASON =
   "O ticket.json é gravado pelo orquestrador e fica fora do alcance do worker: não edite esse arquivo.";
-const isTicketPath = (path: unknown): boolean => typeof path === "string" && basename(path) === TICKET_FILE;
+// keep: só o ticket.json da própria pasta da tarefa é protegido; ticket.json de arquivos do projeto segue editável.
+const isTicketPath = (path: unknown): boolean => {
+  const taskDir = process.env.PI_ORCH_TASK_DIR;
+  return typeof path === "string" && !!taskDir && resolve(path) === resolve(taskDir, TICKET_FILE);
+};
 const TDD_NOTE =
   "Para cada test seam do plano: rode o teste antes da correção e chame orch_mark_tdd com phase red; depois da correção, rode de novo e marque green. O exit code vem da ferramenta.";
 
