@@ -69,6 +69,7 @@ import {
   scopeOwnerDir,
 } from "../shared/lock.ts";
 import { registerOrchestratorTools } from "./tools.ts";
+import { createLifecycle } from "./lifecycle.ts";
 import { ORCHESTRATOR_ROLE } from "./prompts.ts";
 import {
   askMessageFor,
@@ -120,10 +121,12 @@ function readFailedCheckLog(runId: number | undefined, cwd: string, remote: stri
 }
 
 export default function orchestratorExtension(pi: ExtensionAPI): void {
-  const eventSink: EventSink = {
+  // keep: #300 — depois de session_shutdown, nenhum callback em voo fala com o pi antigo.
+  const lifecycle = createLifecycle();
+  const eventSink: EventSink = lifecycle.guardSink({
     sendMessage: (msg, opts) => pi.sendMessage(msg, opts),
     appendEntry: (type, data) => pi.appendEntry(type, data),
-  };
+  });
   pi.registerEntryRenderer(UI_ENTRY, (entry) => {
     const text = (entry.data as { content?: string } | undefined)?.content ?? "";
     return { render: () => text.split("\n"), invalidate: () => {} };
@@ -215,7 +218,8 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
   const notices = new NoticeBatcher<{ key: string; text: string; event: WatchEvent }>(
     Number(process.env.PI_ORCH_NOTICE_WINDOW_MS ?? 5000),
     (batch) => {
-      pi.sendMessage(
+      if (!lifecycle.canDeliver()) return;
+      eventSink.sendMessage(
         {
           customType: "orch-event",
           content: batch.map((b) => b.text).join("\n\n---\n\n"),
@@ -686,7 +690,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
         const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
         const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
         const headline = taskHeadline(t, source, `PR #${pr.number} mergeada`);
-        pi.sendMessage(
+        eventSink.sendMessage(
           {
             customType: "orch-event",
             content:
@@ -942,6 +946,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
   });
 
   pi.on("session_shutdown", () => {
+    lifecycle.dispose();
     for (const left of notices.drain()) orch.reopenNotice(left.event.task_id);
     if (owner && !dryRun && ownerDir) releaseOwnership(ownerDir);
     hookHandle?.close();
