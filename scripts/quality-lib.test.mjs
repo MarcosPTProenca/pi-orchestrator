@@ -5,6 +5,7 @@ import {
   countCommentLines,
   deadCodeCount,
   lintErrorCount,
+  overTarget,
   typeErrorCount,
   unformattedCount,
 } from "./quality-lib.mjs";
@@ -81,4 +82,11 @@ test("keep: só vale com motivo, e shortcut: sempre vale", async () => {
   assert.equal(isAllowedComment("// keep: o Herdr recusa texto multilinha em argumento"), true);
   assert.equal(isAllowedComment("// keep: ok"), false, "motivo curto não vale");
   assert.equal(isAllowedComment("// explica o valor"), false);
+});
+
+test("meta é contrato: acima do alvo reprova, sem depender do baseline", () => {
+  const targets = { duplication_pct: 0, dead_code: 0, comment_lines: 0, type_errors: 0 };
+  const current = { duplication_pct: 0.8, dead_code: 0, comment_lines: 0, type_errors: 0 };
+  assert.deepEqual(overTarget(current, targets), [{ metric: "duplication_pct", current: 0.8, target: 0 }]);
+  assert.deepEqual(overTarget({ ...current, duplication_pct: 0 }, targets), []);
 });
