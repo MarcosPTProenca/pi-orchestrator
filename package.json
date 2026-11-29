@@ -18,6 +18,7 @@
     "eval:oracle": "node --import tsx evals/oracle-acionamento.ts",
     "usage:real-pi": "node --import tsx scripts/usage-real-pi.ts",
     "usage:report": "node --import tsx scripts/usage-report.ts",
+    "bench:supervision": "node --import tsx scripts/bench-supervision.ts",
     "cache:check": "node --import tsx scripts/cache-warming-check.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
