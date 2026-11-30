@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ticketFacts } from "../src/orchestrator/delivery.ts";
 import { parseExecutionTicket, toExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { makeHarness } from "./fakes.ts";
-import { PlanStore, effectiveAutoMerge, delegateAuthority } from "../src/orchestrator/plans.ts";
+import { PlanStore, effectiveAutoMerge, delegateAuthority, launchable } from "../src/orchestrator/plans.ts";
 import { repoPolicyFor } from "../src/orchestrator/delivery.ts";
 import type { TaskRecord } from "../src/shared/contract.ts";
 
@@ -71,6 +71,144 @@ test("approve com max_risk grava o teto no plano; valor inválido é recusado (i
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("aprovação versionada persiste aprovador, conjunto de itens e permissões diferidas (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-versioned-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-versioned", "Plano", ["item A", "item B"], false);
+    const items = store.show("p-versioned").items.map((item) => item.id);
+    const approved = store.act("p-versioned", "approve", true, "L1", undefined, {
+      policy_version: 1,
+      approved_by: "marcos",
+      approved_at: "2026-11-30T00:00:00.000Z",
+      item_ids: items,
+      close_ticket_on_verified_delivery: true,
+      cleanup_workers: false,
+      recovery_budget: 1,
+      integration_platforms: ["github_pr"],
+    });
+    const reopened = new PlanStore(dir).show("p-versioned");
+    assert.deepEqual(reopened.authorization, approved.authorization);
+    assert.equal(reopened.authorization?.approved_by, "marcos");
+    assert.deepEqual(reopened.authorization?.item_ids, items);
+    assert.equal(reopened.authorization?.close_ticket_on_verified_delivery, true);
+    assert.equal(reopened.authorization?.cleanup_workers, false);
+    assert.equal(reopened.authorization?.recovery_budget, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("recovery_budget versionado não supera o limite de relançamentos configurado (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-recovery-budget-"));
+  try {
+    const store = new PlanStore(dir);
+    store.create("p-budget", "Plano", ["item A"], false);
+    assert.throws(
+      () =>
+        store.act("p-budget", "approve", false, undefined, undefined, {
+          policy_version: 1,
+          approved_by: "marcos",
+          approved_at: "2026-11-30T00:00:00.000Z",
+          item_ids: ["1"],
+          close_ticket_on_verified_delivery: false,
+          cleanup_workers: false,
+          recovery_budget: 3,
+          integration_platforms: [],
+        }),
+      /recovery_budget/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("alterar itens após aprovação versionada invalida a autorização antes de lançar (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-stale-items-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-stale", "Plano", ["item A"], false);
+    const approved = store.act("p-stale", "approve", false, undefined, undefined, {
+      policy_version: 1,
+      approved_by: "marcos",
+      approved_at: "2026-11-30T00:00:00.000Z",
+      item_ids: ["1"],
+      close_ticket_on_verified_delivery: false,
+      cleanup_workers: false,
+      recovery_budget: 0,
+      integration_platforms: [],
+    });
+    approved.items[0].title = "item alterado";
+    assert.throws(() => launchable(approved), /authorization.*alterad/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mudar o teto ou a plataforma após aprovação invalida a política (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-policy-tamper-"));
+  try {
+    const store = new PlanStore(dir);
+    store.create("p-tamper", "Plano", ["item A"], false);
+    const plan = store.act(
+      "p-tamper",
+      "approve",
+      true,
+      "L1",
+      { integrate: true },
+      {
+        policy_version: 1,
+        approved_by: "marcos",
+        approved_at: "2026-11-30T00:00:00.000Z",
+        item_ids: ["1"],
+        close_ticket_on_verified_delivery: false,
+        cleanup_workers: false,
+        recovery_budget: 0,
+        integration_platforms: ["github_pr"],
+      },
+    );
+    plan.max_risk = "L3";
+    assert.throws(() => effectiveAutoMerge(plan), /authorization.*alterad/i);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("versão de autorização desconhecida falha fechada ao lançar (issue #308)", () => {
+  const plan = {
+    id: "p-future",
+    title: "Plano",
+    state: "approved",
+    auto_merge: false,
+    items: [
+      {
+        id: "1",
+        title: "Item",
+        status: "pending",
+        task_id: null,
+        pr: null,
+        depends_on: [],
+        delegate: DELEG,
+        error: null,
+        delivery: null,
+        scope: null,
+        updated_at: "2026-11-30T00:00:00.000Z",
+      },
+    ],
+    authorization: {
+      policy_version: 99,
+      approved_by: "marcos",
+      approved_at: "2026-11-30T00:00:00.000Z",
+      item_ids: ["1"],
+      close_ticket_on_verified_delivery: false,
+      cleanup_workers: false,
+      recovery_budget: 0,
+      integration_platforms: [],
+    },
+  } as never;
+  assert.throws(() => launchable(plan), /policy_version/);
 });
 
 test("repoPolicyFor leva o teto max_risk da tarefa para a autorização do gate (issue #308)", () => {

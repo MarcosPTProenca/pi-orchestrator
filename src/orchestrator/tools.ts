@@ -30,6 +30,7 @@ import type { orchestratorUsage } from "../shared/usage.ts";
 import { asText, compactEvent, formatBrasilia, INBOX_MAX_ITEMS, projectLabel } from "./messages.ts";
 import { readVision } from "../shared/intake.ts";
 import { missingVisionNotice } from "./scope.ts";
+import { MAX_AUTO_RELAUNCH } from "../policy/failure.ts";
 
 export interface OrchestratorToolContext {
   orch: Orchestrator;
@@ -443,8 +444,13 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
           properties: {
             publish: { type: "boolean" },
             integrate: { type: "boolean" },
+            integration_platforms: { type: "array", items: { type: "string", enum: ["github_pr", "direct_push"] } },
             items: { type: "array", items: { type: "string" } },
+            close_ticket_on_verified_delivery: { type: "boolean" },
+            cleanup_workers: { type: "boolean" },
+            recovery_budget: { type: "integer", minimum: 0, maximum: MAX_AUTO_RELAUNCH },
           },
+          additionalProperties: false,
         },
         title: { type: "string" },
         spec: { type: "string", description: "Markdown da spec aprovada que vincula os tickets ao plano." },
@@ -552,13 +558,64 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       required: ["action"],
       additionalProperties: false,
     },
-    async execute(_id: string, raw: Record<string, unknown>) {
+    async execute(
+      _id: string,
+      raw: Record<string, unknown>,
+      _signal?: AbortSignal,
+      _onUpdate?: unknown,
+      toolCtx?: { ui: { confirm: (title: string, message: string) => Promise<boolean> } },
+    ) {
       assertWritable();
       const action = textOf(raw.action);
       const id = textOf(raw.id);
       if (action === "show") return asText(id ? planStore.show(id) : { plans: planStore.list() });
       if (action === "approve" || action === "pause" || action === "cancel") {
         if (!id) throw new Error(`${action} exige id`);
+        let authorization: import("./plans.ts").PlanAuthorizationGrant | undefined;
+        if (action === "approve") {
+          const approvedBy = process.env.PI_ORCH_APPROVER_ID?.trim();
+          if (!approvedBy) throw new Error("PI_ORCH_APPROVER_ID ausente; aprovação humana bloqueada");
+          const current = planStore.show(id);
+          const autoMerge = raw.auto_merge === true;
+          const operations =
+            typeof raw.operations === "object" && raw.operations !== null
+              ? (raw.operations as Record<string, unknown>)
+              : {};
+          const maxRisk = typeof raw.max_risk === "string" ? raw.max_risk : undefined;
+          const integrationRequested = operations.integrate !== false && (autoMerge || operations.integrate === true);
+          if (integrationRequested && maxRisk === undefined)
+            throw new Error("max_risk obrigatório para autorização de integração");
+          if (
+            integrationRequested &&
+            (!Array.isArray(operations.integration_platforms) || operations.integration_platforms.length === 0)
+          )
+            throw new Error("integration_platforms obrigatório para autorização de integração");
+          if (!toolCtx) throw new Error("confirmação humana indisponível; aprovação bloqueada");
+          const confirmed = await toolCtx.ui.confirm(
+            "Confirmar aprovação do plano",
+            JSON.stringify({
+              id,
+              title: current.title,
+              items: current.items.map((item) => ({ id: item.id, title: item.title })),
+              auto_merge: autoMerge,
+              max_risk: maxRisk ?? null,
+              operations,
+            }),
+          );
+          if (!confirmed) throw new Error("aprovação cancelada pelo usuário");
+          authorization = {
+            policy_version: 1,
+            approved_by: approvedBy,
+            approved_at: new Date().toISOString(),
+            item_ids: current.items.map((item) => item.id),
+            close_ticket_on_verified_delivery: operations.close_ticket_on_verified_delivery === true,
+            cleanup_workers: operations.cleanup_workers === true,
+            recovery_budget: typeof operations.recovery_budget === "number" ? operations.recovery_budget : 0,
+            integration_platforms: Array.isArray(operations.integration_platforms)
+              ? (operations.integration_platforms as ("github_pr" | "direct_push")[])
+              : [],
+          };
+        }
         const plan = planStore.act(
           id,
           action,
@@ -567,6 +624,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
           action === "approve" && typeof raw.operations === "object" && raw.operations !== null
             ? raw.operations
             : undefined,
+          authorization,
         );
         return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
           asText({ id: plan.id, state: planStore.show(id).state }),

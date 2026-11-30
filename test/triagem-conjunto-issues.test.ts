@@ -43,7 +43,13 @@ function delegateFor(n: number, source: string | undefined = sourceOf(n)) {
   };
 }
 
-type Exec = (id: string, raw: Record<string, unknown>) => unknown;
+type Exec = (
+  id: string,
+  raw: Record<string, unknown>,
+  signal?: AbortSignal,
+  onUpdate?: unknown,
+  toolCtx?: { ui: { confirm: (title: string, message: string) => Promise<boolean> } },
+) => unknown;
 
 function fakePi() {
   const tools = new Map<string, { execute: Exec; parameters: Record<string, unknown> }>();
@@ -66,12 +72,20 @@ function fakePi() {
       return t.parameters;
     },
     // keep: a chamada vira Promise mesmo quando a ferramenta lança síncrono, como o Pi faz com o await
-    call: (name: string, raw: Record<string, unknown>): Promise<unknown> =>
-      new Promise((resolve) => {
-        const t = tools.get(name);
-        if (!t) throw new Error(`ferramenta ausente: ${name}`);
-        resolve(t.execute("integracao", raw));
-      }),
+    call: async (name: string, raw: Record<string, unknown>): Promise<unknown> => {
+      const t = tools.get(name);
+      if (!t) throw new Error(`ferramenta ausente: ${name}`);
+      const previous = process.env.PI_ORCH_APPROVER_ID;
+      if (raw.action === "approve") process.env.PI_ORCH_APPROVER_ID = "test-approver";
+      try {
+        return await t.execute("integracao", raw, undefined, undefined, {
+          ui: { confirm: () => Promise.resolve(true) },
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PI_ORCH_APPROVER_ID;
+        else process.env.PI_ORCH_APPROVER_ID = previous;
+      }
+    },
   };
 }
 
