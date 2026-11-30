@@ -500,7 +500,11 @@ test("#308 E2E: aprovação única restringe o item lançado, grava ticket com a
       authority: { integrate: boolean };
       allowed_actions: string[];
     };
-    assert.equal(raw.authority.integrate, false, "integrate restrito chega ao ticket");
+    // keep: o gate de execução lê o ticket pelo parser; validar só o JSON bruto deixou passar um ticket inválido (issue #308).
+    const parsed = parseExecutionTicket(
+      JSON.parse(readFileSync(join(dirname(task.brief_path), "ticket.json"), "utf8")),
+    );
+    assert.equal(parsed.authority.integrate, false, "integrate restrito chega ao ticket e passa no parser");
     assert.deepEqual(raw.allowed_actions, ["create_branch"], "publish restrito tira commit, push e PR");
     const stored = JSON.parse(readFileSync(join(h.stateDir, "state.json"), "utf8")) as {
       tasks: Record<string, { auto_merge?: boolean; max_risk?: string }>;

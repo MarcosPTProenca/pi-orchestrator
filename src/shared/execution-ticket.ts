@@ -170,10 +170,6 @@ function strList(o: Record<string, unknown>, field: string): string[] {
   return [...v];
 }
 
-function sameList(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
-}
-
 export function parseValidationPolicy(raw: unknown, allowEmpty = false): ValidationPolicy {
   const o = obj(raw, "validation");
   if (o.schema_version !== POLICY_SCHEMA_VERSION) {
@@ -231,15 +227,11 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
   if (status === "ready" && acceptance.length === 0) throw new Error("ticket pronto sem critérios de aceite");
   const grant = status === "ready" ? GRANTS[mode as Mode] : { execute_plan: false, integrate: false, actions: [] };
   const allowed = strList(o, "allowed_actions");
-  if (
-    !sameList(
-      allowed.filter((a) => !isToolRelease(a)),
-      grant.actions,
-    )
-  ) {
+  // keep: ticket pode ser mais restrito que o modo (plano restringe publish/integrate), nunca mais amplo (issue #308).
+  if (!allowed.filter((a) => !isToolRelease(a)).every((a) => grant.actions.includes(a))) {
     throw new Error(`allowed_actions incompatível com o modo ${mode}`);
   }
-  if (authority.execute_plan !== grant.execute_plan || authority.integrate !== grant.integrate) {
+  if ((authority.execute_plan === true && !grant.execute_plan) || (authority.integrate === true && !grant.integrate)) {
     throw new Error(`authority incompatível com o modo ${mode}`);
   }
   return deepFreeze({
@@ -260,7 +252,10 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
     objective: text(o, "objective"),
     request: text(o, "request"),
     scope: strList(o, "scope"),
-    authority: { execute_plan: grant.execute_plan, integrate: grant.integrate },
+    authority: {
+      execute_plan: authority.execute_plan === true && grant.execute_plan,
+      integrate: authority.integrate === true && grant.integrate,
+    },
     allowed_actions: allowed,
     status,
     clarification,

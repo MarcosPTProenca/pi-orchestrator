@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ticketFacts } from "../src/orchestrator/delivery.ts";
-import { toExecutionTicket } from "../src/shared/execution-ticket.ts";
+import { parseExecutionTicket, toExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { makeHarness } from "./fakes.ts";
 import { PlanStore, effectiveAutoMerge, delegateAuthority } from "../src/orchestrator/plans.ts";
 import { repoPolicyFor } from "../src/orchestrator/delivery.ts";
@@ -275,4 +275,26 @@ test("reinício: autorização gravada continua valendo depois de reabrir o stor
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("ticket restrito por plano passa no parser e preserva a restrição (issue #308)", () => {
+  const restricted = toExecutionTicket(ticketInput({ integrate: false, publish: false }), ticketCtx);
+  const parsed = parseExecutionTicket(JSON.parse(JSON.stringify(restricted)));
+  assert.deepEqual(parsed.authority, { execute_plan: true, integrate: false });
+  assert.deepEqual(parsed.allowed_actions, ["create_branch"]);
+});
+
+test("parser recusa authority acima do modo, mesmo em ticket editado (issue #308)", () => {
+  const report = toExecutionTicket(ticketInput({ mode: "report" }), ticketCtx);
+  const forged: unknown = {
+    ...(JSON.parse(JSON.stringify(report)) as object),
+    authority: { execute_plan: false, integrate: true },
+  };
+  assert.throws(() => parseExecutionTicket(forged), /authority/);
+});
+
+test("parser recusa allowed_actions que o modo não concede (issue #308)", () => {
+  const report = toExecutionTicket(ticketInput({ mode: "report" }), ticketCtx);
+  const forged: unknown = { ...(JSON.parse(JSON.stringify(report)) as object), allowed_actions: ["push"] };
+  assert.throws(() => parseExecutionTicket(forged), /allowed_actions/);
 });
