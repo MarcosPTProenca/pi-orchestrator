@@ -94,6 +94,76 @@ export function publicationOrder(tickets: TicketDraft[]): TicketDraft[] {
   return out;
 }
 
+interface Seen {
+  ids: Set<string>;
+  titles: Set<string>;
+  acIds: Set<string>;
+  covered: Set<string>;
+}
+
+function identityFindings(t: TicketDraft, seen: Seen): Finding[] {
+  const out: Finding[] = [];
+  if (!SLUG.test(t.id)) out.push({ code: "missing_id", message: `id de ticket inválido: ${t.id}` });
+  if (seen.ids.has(t.id)) out.push({ code: "duplicate_id", message: `ticket ${t.id} duplicado` });
+  seen.ids.add(t.id);
+  const title = t.title.trim().toLowerCase();
+  if (seen.titles.has(title)) out.push({ code: "duplicate_title", message: `título duplicado: ${t.title}` });
+  seen.titles.add(title);
+  return out;
+}
+
+function contentFindings(t: TicketDraft, parentFingerprint: string): Finding[] {
+  const out: Finding[] = [];
+  if (t.parent_fingerprint !== parentFingerprint) {
+    out.push({ code: "stale_parent", message: `${t.id}: parent fingerprint não bate com a spec atual` });
+  }
+  if (t.what.trim() === "") out.push({ code: "empty_what", message: `${t.id}: falta o resultado demoável` });
+  if (HORIZONTAL.test(t.title.trim())) {
+    out.push({ code: "horizontal_slice", message: `${t.id}: título é camada técnica, não comportamento: ${t.title}` });
+  }
+  if (t.test_seams.length === 0) out.push({ code: "missing_test_seams", message: `${t.id}: sem test_seams` });
+  if (t.validation.length === 0) out.push({ code: "missing_validation", message: `${t.id}: sem validação` });
+  if (t.scenarios.length === 0) out.push({ code: "missing_criteria", message: `${t.id}: sem AC-IDs` });
+  return out;
+}
+
+function requirementFindings(t: TicketDraft, requirements: Set<string>, covered: Set<string>): Finding[] {
+  const out: Finding[] = [];
+  for (const rq of t.requirements) {
+    if (!requirements.has(rq)) out.push({ code: "invalid_reference", message: `${t.id}: ${rq} não existe na spec` });
+    else if (t.scenarios.length > 0) covered.add(rq);
+  }
+  return out;
+}
+
+function scenarioFindings(t: TicketDraft, acIds: Set<string>): Finding[] {
+  const out: Finding[] = [];
+  for (const s of t.scenarios) {
+    if (acIds.has(s.id)) out.push({ code: "duplicate_id", message: `AC ${s.id} duplicado` });
+    acIds.add(s.id);
+    if ([s.given, s.when, s.then].some((v) => v.trim() === "")) {
+      out.push({ code: "scenario_incomplete", message: `${t.id}/${s.id}: falta Given, When ou Then` });
+    }
+  }
+  return out;
+}
+
+function blockerFindings(tickets: TicketDraft[], ticketIds: Set<string>): Finding[] {
+  const out: Finding[] = [];
+  for (const t of tickets) {
+    for (const dep of t.blocked_by) {
+      if (!ticketIds.has(dep)) out.push({ code: "invalid_reference", message: `${t.id}: blocker ${dep} não existe` });
+    }
+  }
+  return out;
+}
+
+function uncoveredFindings(requirements: Set<string>, covered: Set<string>): Finding[] {
+  return [...requirements]
+    .filter((rq) => !covered.has(rq))
+    .map((rq) => ({ code: "uncovered_requirement", message: `${rq} sem ticket com AC e validação` }));
+}
+
 export function checkTickets(spec: string, tickets: TicketDraft[]): Finding[] {
   const findings: Finding[] = [];
   const parent = verifySpec(spec);
@@ -104,58 +174,19 @@ export function checkTickets(spec: string, tickets: TicketDraft[]): Finding[] {
     });
   }
   const requirements = requirementsOf(spec);
-  const ticketIds = new Set<string>();
-  const titles = new Set<string>();
-  const acIds = new Set<string>();
-  const covered = new Set<string>();
-
+  const seen: Seen = { ids: new Set(), titles: new Set(), acIds: new Set(), covered: new Set() };
   for (const t of tickets) {
-    if (!SLUG.test(t.id)) findings.push({ code: "missing_id", message: `id de ticket inválido: ${t.id}` });
-    if (ticketIds.has(t.id)) findings.push({ code: "duplicate_id", message: `ticket ${t.id} duplicado` });
-    ticketIds.add(t.id);
-    const title = t.title.trim().toLowerCase();
-    if (titles.has(title)) findings.push({ code: "duplicate_title", message: `título duplicado: ${t.title}` });
-    titles.add(title);
-    if (t.parent_fingerprint !== parent.fingerprint) {
-      findings.push({ code: "stale_parent", message: `${t.id}: parent fingerprint não bate com a spec atual` });
-    }
-    if (t.what.trim() === "") findings.push({ code: "empty_what", message: `${t.id}: falta o resultado demoável` });
-    if (HORIZONTAL.test(t.title.trim())) {
-      findings.push({
-        code: "horizontal_slice",
-        message: `${t.id}: título é camada técnica, não comportamento: ${t.title}`,
-      });
-    }
-    if (t.test_seams.length === 0) findings.push({ code: "missing_test_seams", message: `${t.id}: sem test_seams` });
-    if (t.validation.length === 0) findings.push({ code: "missing_validation", message: `${t.id}: sem validação` });
-    if (t.scenarios.length === 0) findings.push({ code: "missing_criteria", message: `${t.id}: sem AC-IDs` });
-    for (const rq of t.requirements) {
-      if (!requirements.has(rq))
-        findings.push({ code: "invalid_reference", message: `${t.id}: ${rq} não existe na spec` });
-      else if (t.scenarios.length > 0) covered.add(rq);
-    }
-    for (const s of t.scenarios) {
-      if (acIds.has(s.id)) findings.push({ code: "duplicate_id", message: `AC ${s.id} duplicado` });
-      acIds.add(s.id);
-      if ([s.given, s.when, s.then].some((v) => v.trim() === "")) {
-        findings.push({ code: "scenario_incomplete", message: `${t.id}/${s.id}: falta Given, When ou Then` });
-      }
-    }
+    findings.push(
+      ...identityFindings(t, seen),
+      ...contentFindings(t, parent.fingerprint),
+      ...requirementFindings(t, requirements, seen.covered),
+      ...scenarioFindings(t, seen.acIds),
+    );
   }
-
-  for (const t of tickets) {
-    for (const dep of t.blocked_by) {
-      if (!ticketIds.has(dep))
-        findings.push({ code: "invalid_reference", message: `${t.id}: blocker ${dep} não existe` });
-    }
-  }
+  findings.push(...blockerFindings(tickets, seen.ids));
   const cycle = findCycle(tickets);
   if (cycle) findings.push({ code: "dependency_cycle", message: `ciclo de bloqueadores: ${cycle.join(" -> ")}` });
-
-  for (const rq of requirements) {
-    if (!covered.has(rq))
-      findings.push({ code: "uncovered_requirement", message: `${rq} sem ticket com AC e validação` });
-  }
+  findings.push(...uncoveredFindings(requirements, seen.covered));
   return findings;
 }
 

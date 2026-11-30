@@ -213,6 +213,15 @@ export function requireIssueSources(items: (string | ItemInput)[]): void {
   });
 }
 
+function deliveryOf(item: PlanItem, ev: DeliveryEvent): ItemDelivery {
+  return {
+    phase: ev.name,
+    head_sha: ev.head_sha ?? null,
+    pr: ev.pr ?? item.pr,
+    reason: ev.reason ?? null,
+  };
+}
+
 export class PlanStore {
   constructor(
     private readonly dir: string,
@@ -346,26 +355,24 @@ export class PlanStore {
   recordDelivery(ev: DeliveryEvent): void {
     for (const planId of this.list()) {
       const plan = this.show(planId);
-      let changed = false;
-      for (const item of plan.items) {
-        if (item.task_id !== ev.task_id) continue;
-        const next: ItemDelivery = {
-          phase: ev.name,
-          head_sha: ev.head_sha ?? null,
-          pr: ev.pr ?? item.pr,
-          reason: ev.reason ?? null,
-        };
-        const promote = ev.name === "pr_open" && item.status === "in_progress";
-        if (ev.name === "pr_open" && !promote && item.delivery !== null) continue;
-        if (!promote && JSON.stringify(item.delivery) === JSON.stringify(next)) continue;
-        if (promote) item.status = "pr_open";
-        if (ev.name === "pr_open" && ev.pr !== undefined) item.pr = ev.pr;
-        item.delivery = next;
-        item.updated_at = this.now();
-        changed = true;
-      }
+      const changed = plan.items
+        .filter((item) => item.task_id === ev.task_id)
+        .map((item) => this.applyDelivery(item, ev))
+        .some((c) => c);
       if (changed) this.write(plan);
     }
+  }
+
+  private applyDelivery(item: PlanItem, ev: DeliveryEvent): boolean {
+    const next = deliveryOf(item, ev);
+    const promote = ev.name === "pr_open" && item.status === "in_progress";
+    if (ev.name === "pr_open" && !promote && item.delivery !== null) return false;
+    if (!promote && JSON.stringify(item.delivery) === JSON.stringify(next)) return false;
+    if (promote) item.status = "pr_open";
+    if (ev.name === "pr_open" && ev.pr !== undefined) item.pr = ev.pr;
+    item.delivery = next;
+    item.updated_at = this.now();
+    return true;
   }
 
   pausedFor(taskId: string): boolean {

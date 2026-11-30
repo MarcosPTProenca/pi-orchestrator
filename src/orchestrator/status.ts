@@ -69,48 +69,55 @@ export interface StatusGroup {
   turns: TurnSummary | null;
 }
 
+function isVisible(t: TaskRecord, opts: StatusOptions, now: number, oldMs: number): boolean {
+  if (opts.taskId !== undefined) return t.task_id === opts.taskId;
+  if (opts.projectId !== undefined && t.project_id !== opts.projectId) return false;
+  if (opts.all || isActive(t.status)) return true;
+  if (t.status === "cancelled") return false;
+  return now - Date.parse(t.updated_at) <= oldMs;
+}
+
+function resultText(result: string | null | undefined, fullResult: boolean | undefined): string | null {
+  if (result && !fullResult && result.length > RESULT_MAX) return `${result.slice(0, RESULT_MAX - 1)}…`;
+  return result ?? null;
+}
+
+function costOf(u: NonNullable<TaskRecord["usage"]>): number | null {
+  return u.costFromProvider === true || (u.cost ?? 0) > 0 ? (u.cost ?? 0) : null;
+}
+
+function rowOf(t: TaskRecord, now: number, fullResult: boolean | undefined): StatusRow {
+  const since = isActive(t.status) ? t.created_at : t.updated_at;
+  const u = t.usage;
+  return {
+    task_id: t.task_id,
+    role: t.role,
+    status: t.status,
+    age: ageText(now - Date.parse(since)),
+    question: t.question,
+    updated_at: t.updated_at,
+    result: resultText(t.result, fullResult),
+    error: t.error ?? null,
+    links: linksIn(t.result),
+    artifacts: t.artifacts,
+    verification: t.verification ?? null,
+    model: t.model,
+    deadline_at: t.deadline_at,
+    tokens: t.usage?.totalTokens ?? null,
+    cache_hit_ratio: u ? cacheHitRatio(u) : null,
+    cost_usd: u ? costOf(u) : null,
+    cost_from_provider: u ? u.costFromProvider === true : null,
+    cache_warm_cost_usd: u ? (u.cacheWarmCost ?? null) : null,
+    turns: u?.turns ?? null,
+  };
+}
+
 export function buildStatus(tasks: TaskRecord[], now: number, opts: StatusOptions): StatusGroup[] {
   const oldMs = (opts.oldHours ?? DEFAULT_OLD_HOURS) * 3_600_000;
-  const visible = tasks.filter((t) => {
-    if (opts.taskId !== undefined) return t.task_id === opts.taskId;
-    if (opts.projectId !== undefined && t.project_id !== opts.projectId) return false;
-    if (opts.all || isActive(t.status)) return true;
-    if (t.status === "cancelled") return false;
-    return now - Date.parse(t.updated_at) <= oldMs;
-  });
   const byProject = new Map<string, StatusRow[]>();
-  for (const t of visible) {
-    const since = isActive(t.status) ? t.created_at : t.updated_at;
-    const row: StatusRow = {
-      task_id: t.task_id,
-      role: t.role,
-      status: t.status,
-      age: ageText(now - Date.parse(since)),
-      question: t.question,
-      updated_at: t.updated_at,
-      result:
-        t.result && !opts.fullResult && t.result.length > RESULT_MAX
-          ? `${t.result.slice(0, RESULT_MAX - 1)}…`
-          : (t.result ?? null),
-      error: t.error ?? null,
-      links: linksIn(t.result),
-      artifacts: t.artifacts,
-      verification: t.verification ?? null,
-      model: t.model,
-      deadline_at: t.deadline_at,
-      tokens: t.usage?.totalTokens ?? null,
-      cache_hit_ratio: t.usage ? cacheHitRatio(t.usage) : null,
-      cost_usd: t.usage
-        ? t.usage.costFromProvider === true || (t.usage.cost ?? 0) > 0
-          ? (t.usage.cost ?? 0)
-          : null
-        : null,
-      cost_from_provider: t.usage ? t.usage.costFromProvider === true : null,
-      cache_warm_cost_usd: t.usage ? (t.usage.cacheWarmCost ?? null) : null,
-      turns: t.usage?.turns ?? null,
-    };
+  for (const t of tasks.filter((x) => isVisible(x, opts, now, oldMs))) {
     const list = byProject.get(t.project_id) ?? [];
-    list.push(row);
+    list.push(rowOf(t, now, opts.fullResult));
     byProject.set(t.project_id, list);
   }
   return [...byProject.entries()]

@@ -47,67 +47,100 @@ interface UsageMessage {
   };
 }
 
+interface Acc {
+  seen: Set<number | string>;
+  legacy: Set<number>;
+  ids: (number | string)[];
+  turns: TurnRecord[];
+  out: Usage;
+  trigger: string;
+  providerParts: boolean;
+  anyCost: boolean;
+}
+
+function keyOf(m: UsageMessage): string | null {
+  if (typeof m.responseId === "string" && m.responseId !== "") return `r:${m.responseId}`;
+  if (typeof m.timestamp === "number") return `t:${m.timestamp}:${m.provider ?? ""}:${m.model ?? ""}`;
+  return null;
+}
+
+function triggerFor(m: UsageMessage, current: string): string {
+  if (m?.role === "user") return "mensagem-de-usuario";
+  if (m?.role === "toolResult") return "ferramenta";
+  if (m?.role === "custom") return `extensao:${m.customType ?? "desconhecida"}`;
+  return current;
+}
+
+function remember(acc: Acc, key: string): void {
+  acc.seen.add(key);
+  acc.ids.push(key);
+}
+
+function alreadyCounted(acc: Acc, key: string | null, ts: number | null): boolean {
+  if (key !== null && acc.seen.has(key)) return true;
+  if (ts === null || !acc.legacy.has(ts)) return false;
+  acc.legacy.delete(ts);
+  acc.ids.splice(acc.ids.indexOf(ts), 1);
+  if (key !== null) remember(acc, key);
+  return true;
+}
+
+function okOf(stopReason: string | undefined): boolean | null {
+  return stopReason === undefined ? null : stopReason !== "error" && stopReason !== "aborted";
+}
+
+function turnOf(m: UsageMessage, u: UsageMessage["usage"], trigger: string): TurnRecord {
+  return {
+    trigger,
+    provider: m.provider ?? null,
+    model: m.model ?? null,
+    durationMs: typeof m.durationMs === "number" ? m.durationMs : null,
+    ok: okOf(m.stopReason),
+    totalTokens: u?.totalTokens ?? 0,
+    cost: typeof u?.cost?.total === "number" ? u.cost.total : 0,
+  };
+}
+
+function countMessage(acc: Acc, m: UsageMessage, turnTrigger: string, key: string | null): void {
+  if (key !== null) remember(acc, key);
+  const u = m.usage ?? {};
+  addTokens(acc.out, u);
+  if (typeof u.cost?.total === "number") {
+    acc.out.cost += u.cost.total;
+    acc.anyCost = true;
+    acc.providerParts = acc.providerParts && u.cost.totalFromProvider === true;
+  }
+  acc.turns.push(turnOf(m, m.usage, turnTrigger));
+}
+
 export function addNewUsage(
   total: Usage,
   messages: unknown[],
   counted: (number | string)[],
   prevTurns: TurnRecord[] = [],
 ): UsageState {
-  const seen = new Set(counted);
-  const legacy = new Set(counted.filter((x): x is number => typeof x === "number"));
-  const out: Usage = { ...newUsage(), ...total };
-  const ids = [...counted];
-  const turns = [...prevTurns];
-  let trigger = TRIGGER_UNAVAILABLE;
-  let providerParts = total.costFromProvider === true || total.cost === 0;
-  let anyCost = total.cost > 0;
+  const acc: Acc = {
+    seen: new Set(counted),
+    legacy: new Set(counted.filter((x): x is number => typeof x === "number")),
+    ids: [...counted],
+    turns: [...prevTurns],
+    out: { ...newUsage(), ...total },
+    trigger: TRIGGER_UNAVAILABLE,
+    providerParts: total.costFromProvider === true || total.cost === 0,
+    anyCost: total.cost > 0,
+  };
   for (const m of messages as UsageMessage[]) {
-    if (m?.role === "user") trigger = "mensagem-de-usuario";
-    else if (m?.role === "toolResult") trigger = "ferramenta";
-    else if (m?.role === "custom") trigger = `extensao:${m.customType ?? "desconhecida"}`;
+    acc.trigger = triggerFor(m, acc.trigger);
     if (m?.role !== "assistant") continue;
-    const turnTrigger = trigger;
-    trigger = TRIGGER_UNAVAILABLE;
-    const key =
-      typeof m.responseId === "string" && m.responseId !== ""
-        ? `r:${m.responseId}`
-        : typeof m.timestamp === "number"
-          ? `t:${m.timestamp}:${m.provider ?? ""}:${m.model ?? ""}`
-          : null;
+    const turnTrigger = acc.trigger;
+    acc.trigger = TRIGGER_UNAVAILABLE;
+    const key = keyOf(m);
     const ts = typeof m.timestamp === "number" ? m.timestamp : null;
-    if (key !== null && seen.has(key)) continue;
-    if (ts !== null && legacy.has(ts)) {
-      legacy.delete(ts);
-      ids.splice(ids.indexOf(ts), 1);
-      if (key !== null) {
-        seen.add(key);
-        ids.push(key);
-      }
-      continue;
-    }
-    if (key !== null) {
-      seen.add(key);
-      ids.push(key);
-    }
-    const u = m.usage ?? {};
-    addTokens(out, u);
-    if (typeof u.cost?.total === "number") {
-      out.cost += u.cost.total;
-      anyCost = true;
-      providerParts = providerParts && u.cost.totalFromProvider === true;
-    }
-    turns.push({
-      trigger: turnTrigger,
-      provider: m.provider ?? null,
-      model: m.model ?? null,
-      durationMs: typeof m.durationMs === "number" ? m.durationMs : null,
-      ok: m.stopReason === undefined ? null : m.stopReason !== "error" && m.stopReason !== "aborted",
-      totalTokens: u.totalTokens ?? 0,
-      cost: typeof u.cost?.total === "number" ? u.cost.total : 0,
-    });
+    if (alreadyCounted(acc, key, ts)) continue;
+    countMessage(acc, m, turnTrigger, key);
   }
-  out.costFromProvider = anyCost && providerParts;
-  return { total: out, counted: ids, turns };
+  acc.out.costFromProvider = acc.anyCost && acc.providerParts;
+  return { total: acc.out, counted: acc.ids, turns: acc.turns };
 }
 
 export function turnsFromState(prev: UsageState): TurnRecord[] | null {

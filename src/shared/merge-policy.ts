@@ -316,65 +316,91 @@ function block(code: string, message: string): GateReason {
   return { code, message };
 }
 
-export function evaluateMergeGate(input: MergeGateInput): MergeGateResult {
-  const { policy, ticket, pr, diff, checks, review } = input;
-  const blockers: GateReason[] = [];
-  const policyVer = policy ? policyVersion(policy) : null;
-  let classification: RiskClassification | null = null;
+type GatePr = NonNullable<MergeGateInput["pr"]>;
+type GateTicket = NonNullable<MergeGateInput["ticket"]>;
 
-  if (!policy) blockers.push(block("policy_unavailable", "política indisponível"));
-  if (!ticket) blockers.push(block("ticket_unknown", "ticket desconhecido"));
+function policyTicketBlockers(policy: MergeGateInput["policy"], ticket: MergeGateInput["ticket"]): GateReason[] {
+  const out: GateReason[] = [];
+  if (!policy) out.push(block("policy_unavailable", "política indisponível"));
+  if (!ticket) out.push(block("ticket_unknown", "ticket desconhecido"));
   else if (ticket.state === "paused" || ticket.state === "cancelled") {
-    blockers.push(block("ticket_inactive", `ticket ${ticket.state}`));
+    out.push(block("ticket_inactive", `ticket ${ticket.state}`));
   }
-  if (policy && ticket && policy.ticket_id !== ticket.id) {
-    blockers.push(block("policy_ticket_mismatch", "política de outro ticket"));
+  if (policy && ticket && policy.ticket_id !== ticket.id)
+    out.push(block("policy_ticket_mismatch", "política de outro ticket"));
+  return out;
+}
+
+function prBlockers(
+  policy: MergeGateInput["policy"],
+  ticket: MergeGateInput["ticket"],
+  pr: MergeGateInput["pr"],
+): GateReason[] {
+  if (!pr) return [block("pr_unknown", "PR desconhecida")];
+  const out: GateReason[] = [];
+  if (policy && pr.repo !== policy.repo) out.push(block("repo_mismatch", "PR de outro repositório"));
+  if (pr.linked_issue === null) out.push(block("pr_without_issue", "PR sem issue vinculada"));
+  if (!ticket?.branch || pr.head_branch !== ticket.branch) {
+    out.push(block("branch_unknown", "branch da PR não é a do ticket"));
   }
-  if (!pr) blockers.push(block("pr_unknown", "PR desconhecida"));
-  else {
-    if (policy && pr.repo !== policy.repo) blockers.push(block("repo_mismatch", "PR de outro repositório"));
-    if (pr.linked_issue === null) blockers.push(block("pr_without_issue", "PR sem issue vinculada"));
-    if (!ticket?.branch || pr.head_branch !== ticket.branch) {
-      blockers.push(block("branch_unknown", "branch da PR não é a do ticket"));
-    }
+  return out;
+}
+
+function diffFacts(
+  diff: MergeGateInput["diff"],
+  policy: MergeGateInput["policy"],
+): { blockers: GateReason[]; classification: RiskClassification | null } {
+  if (!diff || diff.length === 0) {
+    return { blockers: [block("diff_unavailable", "diff vazio ou indisponível")], classification: null };
   }
-  if (!diff || diff.length === 0) blockers.push(block("diff_unavailable", "diff vazio ou indisponível"));
-  else if (policy) {
-    try {
-      classification = classifyRisk(diff, policy);
-    } catch {
-      blockers.push(block("classification_failed", "falha ao classificar o diff"));
-    }
+  if (!policy) return { blockers: [], classification: null };
+  try {
+    return { blockers: [], classification: classifyRisk(diff, policy) };
+  } catch {
+    return { blockers: [block("classification_failed", "falha ao classificar o diff")], classification: null };
   }
-  if (classification && ticket) {
-    if (ticket.allowed_paths.length === 0) blockers.push(block("scope_undefined", "escopo do ticket não definido"));
-    for (const f of classification.files) {
-      if (!ticket.allowed_paths.some((s) => (s.endsWith("/") ? f.path.startsWith(s) : f.path === s))) {
-        blockers.push(block("scope_drift", `fora do escopo: ${f.path}`));
-      }
-    }
+}
+
+function inScope(path: string, allowed: string[]): boolean {
+  return allowed.some((s) => (s.endsWith("/") ? path.startsWith(s) : path === s));
+}
+
+function scopeBlockers(classification: RiskClassification, ticket: GateTicket): GateReason[] {
+  const out: GateReason[] = [];
+  if (ticket.allowed_paths.length === 0) out.push(block("scope_undefined", "escopo do ticket não definido"));
+  for (const f of classification.files) {
+    if (!inScope(f.path, ticket.allowed_paths)) out.push(block("scope_drift", `fora do escopo: ${f.path}`));
   }
+  return out;
+}
+
+function checksBlockers(pr: MergeGateInput["pr"], checks: MergeGateInput["checks"]): GateReason[] {
   if (!pr || !checks || checks.head_sha !== pr.head_sha) {
-    blockers.push(block("checks_unverified", "checks não correspondem ao head_sha da PR"));
-  } else if (!checks.all_green) blockers.push(block("checks_red", "checks não estão verdes"));
-
-  const evidence = { head_sha: pr?.head_sha ?? null, files: classification?.files ?? [] };
-  const risk = classification?.risk ?? null;
-  if (blockers.length > 0) {
-    return { decision: "blocked", risk, policy_version: policyVer, reasons: blockers, evidence };
+    return [block("checks_unverified", "checks não correspondem ao head_sha da PR")];
   }
-  if (!policy || !ticket || !classification || !pr) {
-    return {
-      decision: "blocked",
-      risk,
-      policy_version: policyVer,
-      reasons: [block("incomplete", "fatos incompletos")],
-      evidence,
-    };
-  }
+  return checks.all_green ? [] : [block("checks_red", "checks não estão verdes")];
+}
 
+function authorized(policy: NonNullable<MergeGateInput["policy"]>, ticket: GateTicket): boolean {
+  return (
+    policy.auto_merge && policy.authorization.granted_by === "user" && policy.authorization.ticket_id === ticket.id
+  );
+}
+
+interface Decided {
+  policy: NonNullable<MergeGateInput["policy"]>;
+  ticket: GateTicket;
+  pr: GatePr;
+  classification: RiskClassification;
+  review: MergeGateInput["review"];
+  evidence: MergeGateResult["evidence"];
+  policyVer: MergeGateResult["policy_version"];
+}
+
+function decideAfterFacts(d: Decided): MergeGateResult {
+  const { pr, classification, evidence, policyVer } = d;
   const reasons: GateReason[] = classification.reasons.map((r) => block("risk_factor", r));
-  const assessment = usableAssessment(review, pr.head_sha);
+  const assessment = usableAssessment(d.review, pr.head_sha);
   const finalRisk = consolidateRisk(classification.risk, assessment);
   if (assessment && finalRisk !== classification.risk) {
     reasons.push(
@@ -384,44 +410,59 @@ export function evaluateMergeGate(input: MergeGateInput): MergeGateResult {
       ),
     );
   }
+  const verdict = (decision: MergeGateResult["decision"], out: GateReason[]): MergeGateResult => ({
+    decision,
+    risk: finalRisk,
+    policy_version: policyVer,
+    reasons: out,
+    evidence,
+  });
   if (finalRisk === "L3") {
-    return {
-      decision: "manual_approval",
-      risk: finalRisk,
-      policy_version: policyVer,
-      reasons: [block("risk_requires_human", `risco ${finalRisk} exige aprovação humana`), ...reasons],
-      evidence,
-    };
+    return verdict("manual_approval", [
+      block("risk_requires_human", `risco ${finalRisk} exige aprovação humana`),
+      ...reasons,
+    ]);
   }
-  const authorized =
-    policy.auto_merge && policy.authorization.granted_by === "user" && policy.authorization.ticket_id === ticket.id;
-  if (!authorized) {
-    return {
-      decision: "manual_approval",
-      risk: finalRisk,
-      policy_version: policyVer,
-      reasons: [block("no_merge_authorization", "sem autorização explícita de auto-merge")],
-      evidence,
-    };
+  if (!authorized(d.policy, d.ticket)) {
+    return verdict("manual_approval", [block("no_merge_authorization", "sem autorização explícita de auto-merge")]);
   }
   if (!assessment) {
-    return {
-      decision: "manual_approval",
-      risk: finalRisk,
-      policy_version: policyVer,
-      reasons: [block("review_required", "exige review fresh do head_sha atual com avaliação de risco válida")],
-      evidence,
-    };
+    return verdict("manual_approval", [
+      block("review_required", "exige review fresh do head_sha atual com avaliação de risco válida"),
+    ]);
   }
   if (assessment.requires_human_judgment || assessment.scope_drift) {
     const code = assessment.requires_human_judgment ? "reviewer_requires_human" : "reviewer_scope_drift";
+    return verdict("manual_approval", [block(code, "o revisor pediu julgamento humano"), ...reasons]);
+  }
+  return verdict("eligible", reasons);
+}
+
+export function evaluateMergeGate(input: MergeGateInput): MergeGateResult {
+  const { policy, ticket, pr, diff, checks, review } = input;
+  const policyVer = policy ? policyVersion(policy) : null;
+  const facts = diffFacts(diff, policy);
+  const blockers: GateReason[] = [
+    ...policyTicketBlockers(policy, ticket),
+    ...prBlockers(policy, ticket, pr),
+    ...facts.blockers,
+  ];
+  if (facts.classification && ticket) blockers.push(...scopeBlockers(facts.classification, ticket));
+  blockers.push(...checksBlockers(pr, checks));
+
+  const evidence = { head_sha: pr?.head_sha ?? null, files: facts.classification?.files ?? [] };
+  const risk = facts.classification?.risk ?? null;
+  if (blockers.length > 0) {
+    return { decision: "blocked", risk, policy_version: policyVer, reasons: blockers, evidence };
+  }
+  if (!policy || !ticket || !facts.classification || !pr) {
     return {
-      decision: "manual_approval",
-      risk: finalRisk,
+      decision: "blocked",
+      risk,
       policy_version: policyVer,
-      reasons: [block(code, "o revisor pediu julgamento humano"), ...reasons],
+      reasons: [block("incomplete", "fatos incompletos")],
       evidence,
     };
   }
-  return { decision: "eligible", risk: finalRisk, policy_version: policyVer, reasons, evidence };
+  return decideAfterFacts({ policy, ticket, pr, classification: facts.classification, review, evidence, policyVer });
 }

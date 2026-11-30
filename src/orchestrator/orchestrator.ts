@@ -173,6 +173,41 @@ function errorMessage(err: unknown): string {
 
 const PRESENTATION_SOURCE = "pi-factory";
 
+interface LaunchParts {
+  taskId: string;
+  taskDir: string;
+  toolPolicy: string;
+  projected: boolean;
+  forkSession?: string;
+  briefRevised?: boolean;
+  model: string | null | undefined;
+  mode: ReturnType<typeof buildIntake>["mode"];
+  releases: string[];
+  workerExtPath: string;
+  prReviewHookPath: string | undefined;
+}
+
+function launchCommand(p: LaunchParts): string[] {
+  // keep: o Herdr recusa texto multilinha em argumento; o brief completo chega pela extensão do worker.
+  // keep: --tools é lista de permissão; sem ela o worker herdaria todas as ferramentas e servidores MCP do usuário.
+  // keep: o hook pr-review da Factory roda no worker e é o único disparador de review (um por PR/head).
+  const piArgs = ["-e", p.workerExtPath, ...hookArgs(p.prReviewHookPath), ...workerToolArgs(p.mode, p.releases)];
+  if (p.forkSession) piArgs.push("--fork", p.forkSession);
+  if (p.model) piArgs.push("--model", p.model);
+  piArgs.push(launchMessage(join(p.taskDir, "brief.md"), p.forkSession !== undefined, p.mode, p.briefRevised === true));
+  const launch = ["pi", ...piArgs];
+  if (!p.projected) return launch;
+  // keep: o token do webhook fica fora do pane; qualquer leitura do pane o exporia.
+  return [
+    "env",
+    "PI_ORCH_ROLE=worker",
+    `PI_ORCH_TASK_ID=${p.taskId}`,
+    `PI_ORCH_TASK_DIR=${p.taskDir}`,
+    `PI_ORCH_TOOL_POLICY=${p.toolPolicy}`,
+    ...launch,
+  ];
+}
+
 export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
@@ -418,6 +453,40 @@ export class Orchestrator {
       );
   }
 
+  private async openSurface(p: {
+    input: DelegateInput;
+    projected: boolean;
+    projectId: string;
+    worktree: string;
+    taskId: string;
+    taskDir: string;
+    toolPolicy: string;
+  }): Promise<{ ws: { workspace_id: string }; tab: TabResult; spaceId?: string }> {
+    const { input, projected, worktree, taskId, taskDir, toolPolicy } = p;
+    const label = workerTabName(input.role, taskId.slice(2));
+    if (projected) {
+      const space = await this.d.herdr.createWorkspace({ cwd: worktree, label });
+      const tab = { tab_id: space.seeded_tab_id, pane_id: space.pane_id, terminal_id: space.terminal_id };
+      return { ws: space, tab, spaceId: space.workspace_id };
+    }
+    const ws = await this.ensureWorkspace(input.project_path, p.projectId);
+    const tab = await this.d.herdr.createTab({
+      workspaceId: ws.workspace_id,
+      cwd: worktree,
+      label,
+      env: {
+        PI_ORCH_ROLE: "worker",
+        PI_ORCH_TASK_ID: taskId,
+        PI_ORCH_TASK_DIR: taskDir,
+        PI_ORCH_TOOL_POLICY: toolPolicy,
+        ...(this.d.hookUrl && this.d.hookToken
+          ? { PI_ORCH_HOOK_URL: this.d.hookUrl, PI_ORCH_HOOK_TOKEN: this.d.hookToken }
+          : {}),
+      },
+    });
+    return { ws, tab };
+  }
+
   async delegate(
     rawInput: DelegateInput,
     opts: { forkSession?: string; briefRevised?: boolean } = {},
@@ -495,33 +564,9 @@ export class Orchestrator {
     let tabId: string | undefined;
     let spaceId: string | undefined;
     try {
-      let ws: { workspace_id: string };
-      let tab: TabResult;
-      if (projected) {
-        const space = await this.d.herdr.createWorkspace({
-          cwd: worktree,
-          label: workerTabName(input.role, taskId.slice(2)),
-        });
-        spaceId = space.workspace_id;
-        ws = space;
-        tab = { tab_id: space.seeded_tab_id, pane_id: space.pane_id, terminal_id: space.terminal_id };
-      } else {
-        ws = await this.ensureWorkspace(input.project_path, projectId);
-        tab = await this.d.herdr.createTab({
-          workspaceId: ws.workspace_id,
-          cwd: worktree,
-          label: workerTabName(input.role, taskId.slice(2)),
-          env: {
-            PI_ORCH_ROLE: "worker",
-            PI_ORCH_TASK_ID: taskId,
-            PI_ORCH_TASK_DIR: taskDir,
-            PI_ORCH_TOOL_POLICY: toolPolicy,
-            ...(this.d.hookUrl && this.d.hookToken
-              ? { PI_ORCH_HOOK_URL: this.d.hookUrl, PI_ORCH_HOOK_TOKEN: this.d.hookToken }
-              : {}),
-          },
-        });
-      }
+      const surface = await this.openSurface({ input, projected, projectId, worktree, taskId, taskDir, toolPolicy });
+      const { ws, tab } = surface;
+      spaceId = surface.spaceId;
       tabId = tab.tab_id;
       this.update(taskId, (t) => {
         t.workspace_id = ws.workspace_id;
@@ -529,35 +574,19 @@ export class Orchestrator {
         t.pane_id = tab.pane_id;
         t.terminal_id = tab.terminal_id;
       });
-      // keep: o Herdr recusa texto multilinha em argumento; o brief completo chega pela extensão do worker.
-      // keep: --tools é lista de permissão; sem ela o worker herdaria todas as ferramentas e servidores MCP do usuário.
-      // keep: o hook pr-review da Factory roda no worker e é o único disparador de review (um por PR/head).
-      const piArgs = [
-        "-e",
-        this.d.workerExtPath,
-        ...hookArgs(this.d.prReviewHookPath),
-        ...workerToolArgs(intake.mode, releases),
-      ];
-      if (opts.forkSession) piArgs.push("--fork", opts.forkSession);
-      if (model) piArgs.push("--model", model);
-      piArgs.push(
-        launchMessage(
-          join(taskDir, "brief.md"),
-          opts.forkSession !== undefined,
-          intake.mode,
-          opts.briefRevised === true,
-        ),
-      );
-      const launch = ["pi", ...piArgs];
-      if (projected)
-        // keep: o token do webhook fica fora do pane; qualquer leitura do pane o exporia.
-        launch.unshift(
-          "env",
-          "PI_ORCH_ROLE=worker",
-          `PI_ORCH_TASK_ID=${taskId}`,
-          `PI_ORCH_TASK_DIR=${taskDir}`,
-          `PI_ORCH_TOOL_POLICY=${toolPolicy}`,
-        );
+      const launch = launchCommand({
+        taskId,
+        taskDir,
+        toolPolicy,
+        projected,
+        forkSession: opts.forkSession,
+        briefRevised: opts.briefRevised,
+        model,
+        mode: intake.mode,
+        releases,
+        workerExtPath: this.d.workerExtPath,
+        prReviewHookPath: this.d.prReviewHookPath,
+      });
       await this.d.herdr.runInPane(tab.pane_id, launch.map(shellQuote).join(" "));
       await this.d.herdr.renamePane(tab.pane_id, workerId).catch(() => undefined);
       return this.update(taskId, (t) => {
@@ -1174,8 +1203,18 @@ export class Orchestrator {
   private async sendLocked(taskId: string, text: string, askId?: string): Promise<TaskRecord> {
     this.assertMine(taskId);
     const t = this.get(taskId);
+    this.assertAcceptsMessage(t, text, askId);
+    // keep: a orientação sai do orquestrador, que já a validou contra a spec, a VISION ou o pedido (#256).
+    const body = askId === undefined ? text : `[resposta à pergunta ${askId}] ${text}`;
+    await this.assertPaneOwner(t);
+    if (t.status === "blocked") return this.answerLocked(taskId, body);
+    if (t.status === "done") return this.sendToDone(t, taskId, body);
+    return this.sendToPendingAsk(t, body);
+  }
+
+  private assertAcceptsMessage(t: TaskRecord, text: string, askId?: string): void {
     if (t.status !== "running" && t.status !== "blocked" && t.status !== "done")
-      throw new Error(`tarefa ${taskId} não aceita mensagem (status: ${t.status}); ${proximoPasso(t.status)}`);
+      throw new Error(`tarefa ${t.task_id} não aceita mensagem (status: ${t.status}); ${proximoPasso(t.status)}`);
     if (text.trim() === "") throw new Error("mensagem vazia");
     // keep: #240 troca de escopo recusada antes de painel ou estado; a tarefa segue como estava.
     const scope = issueSendScope({ source: t.source, mode: t.mode }, text);
@@ -1190,8 +1229,9 @@ export class Orchestrator {
         `há pergunta pendente ${t.pending_ask.id}; responda com orch_send ask_id="${t.pending_ask.id}"; nada foi enviado`,
       );
     }
-    // keep: a orientação sai do orquestrador, que já a validou contra a spec, a VISION ou o pedido (#256).
-    const body = askId === undefined ? text : `[resposta à pergunta ${askId}] ${text}`;
+  }
+
+  private async assertPaneOwner(t: TaskRecord): Promise<void> {
     const owner = await this.ownership(t);
     if (owner === "missing")
       throw this.sendError(
@@ -1205,38 +1245,42 @@ export class Orchestrator {
         "o painel trocou de agente; nada foi enviado",
         "confira com orch_status; a resposta não vai para outro agente.",
       );
-    if (t.status === "blocked") return this.answerLocked(taskId, body);
-    if (t.status === "done") {
-      const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
-      // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
-      const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
-      if (!pane || pane.agent !== "pi" || !waiting)
-        throw new Error("o worker não está disponível e ocioso; nada foi enviado");
-      if (t.delegate_input) this.assertNotActive(t.delegate_input as unknown as DelegateInput);
-      const report = this.reportPath(t);
-      const previous = join(t.task_dir, `report-${this.d.newHex()}.json`);
-      if (existsSync(report)) renameSync(report, previous);
-      // keep: o relógio do ciclo anterior não pode sobreviver ao reenvio; começa do zero em running (#231).
-      this.idleSince.delete(taskId);
+  }
+
+  private async sendToDone(t: TaskRecord, taskId: string, body: string): Promise<TaskRecord> {
+    const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
+    // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
+    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+    if (!pane || pane.agent !== "pi" || !waiting)
+      throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    if (t.delegate_input) this.assertNotActive(t.delegate_input as unknown as DelegateInput);
+    const report = this.reportPath(t);
+    const previous = join(t.task_dir, `report-${this.d.newHex()}.json`);
+    if (existsSync(report)) renameSync(report, previous);
+    // keep: o relógio do ciclo anterior não pode sobreviver ao reenvio; começa do zero em running (#231).
+    this.idleSince.delete(taskId);
+    this.update(taskId, (x) => {
+      x.status = "running";
+      x.notified = true;
+      x.question = null;
+    });
+    try {
+      await this.d.herdr.prompt(t.pane_id, body);
+    } catch (err) {
+      this.recordSend(t, body, "mensagem", null, "falhou");
+      if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
       this.update(taskId, (x) => {
-        x.status = "running";
-        x.notified = true;
-        x.question = null;
+        x.status = "done";
+        x.notified = t.notified;
       });
-      try {
-        await this.d.herdr.prompt(t.pane_id, body);
-      } catch (err) {
-        this.recordSend(t, body, "mensagem", null, "falhou");
-        if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
-        this.update(taskId, (x) => {
-          x.status = "done";
-          x.notified = t.notified;
-        });
-        throw err;
-      }
-      this.recordSend(t, body, "mensagem", null, "enviada");
-      return this.get(taskId);
+      throw err;
     }
+    this.recordSend(t, body, "mensagem", null, "enviada");
+    return this.get(taskId);
+  }
+
+  private async sendToPendingAsk(t: TaskRecord, body: string): Promise<TaskRecord> {
+    const taskId = t.task_id;
     // keep: a pergunta só sai do pendente depois do envio; falha no painel deixa a retentativa possível.
     const answered = t.pending_ask?.id;
     try {

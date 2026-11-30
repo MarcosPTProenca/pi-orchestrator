@@ -196,6 +196,37 @@ export function validationFromScripts(
   );
 }
 
+function parseAcceptance(o: ObjShape): { id: string; text: string }[] {
+  return (Array.isArray(o.acceptance) ? o.acceptance : []).map((a) => {
+    const c = obj(a, "acceptance");
+    return { id: text(c, "id"), text: text(c, "text") };
+  });
+}
+
+function assertClarification(status: string, clarification: string | null, acceptanceCount: number): void {
+  if (status === "needs_clarification" && !clarification) throw new Error("needs_clarification exige clarification");
+  if (status === "ready" && acceptanceCount === 0) throw new Error("ticket pronto sem critérios de aceite");
+}
+
+function grantsOf(o: ObjShape, mode: string, status: string, authority: ObjShape) {
+  const grant = status === "ready" ? GRANTS[mode as Mode] : { execute_plan: false, integrate: false, actions: [] };
+  const allowed = strList(o, "allowed_actions");
+  if (
+    !sameList(
+      allowed.filter((a) => !isToolRelease(a)),
+      grant.actions,
+    )
+  ) {
+    throw new Error(`allowed_actions incompatível com o modo ${mode}`);
+  }
+  if (authority.execute_plan !== grant.execute_plan || authority.integrate !== grant.integrate) {
+    throw new Error(`authority incompatível com o modo ${mode}`);
+  }
+  return { grant, allowed };
+}
+
+type ObjShape = ReturnType<typeof obj>;
+
 export function parseExecutionTicket(raw: unknown): ExecutionTicket {
   const o = obj(raw, "ticket");
   if (o.schema_version !== TICKET_SCHEMA_VERSION) {
@@ -211,26 +242,10 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
   if (o.auto_merge !== undefined && typeof o.auto_merge !== "boolean")
     throw new Error("auto_merge precisa ser booleano");
   if (status !== "ready" && status !== "needs_clarification") throw new Error(`status inválido: ${status}`);
-  const acceptance = (Array.isArray(o.acceptance) ? o.acceptance : []).map((a) => {
-    const c = obj(a, "acceptance");
-    return { id: text(c, "id"), text: text(c, "text") };
-  });
+  const acceptance = parseAcceptance(o);
   const clarification = optText(o, "clarification");
-  if (status === "needs_clarification" && !clarification) throw new Error("needs_clarification exige clarification");
-  if (status === "ready" && acceptance.length === 0) throw new Error("ticket pronto sem critérios de aceite");
-  const grant = status === "ready" ? GRANTS[mode as Mode] : { execute_plan: false, integrate: false, actions: [] };
-  const allowed = strList(o, "allowed_actions");
-  if (
-    !sameList(
-      allowed.filter((a) => !isToolRelease(a)),
-      grant.actions,
-    )
-  ) {
-    throw new Error(`allowed_actions incompatível com o modo ${mode}`);
-  }
-  if (authority.execute_plan !== grant.execute_plan || authority.integrate !== grant.integrate) {
-    throw new Error(`authority incompatível com o modo ${mode}`);
-  }
+  assertClarification(status, clarification, acceptance.length);
+  const { grant, allowed } = grantsOf(o, mode, status, authority);
   return deepFreeze({
     schema_version: TICKET_SCHEMA_VERSION,
     ...(typeof o.auto_merge === "boolean" ? { auto_merge: o.auto_merge } : {}),

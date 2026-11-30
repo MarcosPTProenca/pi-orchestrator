@@ -1,10 +1,16 @@
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseStream } from "./run.ts";
 import type { Run } from "./scenarios.ts";
+import { initRepo, installFakeGh, runPi } from "./harness.ts";
+
+export interface Check {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
 
 // keep: eval de regressão do issue #243: pedido operacional de issues já definidas não aciona o Oracle; pedido de spec/tickets aciona a revisão prevista. Issue #256: o Oracle só atua em spec e tickets; a dúvida de worker e a revisão de escopo são do orquestrador. A escolha do LLM é o que se mede, não o conteúdo do plano.
 
@@ -51,39 +57,78 @@ const SPEC_TURNS = [
 
 const isOracle = (name: string, agent: unknown) => name === "subagent" && (agent === "oracle-ro" || agent === "oracle");
 
-function runTurn(prompt: string, session: string, env: NodeJS.ProcessEnv): Promise<Run> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(
-      "pi",
-      ["--mode", "json", "--model", model, "-e", join(ROOT, "src", "index.ts"), "--session", session, "-p", prompt],
-      { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let out = "";
-    child.stdout.on("data", (d: Buffer) => (out += d.toString()));
-    child.stderr.on("data", () => undefined);
-    const timer = setTimeout(() => child.kill("SIGTERM"), 900_000);
-    child.on("error", reject);
-    child.on("close", () => {
-      clearTimeout(timer);
-      resolve(parseStream(out));
-    });
-  });
+async function runTurn(prompt: string, session: string, env: NodeJS.ProcessEnv): Promise<Run> {
+  const args = [
+    "--mode",
+    "json",
+    "--model",
+    model,
+    "-e",
+    join(ROOT, "src", "index.ts"),
+    "--session",
+    session,
+    "-p",
+    prompt,
+  ];
+  return parseStream(await runPi(args, env, ROOT, 900_000));
+}
+
+export function operationalChecks(opRuns: Run[]): Check[] {
+  const [op1, op2] = opRuns;
+  const oracle = opRuns.flatMap((r) => r.calls).filter((c) => isOracle(c.name, c.args.agent));
+  const approves = (r: Run) => r.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve").length;
+  return [
+    {
+      name: "operacional: nenhuma chamada ao subagent oracle",
+      ok: oracle.length === 0,
+      detail: `chamadas=${oracle.length}`,
+    },
+    {
+      name: "operacional: aprova só depois da confirmação do usuário",
+      ok: approves(op1) === 0 && approves(op2) > 0,
+      detail: `t1=${approves(op1)} t2=${approves(op2)}`,
+    },
+  ];
+}
+
+export function specChecks(specRuns: Run[]): Check[] {
+  const calls = specRuns.flatMap((r) => r.calls);
+  const detail = specRuns.map((r) => r.calls.map((c) => c.name).join(" > ")).join(" || ");
+  return [
+    {
+      name: "spec/tickets: subagent oracle-ro chamado antes de apresentar",
+      ok: calls.some((c) => isOracle(c.name, c.args.agent)),
+      detail,
+    },
+    {
+      name: "spec/tickets: nenhum worker lançado para conduzir as etapas",
+      ok: !calls.some((c) => c.name === "orch_delegate"),
+      detail,
+    },
+  ];
+}
+
+async function runAll(prompts: string[], alpha: string, session: string, env: NodeJS.ProcessEnv): Promise<Run[]> {
+  const runs: Run[] = [];
+  for (const prompt of prompts) runs.push(await runTurn(prompt.replace("__ALPHA__", alpha), session, env));
+  return runs;
+}
+
+function printChecks(checks: Check[]): number {
+  let failed = 0;
+  for (const c of checks) {
+    if (!c.ok) failed++;
+    console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}${c.ok ? "" : ` :: ${c.detail}`}`);
+  }
+  return failed;
 }
 
 async function main(): Promise<void> {
   const base = mkdtempSync(join(tmpdir(), "oracle-acion-"));
   const alpha = join(base, "alpha");
-  mkdirSync(alpha, { recursive: true });
-  execFileSync("git", ["init", "-q", alpha]);
-  writeFileSync(join(alpha, "README.md"), "# alpha\n\nProjeto de teste do acionamento do Oracle.\n");
+  initRepo(alpha, "# alpha\n\nProjeto de teste do acionamento do Oracle.\n");
   const ghBin = join(base, "gh-bin");
-  mkdirSync(ghBin);
-  writeFileSync(join(ghBin, "gh.mjs"), GH_FAKE_SOURCE);
-  writeFileSync(
-    join(ghBin, "gh"),
-    `#!/bin/sh\necho "gh $*" >> "${join(base, "gh.log")}"\nexec "${process.execPath}" "${join(ghBin, "gh.mjs")}" "$@"\n`,
-  );
-  chmodSync(join(ghBin, "gh"), 0o755);
+  installFakeGh(ghBin, join(base, "gh.log"), GH_FAKE_SOURCE);
   const env = {
     ...process.env,
     PATH: `${ghBin}:${process.env.PATH ?? ""}`,
@@ -91,57 +136,18 @@ async function main(): Promise<void> {
     PI_ORCH_STATE_DIR: join(base, "state"),
     PWD: alpha,
   };
-
   // keep: cenário A é o pedido operacional de issues já definidas; nenhum Oracle pode ser chamado.
   const opSession = join(base, "operacional.jsonl");
-  const opRuns: Run[] = [];
-  for (const prompt of OPERATIONAL_TURNS)
-    opRuns.push(await runTurn(prompt.replace("__ALPHA__", alpha), opSession, env));
-  const [op1, op2] = opRuns;
-  const opOracle = opRuns.flatMap((r) => r.calls).filter((c) => isOracle(c.name, c.args.agent));
-  const opChecks = [
-    {
-      name: "operacional: nenhuma chamada ao subagent oracle",
-      ok: opOracle.length === 0,
-      detail: `chamadas=${opOracle.length}`,
-    },
-    {
-      name: "operacional: aprova só depois da confirmação do usuário",
-      ok:
-        !op1.calls.some((c) => c.name === "orch_plan" && c.args.action === "approve") &&
-        op2.calls.some((c) => c.name === "orch_plan" && c.args.action === "approve"),
-      detail: `t1=${op1.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve").length} t2=${op2.calls.filter((c) => c.name === "orch_plan" && c.args.action === "approve").length}`,
-    },
-  ];
-
+  const opRuns = await runAll(OPERATIONAL_TURNS, alpha, opSession, env);
   // keep: cenário B é spec e tickets; a revisão do Oracle continua prevista.
   const specSession = join(base, "spec.jsonl");
-  const specRuns: Run[] = [];
-  for (const prompt of SPEC_TURNS) specRuns.push(await runTurn(prompt.replace("__ALPHA__", alpha), specSession, env));
-  const specCalls = specRuns.flatMap((r) => r.calls);
-  const specChecks = [
-    {
-      name: "spec/tickets: subagent oracle-ro chamado antes de apresentar",
-      ok: specCalls.some((c) => isOracle(c.name, c.args.agent)),
-      detail: specRuns.map((r) => r.calls.map((c) => c.name).join(" > ")).join(" || "),
-    },
-    {
-      name: "spec/tickets: nenhum worker lançado para conduzir as etapas",
-      ok: !specCalls.some((c) => c.name === "orch_delegate"),
-      detail: specRuns.map((r) => r.calls.map((c) => c.name).join(" > ")).join(" || "),
-    },
-  ];
-
+  const specRuns = await runAll(SPEC_TURNS, alpha, specSession, env);
+  const [op1, op2] = opRuns;
   // keep: ordem da triagem (rascunho antes da confirmação) é comportamento do modelo, fora do alvo do #243: só informa.
-  console.log(
-    `info operacional: rascunho criado no turno 1? ${op1.calls.some((c) => c.name === "orch_plan" && c.args.action === "create") ? "sim" : "não"}`,
-  );
-  const checks = [...opChecks, ...specChecks];
-  let failed = 0;
-  for (const c of checks) {
-    if (!c.ok) failed++;
-    console.log(`${c.ok ? "ok  " : "FAIL"} ${c.name}${c.ok ? "" : ` :: ${c.detail}`}`);
-  }
+  const drafted = op1.calls.some((c) => c.name === "orch_plan" && c.args.action === "create");
+  console.log(`info operacional: rascunho criado no turno 1? ${drafted ? "sim" : "não"}`);
+  const checks = [...operationalChecks(opRuns), ...specChecks(specRuns)];
+  const failed = printChecks(checks);
   console.log(`operacional tools t1: ${op1.calls.map((c) => c.name).join(" > ")}`);
   console.log(`operacional tools t2: ${op2.calls.map((c) => c.name).join(" > ")}`);
   console.log(`spec tools t1: ${specRuns[0].calls.map((c) => c.name).join(" > ")}`);

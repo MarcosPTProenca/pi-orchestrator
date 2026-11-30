@@ -41,113 +41,138 @@ function short(sha: string): string {
   return sha.slice(0, 12);
 }
 
-export function diagnoseLostTask(f: DiagnosisFacts): LostDiagnosis {
-  const t = f.task;
-  const sources: DiagnosisSource[] = [];
-  const evidence: string[] = [];
-  const pending: string[] = [];
-  const paneText =
-    f.pane === "trocou"
-      ? "painel trocou de agente: nada lido"
-      : "painel não existe mais: leitura do Herdr indisponível";
+interface Acc {
+  sources: DiagnosisSource[];
+  evidence: string[];
+  pending: string[];
+}
 
+function paneTextOf(pane: DiagnosisFacts["pane"]): string {
+  return pane === "trocou"
+    ? "painel trocou de agente: nada lido"
+    : "painel não existe mais: leitura do Herdr indisponível";
+}
+
+function stateSource(f: DiagnosisFacts, acc: Acc): void {
+  const t = f.task;
   const branch = f.publish?.branch ?? t.branch ?? null;
   const last = t.result && t.result.trim() !== "" ? t.result : null;
-  sources.push({
+  acc.sources.push({
     source: "estado",
     state: f.publishError ? "indisponivel" : "verificada",
     detail: `status ${t.status} desde ${t.updated_at}${branch ? `; branch ${branch}` : ""}${f.publishError ? `; publish-state ilegível: ${f.publishError}` : ""}`,
   });
-  if (f.publishError) pending.push("estado de publicação ilegível: commit ou PR pode existir sem constar aqui");
-  if (last) evidence.push(`último relato da tarefa: ${clip(last)}`);
+  if (f.publishError) acc.pending.push("estado de publicação ilegível: commit ou PR pode existir sem constar aqui");
+  if (last) acc.evidence.push(`último relato da tarefa: ${clip(last)}`);
+}
 
+function reportSource(f: DiagnosisFacts, acc: Acc): void {
   if (f.report.state === "valido") {
-    sources.push({
+    acc.sources.push({
       source: "relatorio",
       state: "verificada",
       detail: `relatório ${f.report.status}: ${clip(f.report.result)}`,
     });
-    evidence.push(`relatório ${f.report.status} gravado pelo worker`);
+    acc.evidence.push(`relatório ${f.report.status} gravado pelo worker`);
   } else if (f.report.state === "invalido") {
-    sources.push({ source: "relatorio", state: "indisponivel", detail: `relatório ilegível: ${f.report.detail}` });
-    pending.push("relatório ilegível: o resultado não pode ser confirmado");
+    acc.sources.push({ source: "relatorio", state: "indisponivel", detail: `relatório ilegível: ${f.report.detail}` });
+    acc.pending.push("relatório ilegível: o resultado não pode ser confirmado");
   } else {
-    sources.push({ source: "relatorio", state: "ausente", detail: "sem report.json" });
-    pending.push("relatório final ausente");
+    acc.sources.push({ source: "relatorio", state: "ausente", detail: "sem report.json" });
+    acc.pending.push("relatório final ausente");
   }
+}
 
+function logsSource(f: DiagnosisFacts, acc: Acc, paneText: string): void {
   if (f.session) {
-    sources.push({ source: "logs", state: "verificada", detail: `sessão do worker em ${f.session}; ${paneText}` });
+    acc.sources.push({ source: "logs", state: "verificada", detail: `sessão do worker em ${f.session}; ${paneText}` });
   } else {
-    sources.push({ source: "logs", state: "ausente", detail: `sem sessão gravada; ${paneText}` });
-    pending.push(`logs do worker indisponíveis (${paneText})`);
+    acc.sources.push({ source: "logs", state: "ausente", detail: `sem sessão gravada; ${paneText}` });
+    acc.pending.push(`logs do worker indisponíveis (${paneText})`);
   }
+}
 
-  let commitUnpushed: { sha: string; path: string } | null = null;
+function worktreeSource(f: DiagnosisFacts, acc: Acc): { sha: string; path: string } | null {
+  if (f.worktree.state === "indisponivel") {
+    acc.sources.push({ source: "worktree", state: "indisponivel", detail: f.worktree.detail });
+    acc.pending.push(`worktree não verificada: ${f.worktree.detail}`);
+    return null;
+  }
+  if (f.worktree.state !== "encontrada") {
+    acc.sources.push({ source: "worktree", state: "ausente", detail: "nenhuma worktree arrendada para a tarefa" });
+    return null;
+  }
+  const w = f.worktree;
   const base = f.publish?.base_sha ?? null;
-  if (f.worktree.state === "encontrada") {
-    const w = f.worktree;
-    sources.push({
-      source: "worktree",
-      state: "verificada",
-      detail: `${w.path}; HEAD ${w.head ? short(w.head) : "desconhecido"}; alterações não commitadas: ${w.dirty ? "sim" : "não"}; commits não publicados: ${w.unpushed}`,
-    });
-    if (w.dirty) evidence.push(`alterações não commitadas em ${w.path}`);
-    // keep: commit não publicado vem do git (sem remoto que o contenha), não de publish-state.json; sem ele o diagnóstico cairia em none.
-    if (w.head && w.unpushed > 0) {
-      evidence.push(`commit ${short(w.head)} criado na worktree, não publicado`);
-      commitUnpushed = { sha: w.head, path: w.path };
-    } else if (w.head && base && w.head !== base && w.pushed) {
-      evidence.push(`commit ${short(w.head)} criado na worktree, publicado`);
-    }
-  } else if (f.worktree.state === "indisponivel") {
-    sources.push({ source: "worktree", state: "indisponivel", detail: f.worktree.detail });
-    pending.push(`worktree não verificada: ${f.worktree.detail}`);
-  } else {
-    sources.push({ source: "worktree", state: "ausente", detail: "nenhuma worktree arrendada para a tarefa" });
+  acc.sources.push({
+    source: "worktree",
+    state: "verificada",
+    detail: `${w.path}; HEAD ${w.head ? short(w.head) : "desconhecido"}; alterações não commitadas: ${w.dirty ? "sim" : "não"}; commits não publicados: ${w.unpushed}`,
+  });
+  if (w.dirty) acc.evidence.push(`alterações não commitadas em ${w.path}`);
+  // keep: commit não publicado vem do git (sem remoto que o contenha), não de publish-state.json; sem ele o diagnóstico cairia em none.
+  if (w.head && w.unpushed > 0) {
+    acc.evidence.push(`commit ${short(w.head)} criado na worktree, não publicado`);
+    return { sha: w.head, path: w.path };
   }
+  if (w.head && base && w.head !== base && w.pushed) {
+    acc.evidence.push(`commit ${short(w.head)} criado na worktree, publicado`);
+  }
+  return null;
+}
 
+function prSource(f: DiagnosisFacts, acc: Acc): void {
   const prUrl = f.prUrl ?? f.publish?.pr_url ?? null;
-  if (prUrl) {
-    sources.push({
-      source: "pr",
-      state: "verificada",
-      detail: `${prUrl} registrada no estado (checks não consultados)`,
-    });
-    evidence.push(`PR ${prUrl}`);
-    pending.push("checks da PR não consultados neste diagnóstico");
-  } else {
-    sources.push({ source: "pr", state: "ausente", detail: "nenhuma PR registrada" });
+  if (!prUrl) {
+    acc.sources.push({ source: "pr", state: "ausente", detail: "nenhuma PR registrada" });
+    return;
   }
+  acc.sources.push({
+    source: "pr",
+    state: "verificada",
+    detail: `${prUrl} registrada no estado (checks não consultados)`,
+  });
+  acc.evidence.push(`PR ${prUrl}`);
+  acc.pending.push("checks da PR não consultados neste diagnóstico");
+}
 
-  const level: EvidenceLevel =
-    f.report.state === "valido" && f.report.status === "done" ? "verified" : evidence.length > 0 ? "partial" : "none";
-  if (level === "none") {
-    pending.push("nenhuma fonte consultada trouxe evidência; isso não prova que a tarefa não avançou");
-  }
+function levelOf(f: DiagnosisFacts, evidence: string[]): EvidenceLevel {
+  if (f.report.state === "valido" && f.report.status === "done") return "verified";
+  return evidence.length > 0 ? "partial" : "none";
+}
 
-  let recovery: string;
+function recoveryFor(level: EvidenceLevel, commitUnpushed: { sha: string; path: string } | null): string {
   if (level === "verified") {
-    recovery =
-      "relatório done já gravado: a tarefa não foi marcada como concluída; a entrega passa pelos gates antes. Nada foi relançado.";
-  } else if (commitUnpushed) {
-    recovery = `inspecione a worktree ${commitUnpushed.path} e o commit ${short(commitUnpushed.sha)} antes de agir; publicar ou relançar (orch_relaunch) depende da sua autorização. Nada foi relançado.`;
-  } else if (level === "partial") {
-    recovery =
-      "confira a worktree e os artefatos acima antes de decidir; retomar (orch_relaunch) depende da sua autorização. Nada foi relançado.";
-  } else {
-    recovery =
-      "confira a worktree manualmente; relançar (orch_relaunch) depende da sua autorização. Nada foi relançado.";
+    return "relatório done já gravado: a tarefa não foi marcada como concluída; a entrega passa pelos gates antes. Nada foi relançado.";
   }
+  if (commitUnpushed) {
+    return `inspecione a worktree ${commitUnpushed.path} e o commit ${short(commitUnpushed.sha)} antes de agir; publicar ou relançar (orch_relaunch) depende da sua autorização. Nada foi relançado.`;
+  }
+  if (level === "partial") {
+    return "confira a worktree e os artefatos acima antes de decidir; retomar (orch_relaunch) depende da sua autorização. Nada foi relançado.";
+  }
+  return "confira a worktree manualmente; relançar (orch_relaunch) depende da sua autorização. Nada foi relançado.";
+}
 
+export function diagnoseLostTask(f: DiagnosisFacts): LostDiagnosis {
+  const acc: Acc = { sources: [], evidence: [], pending: [] };
+  stateSource(f, acc);
+  reportSource(f, acc);
+  logsSource(f, acc, paneTextOf(f.pane));
+  const commitUnpushed = worktreeSource(f, acc);
+  prSource(f, acc);
+  const level = levelOf(f, acc.evidence);
+  if (level === "none") {
+    acc.pending.push("nenhuma fonte consultada trouxe evidência; isso não prova que a tarefa não avançou");
+  }
   return {
     level,
-    last_status: t.status,
-    last_seen_at: t.updated_at,
-    sources,
-    evidence,
-    pending,
-    recovery,
+    last_status: f.task.status,
+    last_seen_at: f.task.updated_at,
+    sources: acc.sources,
+    evidence: acc.evidence,
+    pending: acc.pending,
+    recovery: recoveryFor(level, commitUnpushed),
     diagnosed_at: f.now,
   };
 }
