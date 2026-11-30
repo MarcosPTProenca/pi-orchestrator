@@ -232,3 +232,47 @@ test("operations.items recusa lista que não é de ids em texto (issue #308)", (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const DELEG = { project_path: "/p", request: "r", objective: "o", mode: "direct-pr" };
+
+test("reinício: reserva de item não se repete depois de reabrir o store (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-idem-"));
+  try {
+    const now = () => "2026-11-30T00:00:00.000Z";
+    const first = new PlanStore(dir, now);
+    first.create("p-idem", "Plano", [{ title: "item A", delegate: DELEG }], false);
+    const [a] = first.act("p-idem", "approve", true, undefined, { items: [] }).items.map((i) => i.id);
+    first.reserve("p-idem", a);
+    // keep: reabrir o store simula reinício do orquestrador; o estado vem só do disco.
+    const reopened = new PlanStore(dir, now);
+    assert.throws(() => reopened.reserve("p-idem", a), /não está disponível para reserva/);
+    assert.equal(reopened.show("p-idem").items[0].status, "in_progress");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reinício: autorização gravada continua valendo depois de reabrir o store (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-idem-auth-"));
+  try {
+    const now = () => "2026-11-30T00:00:00.000Z";
+    const first = new PlanStore(dir, now);
+    first.create(
+      "p-auth",
+      "Plano",
+      [
+        { title: "item A", delegate: DELEG },
+        { title: "item B", delegate: DELEG },
+      ],
+      false,
+    );
+    const [a, b] = first.show("p-auth").items.map((i) => i.id);
+    first.act("p-auth", "approve", true, "L1", { integrate: false, items: [a] });
+    const reopened = new PlanStore(dir, now).show("p-auth");
+    assert.deepEqual(delegateAuthority(reopened, a), { auto_merge: false, integrate: false });
+    assert.deepEqual(delegateAuthority(reopened, b), { auto_merge: false, publish: false, integrate: false });
+    assert.equal(reopened.max_risk, "L1");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
