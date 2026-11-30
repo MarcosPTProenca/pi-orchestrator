@@ -1,0 +1,68 @@
+{
+  "src/orchestrator/extension.ts": [
+    33,
+    27,
+    16,
+    16
+  ],
+  "src/orchestrator/lost-diagnosis.ts": [
+    38
+  ],
+  "src/orchestrator/orchestrator.ts": [
+    36,
+    23
+  ],
+  "src/orchestrator/plans.ts": [
+    24
+  ],
+  "src/orchestrator/status.ts": [
+    17
+  ],
+  "src/orchestrator/tools.ts": [
+    30
+  ],
+  "src/orchestrator/verify.ts": [
+    30,
+    19
+  ],
+  "src/shared/execution-ticket.ts": [
+    16
+  ],
+  "src/shared/merge-gate.ts": [
+    25
+  ],
+  "src/shared/merge-policy.ts": [
+    41
+  ],
+  "src/shared/plan.ts": [
+    43
+  ],
+  "src/shared/publish.ts": [
+    17
+  ],
+  "src/shared/review.ts": [
+    19
+  ],
+  "src/shared/spec.ts": [
+    23,
+    18
+  ],
+  "src/shared/ticket-gate.ts": [
+    44
+  ],
+  "src/shared/usage.ts": [
+    37
+  ],
+  "src/worker/worker-ext.ts": [
+    18
+  ],
+  "evals/approval-flow.ts": [
+    18
+  ],
+  "evals/pipeline/engine.ts": [
+    64
+  ],
+  "evals/run.ts": [
+    24
+  ]
+}

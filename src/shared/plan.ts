@@ -224,21 +224,8 @@ const isVague = (check: string): boolean => {
 
 const insideRoot = (file: string): boolean => !isAbsolute(file) && !normalize(file).startsWith("..");
 
-export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string): ValidationResult {
-  if (ticket.status !== "ready")
-    return { ok: false, errors: ["ticket sem critérios verificáveis: plano não se aplica"] };
-  const size = JSON.stringify(raw ?? null)?.length ?? 0;
-  if (size > MAX_PLAN_CHARS)
-    return {
-      ok: false,
-      errors: [
-        `plano grande demais (${size} caracteres, máximo ${MAX_PLAN_CHARS}): cite arquivos em vez de copiar código`,
-      ],
-    };
+function headErrors(p: ImplementationPlan, ticket: ExecutionTicket): string[] {
   const errors: string[] = [];
-  const p = shape(raw, errors);
-  if (!p) return { ok: false, errors };
-
   const stale = staleReason(p, ticket);
   if (stale === "ticket_changed") errors.push("ticket_changed: o ticket mudou desde o plano");
   if (stale === "base_changed") errors.push("base_changed: a base mudou desde o plano");
@@ -250,8 +237,12 @@ export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string
     errors.push("bug sem reprodução: informe o teste que falha antes da correção");
   if (p.kind === "feature" && p.test_seams.length === 0)
     errors.push("feature sem test_seams: informe as fronteiras observáveis");
+  return errors;
+}
 
-  if (p.diagnosis.length === 0) errors.push("diagnóstico vazio");
+function diagnosisErrors(p: ImplementationPlan, root: string): string[] {
+  if (p.diagnosis.length === 0) return ["diagnóstico vazio"];
+  const errors: string[] = [];
   for (const d of p.diagnosis) {
     const m = /^(.+?):(\d+)$/.exec(d.ref);
     if (!m) {
@@ -262,10 +253,19 @@ export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string
     if (!insideRoot(file) || !existsSync(join(root, file)))
       errors.push(`diagnóstico aponta arquivo inexistente: ${file}`);
   }
-  if (p.rejected_alternatives.length === 0 || p.rejected_alternatives.some((a) => !a.option || !a.reason))
-    errors.push("falta alternativa rejeitada com motivo");
+  return errors;
+}
 
-  if (p.steps.length === 0) errors.push("sem etapas");
+function alternativeErrors(p: ImplementationPlan): string[] {
+  if (p.rejected_alternatives.length === 0 || p.rejected_alternatives.some((a) => !a.option || !a.reason)) {
+    return ["falta alternativa rejeitada com motivo"];
+  }
+  return [];
+}
+
+function stepErrors(p: ImplementationPlan, ticket: ExecutionTicket): string[] {
+  if (p.steps.length === 0) return ["sem etapas"];
+  const errors: string[] = [];
   if (p.steps.length > MAX_STEPS) errors.push(`etapas demais (${p.steps.length}, máximo ${MAX_STEPS}): divida a issue`);
   const stepIds = new Set(p.steps.map((s) => s.id));
   if (stepIds.size !== p.steps.length) errors.push("ids de etapa repetidos");
@@ -276,7 +276,13 @@ export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string
     for (const v of s.verifies)
       if (!acIds.includes(v)) errors.push(`etapa ${s.id} referencia critério inexistente: ${v}`);
   }
+  return errors;
+}
 
+function criteriaErrors(p: ImplementationPlan, ticket: ExecutionTicket): string[] {
+  const errors: string[] = [];
+  const stepIds = new Set(p.steps.map((s) => s.id));
+  const acIds = ticket.acceptance.map((a) => a.id);
   for (const id of acIds) {
     const c = p.criteria.find((x) => x.id === id);
     if (!c) {
@@ -288,7 +294,30 @@ export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string
     if (!c.evidence) errors.push(`critério ${id} sem evidência prevista`);
   }
   for (const c of p.criteria) if (!acIds.includes(c.id)) errors.push(`critério desconhecido no plano: ${c.id}`);
+  return errors;
+}
 
+export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string): ValidationResult {
+  if (ticket.status !== "ready")
+    return { ok: false, errors: ["ticket sem critérios verificáveis: plano não se aplica"] };
+  const size = JSON.stringify(raw ?? null)?.length ?? 0;
+  if (size > MAX_PLAN_CHARS)
+    return {
+      ok: false,
+      errors: [
+        `plano grande demais (${size} caracteres, máximo ${MAX_PLAN_CHARS}): cite arquivos em vez de copiar código`,
+      ],
+    };
+  const shapeErrors: string[] = [];
+  const p = shape(raw, shapeErrors);
+  if (!p) return { ok: false, errors: shapeErrors };
+  const errors = [
+    ...headErrors(p, ticket),
+    ...diagnosisErrors(p, root),
+    ...alternativeErrors(p),
+    ...stepErrors(p, ticket),
+    ...criteriaErrors(p, ticket),
+  ];
   return errors.length > 0
     ? { ok: false, errors: errors.map((error) => `${error} — ajuste o campo indicado no plano e reenvie`) }
     : { ok: true, plan: p };

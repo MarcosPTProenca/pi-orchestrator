@@ -90,3 +90,17 @@ export function compare(current, baseline, targets) {
   });
   return { rows, regressions: rows.filter((r) => r.regressed), improvements: rows.filter((r) => r.improved) };
 }
+
+export function cognitiveRegressions(current, baseline) {
+  const out = [];
+  for (const [file, scores] of Object.entries(current)) {
+    const base = baseline[file] ?? [];
+    if (scores.length > base.length) {
+      out.push({ file, reason: `${scores.length} função(ões) acima do limite; baseline ${base.length}` });
+      continue;
+    }
+    const worse = scores.findIndex((s, i) => s > base[i]);
+    if (worse !== -1) out.push({ file, reason: `função acima do baseline: ${scores[worse]} > ${base[worse]}` });
+  }
+  return out;
+}

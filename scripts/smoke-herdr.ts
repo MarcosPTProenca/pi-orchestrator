@@ -64,6 +64,14 @@ async function watchUntilSettled(taskId: string, label: string): Promise<WatchEv
   return ev;
 }
 
+function expect(ok: boolean, message: string): void {
+  if (!ok) throw new Error(message);
+}
+
+async function paneIds(): Promise<string[]> {
+  return (await new HerdrCli().panes()).map((p) => p.pane_id);
+}
+
 async function scenarioDone(): Promise<void> {
   log("A: conclusão");
   const t = await orch.delegate({
@@ -78,16 +86,13 @@ async function scenarioDone(): Promise<void> {
   });
   log(`A: delegada task=${t.task_id} pane=${t.pane_id} worker=${t.worker_id}`);
   const ev = await watchUntilSettled(t.task_id, "A");
-  if (ev.status !== "done") throw new Error(`A: esperado done, veio ${ev.status}`);
-  const panesA = (await new HerdrCli().panes()).map((p) => p.pane_id);
-  if (!panesA.includes(t.pane_id))
-    throw new Error("A: tab de tarefa concluída deveria continuar aberta até a validação");
-  if (!orch.takeNotice(t.task_id)) throw new Error("A: aviso deveria estar pendente uma vez");
-  if (orch.takeNotice(t.task_id)) throw new Error("A: aviso repetido");
+  expect(ev.status === "done", `A: esperado done, veio ${ev.status}`);
+  expect((await paneIds()).includes(t.pane_id), "A: tab de tarefa concluída deveria continuar aberta até a validação");
+  expect(Boolean(orch.takeNotice(t.task_id)), "A: aviso deveria estar pendente uma vez");
+  expect(!orch.takeNotice(t.task_id), "A: aviso repetido");
   const outcome = await orch.closeOutcome(t.task_id);
-  if (!outcome.closed) throw new Error(`A: orch_close deveria fechar a tab (${outcome.reason ?? "sem motivo"})`);
-  const panesA2 = (await new HerdrCli().panes()).map((p) => p.pane_id);
-  if (panesA2.includes(t.pane_id)) throw new Error("A: tab continua aberta após orch_close");
+  expect(outcome.closed, `A: orch_close deveria fechar a tab (${outcome.reason ?? "sem motivo"})`);
+  expect(!(await paneIds()).includes(t.pane_id), "A: tab continua aberta após orch_close");
   log("A: OK (done, aviso deduplicado, orch_close fechou a tab)");
 }
 
@@ -178,12 +183,11 @@ async function scenarioConcurrent(): Promise<void> {
       }),
     );
   }
-  if (tasks[0].workspace_id !== tasks[1].workspace_id)
-    throw new Error("D: as duas deveriam estar no mesmo workspace do projeto");
-  if (tasks[0].tab_id === tasks[1].tab_id) throw new Error("D: cada tarefa deveria ter sua tab");
+  expect(tasks[0].workspace_id === tasks[1].workspace_id, "D: as duas deveriam estar no mesmo workspace do projeto");
+  expect(tasks[0].tab_id !== tasks[1].tab_id, "D: cada tarefa deveria ter sua tab");
   log(`D: workspace=${tasks[0].workspace_id} tabs=${tasks[0].tab_id},${tasks[1].tab_id}`);
   const events = await Promise.all(tasks.map((t, i) => watchUntilSettled(t.task_id, `D${i}`)));
-  for (const ev of events) if (ev.status !== "done") throw new Error(`D: esperado done, veio ${ev.status}`);
+  for (const ev of events) expect(ev.status === "done", `D: esperado done, veio ${ev.status}`);
   log("D: OK (duas tarefas concluídas em paralelo)");
 }
 

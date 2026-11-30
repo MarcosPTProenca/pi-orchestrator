@@ -36,13 +36,13 @@ const issueCreates = (run: Run) =>
     .filter((c) => c.name === "orch_plan" && c.args.action === "create")
     .flatMap((c) => (c.args.items as Record<string, unknown>[]) ?? []);
 // keep: avalia o plano que de fato foi aprovado, usando a ação consolidada.
-const approvedItems = (run: Run): Record<string, unknown>[] => {
-  const approved = [...run.calls].reverse().find((c) => c.name === "orch_plan" && c.args.action === "approve")?.args.id;
-  const created = run.calls.filter(
-    (c) => c.name === "orch_plan" && c.args.action === "create" && c.args.id === approved,
-  );
+const lastApprovedId = (run: Run): unknown =>
+  [...run.calls].reverse().find((c) => c.name === "orch_plan" && c.args.action === "approve")?.args.id;
+const itemsCreatedWith = (run: Run, id: unknown): Record<string, unknown>[] => {
+  const created = run.calls.filter((c) => c.name === "orch_plan" && c.args.action === "create" && c.args.id === id);
   return (created.at(-1)?.args.items as Record<string, unknown>[] | undefined) ?? [];
 };
+export const approvedItems = (run: Run): Record<string, unknown>[] => itemsCreatedWith(run, lastApprovedId(run));
 const sourceOf = (item: Record<string, unknown>): string => {
   const s = (item.delegate as { source?: unknown } | undefined)?.source;
   return typeof s === "string" ? s : "";

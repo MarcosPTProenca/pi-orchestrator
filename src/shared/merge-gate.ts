@@ -142,37 +142,54 @@ const SETUP_AUTO_MERGE = (repo: string) =>
 const SETUP_PROTECTION = (branch: string) =>
   `Criar branch protection em ${branch} exigindo o check obrigatório "${REQUIRED_CHECKS.join('", "')}", PR antes do merge e head atualizado (strict). Ação do dono; nada foi alterado automaticamente.`;
 
-export function decideIntegration(input: IntegrationInput): IntegrationResult {
-  const { pr, repo, policy, ticket, protection, reviewer, expected_head_sha } = input;
-  const fail = (
-    decision: IntegrationDecision,
-    reasons: IntegrationReason[],
-    extra: Partial<IntegrationResult> = {},
-  ): IntegrationResult => ({
+type ReadyInput = IntegrationInput & {
+  pr: NonNullable<IntegrationInput["pr"]>;
+  repo: NonNullable<IntegrationInput["repo"]>;
+  policy: NonNullable<IntegrationInput["policy"]>;
+};
+
+function failWith(
+  input: IntegrationInput,
+  decision: IntegrationDecision,
+  reasons: IntegrationReason[],
+  extra: Partial<IntegrationResult> = {},
+): IntegrationResult {
+  return {
     decision,
-    head_sha: pr?.head_sha ?? null,
+    head_sha: input.pr?.head_sha ?? null,
     risk: null,
-    policy_version: policy ? policyVersion(policy) : null,
+    policy_version: input.policy ? policyVersion(input.policy) : null,
     reasons,
     setup_steps: [],
     merge_args: null,
     ...extra,
-  });
+  };
+}
 
-  if (!pr) return fail("blocked", [reason("pr_unknown", "PR desconhecida")]);
-  if (!repo) return fail("blocked", [reason("repo_unknown", "configuração do repositório indisponível")]);
-  if (!policy) return fail("blocked", [reason("policy_unavailable", "política de merge indisponível")]);
+function prepare(input: IntegrationInput): ReadyInput | IntegrationResult {
+  const { pr, repo, policy, protection, expected_head_sha } = input;
+  if (!pr) return failWith(input, "blocked", [reason("pr_unknown", "PR desconhecida")]);
+  if (!repo) return failWith(input, "blocked", [reason("repo_unknown", "configuração do repositório indisponível")]);
+  if (!policy) return failWith(input, "blocked", [reason("policy_unavailable", "política de merge indisponível")]);
   if (protection.status === "unknown") {
-    return fail("blocked", [
+    return failWith(input, "blocked", [
       reason("protection_unknown", `não consegui ler a proteção da branch: ${protection.error}`),
     ]);
   }
-  if (pr.state === "MERGED") return fail("already_merged", [reason("pr_merged", "PR já integrada")]);
-  if (pr.state !== "OPEN") return fail("blocked", [reason("pr_not_open", `PR está ${pr.state}`)]);
+  if (pr.state === "MERGED") return failWith(input, "already_merged", [reason("pr_merged", "PR já integrada")]);
+  if (pr.state !== "OPEN") return failWith(input, "blocked", [reason("pr_not_open", `PR está ${pr.state}`)]);
   if (pr.head_sha !== expected_head_sha) {
-    return fail("blocked", [reason("head_divergente", "head atual difere do SHA avaliado: revalidar")]);
+    return failWith(input, "blocked", [reason("head_divergente", "head atual difere do SHA avaliado: revalidar")]);
   }
+  return { ...input, pr, repo, policy };
+}
 
+function reviewFor(input: ReadyInput): ReviewState {
+  if (input.review !== undefined) return verdictState(input.review, input.pr);
+  return reviewState(input.pr, input.reviewer ?? null);
+}
+
+function hardBlockers(pr: ReadyInput["pr"], repo: ReadyInput["repo"], review: ReviewState): IntegrationReason[] {
   const hard: IntegrationReason[] = [];
   if (pr.is_draft) hard.push(reason("draft", "PR em draft"));
   if (pr.base_ref !== repo.default_branch) {
@@ -182,13 +199,15 @@ export function decideIntegration(input: IntegrationInput): IntegrationResult {
     hard.push(reason("not_mergeable", `mergeable ${pr.mergeable}, mergeStateStatus ${pr.merge_state_status}`));
   }
   hard.push(...checkReasons(pr));
-  const review = input.review !== undefined ? verdictState(input.review, pr) : reviewState(pr, reviewer ?? null);
   if (review.kind === "rejected") hard.push(reason("review_rejected", review.message));
-  if (hard.length > 0) return fail("blocked", hard);
+  return hard;
+}
 
-  const gate = evaluateMergeGate({
-    policy,
-    ticket,
+function gateOf(input: ReadyInput, review: ReviewState): ReturnType<typeof evaluateMergeGate> {
+  const { pr } = input;
+  return evaluateMergeGate({
+    policy: input.policy,
+    ticket: input.ticket,
     pr: {
       repo: pr.repo,
       number: pr.number,
@@ -204,15 +223,10 @@ export function decideIntegration(input: IntegrationInput): IntegrationResult {
       assessment: input.review?.assessment ?? null,
     },
   });
-  const risk = gate.risk;
-  if (gate.decision === "blocked") return fail("blocked", gate.reasons, { risk });
-  const reviewReasons = review.kind !== "approved" ? [reason("review_unverified", review.message)] : [];
-  if (gate.decision === "manual_approval") {
-    return fail("manual_approval", [...reviewReasons, ...gate.reasons], { risk });
-  }
-  if (review.kind !== "approved")
-    return fail("manual_approval", [reason("review_unverified", review.message)], { risk });
+}
 
+function setupSteps(input: ReadyInput): string[] {
+  const { pr, repo, protection } = input;
   const setup: string[] = [];
   if (!repo.allow_auto_merge) setup.push(SETUP_AUTO_MERGE(pr.repo));
   if (protection.status === "unprotected") setup.push(SETUP_PROTECTION(repo.default_branch));
@@ -220,30 +234,69 @@ export function decideIntegration(input: IntegrationInput): IntegrationResult {
     const missing = REQUIRED_CHECKS.filter((c) => !protection.required_contexts.includes(c));
     if (missing.length > 0) setup.push(SETUP_PROTECTION(repo.default_branch));
   }
+  return setup;
+}
+
+function mergeArgs(pr: ReadyInput["pr"]): string[] {
+  return [
+    "pr",
+    "merge",
+    String(pr.number),
+    "--repo",
+    pr.repo,
+    "--auto",
+    "--squash",
+    "--match-head-commit",
+    pr.head_sha,
+  ];
+}
+
+function afterGate(
+  input: ReadyInput,
+  gate: ReturnType<typeof evaluateMergeGate>,
+  review: ReviewState,
+): IntegrationResult {
+  const risk = gate.risk;
+  const reviewReasons = review.kind !== "approved" ? [reason("review_unverified", review.message)] : [];
+  if (gate.decision === "manual_approval") {
+    return failWith(input, "manual_approval", [...reviewReasons, ...gate.reasons], { risk });
+  }
+  if (review.kind !== "approved") {
+    return failWith(input, "manual_approval", [reason("review_unverified", review.message)], { risk });
+  }
+  const setup = setupSteps(input);
   if (setup.length > 0) {
-    return fail("setup_required", [reason("setup_required", "configuração do GitHub necessária antes do auto-merge")], {
+    return failWith(
+      input,
+      "setup_required",
+      [reason("setup_required", "configuração do GitHub necessária antes do auto-merge")],
+      {
+        risk,
+        setup_steps: setup,
+      },
+    );
+  }
+  if (input.pr.auto_merge_enabled) {
+    return failWith(input, "already_requested", [reason("auto_merge_enabled", "auto-merge já ativo para este head")], {
       risk,
-      setup_steps: setup,
     });
   }
+  return failWith(input, "merge_requested", gate.reasons, { risk, merge_args: mergeArgs(input.pr) });
+}
 
-  if (pr.auto_merge_enabled) {
-    return fail("already_requested", [reason("auto_merge_enabled", "auto-merge já ativo para este head")], { risk });
-  }
-  return fail("merge_requested", gate.reasons, {
-    risk,
-    merge_args: [
-      "pr",
-      "merge",
-      String(pr.number),
-      "--repo",
-      pr.repo,
-      "--auto",
-      "--squash",
-      "--match-head-commit",
-      pr.head_sha,
-    ],
-  });
+function decideReady(input: ReadyInput): IntegrationResult {
+  const review = reviewFor(input);
+  const hard = hardBlockers(input.pr, input.repo, review);
+  if (hard.length > 0) return failWith(input, "blocked", hard);
+  const gate = gateOf(input, review);
+  if (gate.decision === "blocked") return failWith(input, "blocked", gate.reasons, { risk: gate.risk });
+  return afterGate(input, gate, review);
+}
+
+export function decideIntegration(input: IntegrationInput): IntegrationResult {
+  const ready = prepare(input);
+  if ("decision" in ready) return ready;
+  return decideReady(ready);
 }
 
 interface IntegrationRecord {

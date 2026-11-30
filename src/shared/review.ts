@@ -220,59 +220,81 @@ function parseFindings(v: unknown): ReviewFinding[] {
   });
 }
 
+function shapeProblem(obj: Record<string, unknown>, headSha: string): string | null {
+  if (obj.schema_version !== REVIEW_SCHEMA_VERSION) return "schema_version não suportado";
+  if (!(VERDICTS as readonly unknown[]).includes(obj.verdict)) return "verdict fora do enum";
+  if (obj.reviewed_sha !== headSha) return "reviewed_sha diferente do head_sha pedido";
+  return null;
+}
+
+interface ReviewParts {
+  criteria: CriterionResult[];
+  findings: ReviewFinding[];
+  risk: RiskAssessment;
+  requires_human_judgment: boolean;
+  scope_drift: boolean;
+}
+
+function parseParts(obj: Record<string, unknown>): ReviewParts {
+  const criteria = parseCriteria(obj.criteria);
+  const findings = parseFindings(obj.findings);
+  const risk = parseRisk(obj.risk_assessment);
+  if (typeof obj.requires_human_judgment !== "boolean") throw new Error("requires_human_judgment precisa ser booleano");
+  if (typeof obj.scope_drift !== "boolean") throw new Error("scope_drift precisa ser booleano");
+  return {
+    criteria,
+    findings,
+    risk,
+    requires_human_judgment: obj.requires_human_judgment,
+    scope_drift: obj.scope_drift,
+  };
+}
+
+function approveProblem(truncated: boolean, parts: ReviewParts): string | null {
+  if (truncated) return "diff truncado: approve não é aceito";
+  if (parts.criteria.length === 0) return "approve sem critérios verificados";
+  if (parts.criteria.some((c) => c.status !== "pass")) return "approve com critério não aprovado";
+  if (parts.findings.some((f) => f.blocking)) return "approve com achado bloqueante";
+  return null;
+}
+
 export function parseReviewOutput(
   raw: string,
   ctx: { head_sha: string; truncated: boolean },
   runId: string,
 ): ReviewResult {
+  const fail = (message: string) => invalid(ctx.head_sha, runId, message);
   let obj: unknown;
   try {
     obj = extractObject(raw);
   } catch (e) {
-    return invalid(ctx.head_sha, runId, `saída inválida: ${(e as Error).message}`);
+    return fail(`saída inválida: ${(e as Error).message}`);
   }
-  if (!isObj(obj)) return invalid(ctx.head_sha, runId, "saída não é objeto");
-  if (obj.schema_version !== REVIEW_SCHEMA_VERSION) return invalid(ctx.head_sha, runId, "schema_version não suportado");
-  if (!(VERDICTS as readonly unknown[]).includes(obj.verdict))
-    return invalid(ctx.head_sha, runId, "verdict fora do enum");
-  if (obj.reviewed_sha !== ctx.head_sha)
-    return invalid(ctx.head_sha, runId, "reviewed_sha diferente do head_sha pedido");
-
-  let criteria: CriterionResult[];
-  let findings: ReviewFinding[];
-  let risk: RiskAssessment;
+  if (!isObj(obj)) return fail("saída não é objeto");
+  const shape = shapeProblem(obj, ctx.head_sha);
+  if (shape) return fail(shape);
+  let parts: ReviewParts;
   try {
-    criteria = parseCriteria(obj.criteria);
-    findings = parseFindings(obj.findings);
-    risk = parseRisk(obj.risk_assessment);
-    if (typeof obj.requires_human_judgment !== "boolean")
-      throw new Error("requires_human_judgment precisa ser booleano");
-    if (typeof obj.scope_drift !== "boolean") throw new Error("scope_drift precisa ser booleano");
+    parts = parseParts(obj);
   } catch (e) {
-    return invalid(ctx.head_sha, runId, (e as Error).message);
+    return fail((e as Error).message);
   }
+  const verdict = obj.verdict as ReviewVerdict;
+  const approve = verdict === "approve" ? approveProblem(ctx.truncated, parts) : null;
+  if (approve) return fail(approve);
   const suggestions =
     Array.isArray(obj.suggestions) && obj.suggestions.every((s) => typeof s === "string") ? obj.suggestions : [];
-
-  const verdict = obj.verdict as ReviewVerdict;
-  if (verdict === "approve") {
-    if (ctx.truncated) return invalid(ctx.head_sha, runId, "diff truncado: approve não é aceito");
-    if (criteria.length === 0) return invalid(ctx.head_sha, runId, "approve sem critérios verificados");
-    if (criteria.some((c) => c.status !== "pass"))
-      return invalid(ctx.head_sha, runId, "approve com critério não aprovado");
-    if (findings.some((f) => f.blocking)) return invalid(ctx.head_sha, runId, "approve com achado bloqueante");
-  }
   return {
     schema_version: REVIEW_SCHEMA_VERSION,
     verdict,
     reviewed_sha: ctx.head_sha,
     review_run_id: runId,
-    criteria,
-    findings,
+    criteria: parts.criteria,
+    findings: parts.findings,
     suggestions,
-    risk_assessment: risk,
-    requires_human_judgment: obj.requires_human_judgment,
-    scope_drift: obj.scope_drift,
+    risk_assessment: parts.risk,
+    requires_human_judgment: parts.requires_human_judgment,
+    scope_drift: parts.scope_drift,
     reason: null,
   };
 }

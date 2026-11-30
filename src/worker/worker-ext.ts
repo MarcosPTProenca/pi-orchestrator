@@ -5,7 +5,19 @@ import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type {
+  AgentBeforeSettleEvent,
+  AgentBeforeSettleEventResult,
+  AgentEndEvent,
+  AgentSettledEvent,
+  AgentStartEvent,
+  BeforeAgentStartEvent,
+  ExtensionAPI,
+  ExtensionContext,
+  SessionStartEvent,
+  ToolCallEvent,
+  ToolResultEvent,
+} from "@earendil-works/pi-coding-agent";
 import { REPORT_STATUSES, validateReport } from "../shared/contract.ts";
 import { appendAsk, askRefusal, ASK_KINDS, readAsks } from "../shared/ask.ts";
 import { fallbackReportFor, lastModelError } from "./fallback.ts";
@@ -299,7 +311,63 @@ function briefInHistory(ctx: unknown, sha256: string): boolean {
 
 export default function workerExtension(pi: ExtensionAPI): void {
   if (process.env.PI_ORCH_ROLE !== "worker") return;
-  pi.on("tool_call", (event) => {
+  new WorkerRuntime(pi).wire();
+}
+
+class WorkerRuntime {
+  private readonly pi: ExtensionAPI;
+  private reminded = false;
+  private deferredNoReport = false;
+  private deferredInvalidReason: string | null = null;
+  private deferredMessages: unknown[] | null = null;
+  private readonly taskId = process.env.PI_ORCH_TASK_ID;
+  private readonly taskDir = process.env.PI_ORCH_TASK_DIR;
+  private async finish(messages: unknown[], invalidReason: string | null): Promise<void> {
+    const file = join(this.taskDir!, "report.json");
+    if (!existsSync(file)) {
+      const report = {
+        ...fallbackReportFor(this.taskId!, messages, new Date().toISOString(), invalidReason),
+        released_tools: releasedToolsFromPolicy(),
+      };
+      writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
+      renameSync(`${file}.tmp`, file);
+    }
+    this.deferredNoReport = false;
+    this.deferredInvalidReason = null;
+    this.deferredMessages = null;
+    const url = process.env.PI_ORCH_HOOK_URL;
+    const token = process.env.PI_ORCH_HOOK_TOKEN;
+    if (url && token) await postToHook(url, token, this.taskId!);
+  }
+  private usageFile!: string;
+  private readUsage(): UsageState {
+    try {
+      if (existsSync(this.usageFile)) return JSON.parse(readFileSync(this.usageFile, "utf8")) as UsageState;
+    } catch {}
+    return { total: newUsage(), counted: [] };
+  }
+  private writeUsage(state: UsageState): void {
+    writeFileSync(`${this.usageFile}.tmp`, JSON.stringify(state));
+    renameSync(`${this.usageFile}.tmp`, this.usageFile);
+  }
+  private syncWarm(entries: unknown[]): void {
+    const prev = this.readUsage();
+    const warm = addCacheWarmUsage(prev, entries);
+    this.writeUsage({ ...prev, warm: warm.warm, warmIds: warm.warmIds });
+  }
+  private stallFired = false;
+  private askPending = false;
+  private stallRetries = 0;
+  private stallRetryPending = false;
+  private abortTurn: (() => void) | null = null;
+  private readonly watchdog = new StallWatchdog({
+    idleMs: STALL_IDLE_MS,
+    onStall: () => {
+      this.stallFired = true;
+      this.abortTurn?.();
+    },
+  });
+  private onToolCall(event: ToolCallEvent) {
     // keep: motivos específicos vêm antes do gate genérico de ferramentas, que daria só a lista de permitidas.
     if (event.toolName === "AskUserQuestion") return { block: true, reason: ASK_BLOCK_REASON };
     if (event.toolName === "subagent" && (event as { input?: { agent?: unknown } }).input?.agent === "pr-reviewer")
@@ -322,16 +390,12 @@ export default function workerExtension(pi: ExtensionAPI): void {
       return reason ? { block: true, reason } : undefined;
     }
     return undefined;
-  });
-  let reminded = false;
-  let deferredNoReport = false;
-  let deferredInvalidReason: string | null = null;
-  let deferredMessages: unknown[] | null = null;
-  pi.on("agent_before_settle", (event) =>
-    asPromise(() => {
-      if (!deferredNoReport || reminded) return;
-      reminded = true;
-      deferredNoReport = false;
+  }
+  private onAgentBeforeSettle(event: AgentBeforeSettleEvent): Promise<AgentBeforeSettleEventResult | undefined> {
+    return asPromise(() => {
+      if (!this.deferredNoReport || this.reminded) return;
+      this.reminded = true;
+      this.deferredNoReport = false;
       return {
         entries: [
           ...event.entries,
@@ -339,131 +403,82 @@ export default function workerExtension(pi: ExtensionAPI): void {
         ],
         continue: true,
       };
-    }),
-  );
-  pi.registerEntryRenderer(BRIEF_ENTRY, (entry) => {
-    const text = (entry.data as { content?: string } | undefined)?.content ?? "";
-    return { render: () => text.split("\n"), invalidate: () => {} };
-  });
-  pi.on("before_agent_start", (event, ctx) => {
-    const briefPath = join(taskDir as string, "brief.md");
+    });
+  }
+  private onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
+    const briefPath = join(this.taskDir!, "brief.md");
     if (!existsSync(briefPath))
       throw new Error(`brief.md ausente na pasta da tarefa (${briefPath}); o worker não inicia sem o pedido original.`);
     const brief = readFileSync(briefPath, "utf8");
     const content = maskSecrets(brief);
     const sha256 = createHash("sha256").update(brief).digest("hex");
-    if (!briefInHistory(ctx, sha256)) pi.appendEntry(BRIEF_ENTRY, { sha256, task_id: taskId, content });
+    if (!briefInHistory(ctx, sha256)) this.pi.appendEntry(BRIEF_ENTRY, { sha256, task_id: this.taskId!, content });
     const base = event.systemPrompt;
     const withPreamble = base.includes(WORKER_PREAMBLE) ? base : `${base}\n\n${WORKER_PREAMBLE}`;
-    if (hasTicket(taskDir)) prepareTicket(taskDir, process.cwd());
+    if (hasTicket(this.taskDir)) prepareTicket(this.taskDir, process.cwd());
     const withProtocol =
-      hasTicket(taskDir) && !withPreamble.includes(PLAN_PROTOCOL)
+      hasTicket(this.taskDir) && !withPreamble.includes(PLAN_PROTOCOL)
         ? `${withPreamble}\n\n${PLAN_PROTOCOL}`
         : withPreamble;
-    const note = hasTicket(taskDir) ? publishNoteFor(taskDir, process.cwd()) : null;
+    const note = hasTicket(this.taskDir) ? publishNoteFor(this.taskDir, process.cwd()) : null;
     const withNote = note && !withProtocol.includes(PUBLISH_NOTE_MARK) ? `${withProtocol}\n\n${note}` : withProtocol;
     return { systemPrompt: withNote };
-  });
-  const taskId = process.env.PI_ORCH_TASK_ID;
-  const taskDir = process.env.PI_ORCH_TASK_DIR;
-  if (!taskId || !taskDir) return;
-
-  pi.on("tool_result", (event) => {
+  }
+  private onToolResult(event: ToolResultEvent): void {
     if (event.toolName !== "bash") return;
+    const result = this.readBashResult(event);
+    this.recordBashResult(result);
+  }
+
+  private readBashResult(event: ToolResultEvent): { command: string; exit: number | null; text: string } {
     const raw = (event.input as { command?: unknown }).command;
     const command = typeof raw === "string" ? raw : "";
     const structured = (event as { structuredContent?: { exit_code?: unknown } }).structuredContent;
     const details = event.details as { exit_code?: unknown } | undefined;
-    const exit = structured?.exit_code ?? details?.exit_code;
-    const text = event.content.map((c) => (c.type === "text" ? c.text : "")).join("\n");
-    appendCommand(taskDir, {
-      command: maskSecrets(command),
-      exit_code: typeof exit === "number" ? exit : null,
+    const exitValue = structured?.exit_code ?? details?.exit_code;
+    const text = event.content.map((content) => (content.type === "text" ? content.text : "")).join("\n");
+    return { command, exit: typeof exitValue === "number" ? exitValue : null, text };
+  }
+
+  private recordBashResult(result: { command: string; exit: number | null; text: string }): void {
+    appendCommand(this.taskDir!, {
+      command: maskSecrets(result.command),
+      exit_code: result.exit,
       at: new Date().toISOString(),
-      excerpt: maskSecrets(text.split("\n").slice(-15).join("\n")),
+      excerpt: maskSecrets(result.text.split("\n").slice(-15).join("\n")),
     });
-    const ticket = hasTicket(taskDir) ? safeTicket(taskDir) : null;
+    this.syncPublishForCommand(result.command, result.text);
+  }
+
+  private syncPublishForCommand(command: string, text: string): void {
+    const ticket = hasTicket(this.taskDir) ? safeTicket(this.taskDir) : null;
     if (ticket && publishActionsIn(command).length > 0) {
-      syncPublish(taskDir, ticket, process.cwd(), PR_URL_RE.exec(text)?.[0] ?? null);
+      syncPublish(this.taskDir!, ticket, process.cwd(), PR_URL_RE.exec(text)?.[0] ?? null);
     }
-  });
-
-  pi.on("session_start", (_event, ctx) => {
+  }
+  private onSessionStart(_event: SessionStartEvent, ctx: ExtensionContext) {
     const file = ctx.sessionManager.getSessionFile();
-    if (file) writeFileSync(join(taskDir, SESSION_POINTER), file);
-  });
-
-  const finish = async (messages: unknown[], invalidReason: string | null): Promise<void> => {
-    const file = join(taskDir, "report.json");
-    if (!existsSync(file)) {
-      const report = {
-        ...fallbackReportFor(taskId, messages, new Date().toISOString(), invalidReason),
-        released_tools: releasedToolsFromPolicy(),
-      };
-      writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
-      renameSync(`${file}.tmp`, file);
-    }
-    deferredNoReport = false;
-    deferredInvalidReason = null;
-    deferredMessages = null;
-    const url = process.env.PI_ORCH_HOOK_URL;
-    const token = process.env.PI_ORCH_HOOK_TOKEN;
-    if (url && token) await postToHook(url, token, taskId);
-  };
-
-  pi.on("agent_settled", async (_event, ctx) => {
-    syncWarm(ctx.sessionManager.getEntries());
-    if (stallRetryPending) {
+    if (file) writeFileSync(join(this.taskDir!, SESSION_POINTER), file);
+  }
+  private async onAgentSettled(_event: AgentSettledEvent, ctx: ExtensionContext) {
+    this.syncWarm(ctx.sessionManager.getEntries());
+    if (this.stallRetryPending) {
       // keep: agent_end ainda vê o agente processando; a retomada só entra com o agente ocioso.
-      stallRetryPending = false;
-      pi.sendUserMessage(STALL_RETRY_PROMPT);
+      this.stallRetryPending = false;
+      this.pi.sendUserMessage(STALL_RETRY_PROMPT);
       return;
     }
-    if (deferredMessages === null) return;
-    await finish(deferredMessages, deferredInvalidReason);
-  });
-
-  const usageFile = join(taskDir, "usage.json");
-  const readUsage = (): UsageState => {
-    try {
-      if (existsSync(usageFile)) return JSON.parse(readFileSync(usageFile, "utf8")) as UsageState;
-    } catch {}
-    return { total: newUsage(), counted: [] };
-  };
-  const writeUsage = (state: UsageState): void => {
-    writeFileSync(`${usageFile}.tmp`, JSON.stringify(state));
-    renameSync(`${usageFile}.tmp`, usageFile);
-  };
-  const syncWarm = (entries: unknown[]): void => {
-    const prev = readUsage();
-    const warm = addCacheWarmUsage(prev, entries);
-    writeUsage({ ...prev, warm: warm.warm, warmIds: warm.warmIds });
-  };
-
-  let stallFired = false;
-  let askPending = false;
-  let stallRetries = 0;
-  let stallRetryPending = false;
-  let abortTurn: (() => void) | null = null;
-  const watchdog = new StallWatchdog({
-    idleMs: STALL_IDLE_MS,
-    onStall: () => {
-      stallFired = true;
-      abortTurn?.();
-    },
-  });
-  pi.on("agent_start", (_event, ctx) => {
-    askPending = false;
-    abortTurn = () => ctx.abort();
-    watchdog.start();
-  });
-  pi.on("message_update", () => watchdog.progress());
-  pi.on("tool_execution_start", () => watchdog.pause());
-  pi.on("tool_execution_end", () => watchdog.start());
-
-  pi.on("agent_end", async (event, ctx) => {
-    watchdog.pause();
-    const prev = readUsage();
+    if (this.deferredMessages === null) return;
+    await this.finish(this.deferredMessages, this.deferredInvalidReason);
+  }
+  private onAgentStart(_event: AgentStartEvent, ctx: ExtensionContext) {
+    this.askPending = false;
+    this.abortTurn = () => ctx.abort();
+    this.watchdog.start();
+  }
+  private async onAgentEnd(event: AgentEndEvent, ctx: ExtensionContext) {
+    this.watchdog.pause();
+    const prev = this.readUsage();
     const turns = turnsFromState(prev);
     const acc = addNewUsage(
       prev.total,
@@ -472,180 +487,205 @@ export default function workerExtension(pi: ExtensionAPI): void {
       turns ?? [],
     );
     const warm = addCacheWarmUsage(prev, ctx.sessionManager.getEntries());
-    writeUsage({ ...acc, turns: turns === null ? undefined : acc.turns, warm: warm.warm, warmIds: warm.warmIds });
-    if (stallFired) {
-      stallFired = false;
-      if (stallRetries < STALL_MAX_RETRIES) {
-        stallRetries++;
-        appendFileSync(join(taskDir, "stall.log"), `${new Date().toISOString()} stall abort retry=${stallRetries}\n`);
-        stallRetryPending = true;
+    this.writeUsage({ ...acc, turns: turns === null ? undefined : acc.turns, warm: warm.warm, warmIds: warm.warmIds });
+    if (this.stallFired) {
+      this.stallFired = false;
+      if (this.stallRetries < STALL_MAX_RETRIES) {
+        this.stallRetries++;
+        appendFileSync(
+          join(this.taskDir!, "stall.log"),
+          `${new Date().toISOString()} stall abort retry=${this.stallRetries}\n`,
+        );
+        this.stallRetryPending = true;
         return;
       }
       appendFileSync(
-        join(taskDir, "stall.log"),
-        `${new Date().toISOString()} stall abort exhausted retries=${stallRetries}\n`,
+        join(this.taskDir!, "stall.log"),
+        `${new Date().toISOString()} stall abort exhausted retries=${this.stallRetries}\n`,
       );
     }
 
     // keep: pergunta operacional pendente encerra o turno sem relatório; não há lembrete nem fallback até a resposta.
-    if (askPending && !existsSync(join(taskDir, "report.json"))) return;
-    const file = join(taskDir, "report.json");
-    if (hasTicket(taskDir)) writeEvidenceFor(taskDir, process.cwd(), ctx.sessionManager.getEntries());
-    let invalidReason: string | null = deferredInvalidReason;
+    if (this.askPending && !existsSync(join(this.taskDir!, "report.json"))) return;
+    const file = join(this.taskDir!, "report.json");
+    if (hasTicket(this.taskDir)) writeEvidenceFor(this.taskDir, process.cwd(), ctx.sessionManager.getEntries());
+    let invalidReason: string | null = this.deferredInvalidReason;
     if (existsSync(file)) {
       try {
-        validateReport(JSON.parse(readFileSync(file, "utf8")), taskId);
+        validateReport(JSON.parse(readFileSync(file, "utf8")), this.taskId!);
       } catch (err) {
         invalidReason = err instanceof Error ? err.message : String(err);
-        renameSync(file, join(taskDir, `report-invalid-${Date.now()}.json`));
+        renameSync(file, join(this.taskDir!, `report-invalid-${Date.now()}.json`));
       }
     }
     const messages = (event as { messages?: unknown[] }).messages ?? [];
-    if (!existsSync(file) && !reminded && lastModelError(messages) === null) {
-      deferredNoReport = true;
-      deferredInvalidReason = invalidReason;
-      deferredMessages = messages;
+    if (!existsSync(file) && !this.reminded && lastModelError(messages) === null) {
+      this.deferredNoReport = true;
+      this.deferredInvalidReason = invalidReason;
+      this.deferredMessages = messages;
       return;
     }
-    await finish(messages, invalidReason);
-  });
-
-  pi.registerTool({
-    name: "orch_mark_tdd",
-    label: "orch mark tdd",
-    description:
-      "Marca o comando bash mais recente como red (teste falhou antes da correção) ou green (teste passou depois) de um test seam do plano. O exit code é registrado pela ferramenta, não informado por você.",
-    parameters: {
-      type: "object",
-      properties: {
-        seam: { type: "string" },
-        phase: { type: "string", enum: ["red", "green"] },
-      },
-      required: ["seam", "phase"],
-      additionalProperties: false,
-    },
-    execute(_toolCallId: string, params: Record<string, unknown>) {
-      const index = readEvidenceLog(taskDir).commands.length - 1;
-      if (index < 0) {
-        return Promise.resolve({
-          content: [{ type: "text" as const, text: "Nenhum comando bash registrado: rode o teste antes de marcar." }],
-          details: {},
-        });
-      }
-      const seam = String(params.seam);
-      const phase = params.phase as "red" | "green";
-      appendMark(taskDir, { seam, phase, command_index: index });
-      const exit = readEvidenceLog(taskDir).commands[index].exit_code;
+    await this.finish(messages, invalidReason);
+  }
+  private executeOrchMarkTdd(_toolCallId: string, params: Record<string, unknown>) {
+    const index = readEvidenceLog(this.taskDir!).commands.length - 1;
+    if (index < 0) {
       return Promise.resolve({
-        content: [
-          { type: "text" as const, text: `Marca registrada: ${seam} ${phase} no comando ${index} (exit ${exit}).` },
-        ],
+        content: [{ type: "text" as const, text: "Nenhum comando bash registrado: rode o teste antes de marcar." }],
         details: {},
       });
-    },
-  });
-
-  pi.registerTool({
-    name: "orch_submit_plan",
-    label: "orch submit plan",
-    description:
-      "Registra o plano antes de editar. Envie problema, diagnóstico arquivo:linha, abordagem, alternativa rejeitada, test seams, etapas com checks específicos e cobertura de cada critério do ticket. Identidade e SHAs são preenchidos pelo worker. Em caso de recusa, corrija os itens listados e reenvie.",
-    parameters: {
-      type: "object",
-      properties: {
-        plan: {
-          ...IMPLEMENTATION_PLAN_SCHEMA,
-          description:
-            "Plano completo conforme o formato indicado; task_id, tentativa e SHAs são preenchidos pelo worker.",
+    }
+    const seam = String(params.seam);
+    const phase = params.phase as "red" | "green";
+    appendMark(this.taskDir!, { seam, phase, command_index: index });
+    const exit = readEvidenceLog(this.taskDir!).commands[index].exit_code;
+    return Promise.resolve({
+      content: [
+        { type: "text" as const, text: `Marca registrada: ${seam} ${phase} no comando ${index} (exit ${exit}).` },
+      ],
+      details: {},
+    });
+  }
+  private executeOrchSubmitPlan(_toolCallId: string, params: Record<string, unknown>) {
+    const text = submitPlan(this.taskDir!, params.plan, process.cwd());
+    return Promise.resolve({ content: [{ type: "text" as const, text }], details: {} });
+  }
+  private executeOrchAsk(_toolCallId: string, params: Record<string, unknown>) {
+    const kind = String(params.kind);
+    const question = typeof params.question === "string" ? params.question.trim() : "";
+    const refusal =
+      question === "" ? "pergunta vazia: nada foi enviado." : askRefusal(kind, readAsks(this.taskDir!).length);
+    if (refusal) return Promise.resolve({ content: [{ type: "text" as const, text: refusal }], details: {} });
+    appendAsk(this.taskDir!, {
+      id: randomBytes(8).toString("hex"),
+      kind,
+      question,
+      context: typeof params.context === "string" ? params.context : "",
+      asked_at: new Date().toISOString(),
+    });
+    this.askPending = true;
+    const text =
+      "Pergunta enviada ao orquestrador. Encerre o turno agora, sem chamar orch_report: a resposta chega como nova mensagem e a tarefa continua.";
+    return Promise.resolve({ content: [{ type: "text" as const, text }], details: {} });
+  }
+  private executeOrchReport(_toolCallId: string, params: Record<string, unknown>) {
+    return asPromise(() => {
+      const report = validateReport(
+        {
+          ...params,
+          task_id: this.taskId!,
+          reported_at: new Date().toISOString(),
+          released_tools: releasedToolsFromPolicy(),
         },
-      },
-      required: ["plan"],
-      additionalProperties: false,
-    },
-    execute(_toolCallId: string, params: Record<string, unknown>) {
-      const text = submitPlan(taskDir, params.plan, process.cwd());
-      return Promise.resolve({ content: [{ type: "text" as const, text }], details: {} });
-    },
-  });
-
-  pi.registerTool({
-    name: "orch_ask",
-    label: "orch ask",
-    description:
-      "Envia ao orquestrador uma dúvida operacional dentro do escopo aprovado, sem bloquear a tarefa. Depois da chamada, encerre o turno sem orch_report: a resposta chega como nova mensagem e a tarefa continua. Dúvida de produto, arquitetura ou escopo: use orch_report com status blocked.",
-    parameters: {
-      type: "object",
-      properties: {
-        kind: { type: "string", enum: [...ASK_KINDS] },
-        question: { type: "string", description: "A pergunta, em uma frase." },
-        context: { type: "string", description: "O que você já verificou e por que a dúvida importa." },
-      },
-      required: ["kind", "question"],
-      additionalProperties: false,
-    },
-    execute(_toolCallId: string, params: Record<string, unknown>) {
-      const kind = String(params.kind);
-      const question = typeof params.question === "string" ? params.question.trim() : "";
-      const refusal =
-        question === "" ? "pergunta vazia: nada foi enviado." : askRefusal(kind, readAsks(taskDir).length);
-      if (refusal) return Promise.resolve({ content: [{ type: "text" as const, text: refusal }], details: {} });
-      appendAsk(taskDir, {
-        id: randomBytes(8).toString("hex"),
-        kind,
-        question,
-        context: typeof params.context === "string" ? params.context : "",
-        asked_at: new Date().toISOString(),
-      });
-      askPending = true;
-      const text =
-        "Pergunta enviada ao orquestrador. Encerre o turno agora, sem chamar orch_report: a resposta chega como nova mensagem e a tarefa continua.";
-      return Promise.resolve({ content: [{ type: "text" as const, text }], details: {} });
-    },
-  });
-
-  pi.registerTool({
-    name: "orch_report",
-    label: "orch report",
-    description:
-      "Registra uma vez o resultado final para o orquestrador. done significa concluído; failed, falha; blocked exige question curta quando depende de decisão humana. Inclua evidências e URLs em artifacts.",
-    parameters: {
-      type: "object",
-      properties: {
-        status: {
-          type: "string",
-          enum: [...REPORT_STATUSES],
-          description: "done, failed ou blocked; use blocked quando aguarda decisão.",
+        this.taskId!,
+      );
+      const file = join(this.taskDir!, "report.json");
+      writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
+      renameSync(`${file}.tmp`, file);
+      return {
+        content: [{ type: "text" as const, text: `Relatório registrado (${report.status}).` }],
+        details: report,
+      };
+    });
+  }
+  constructor(pi: ExtensionAPI) {
+    this.pi = pi;
+  }
+  wire(): void {
+    this.pi.on("tool_call", (event) => this.onToolCall(event));
+    this.pi.on("agent_before_settle", (event) => this.onAgentBeforeSettle(event));
+    this.pi.registerEntryRenderer(BRIEF_ENTRY, (entry) => {
+      const text = (entry.data as { content?: string } | undefined)?.content ?? "";
+      return { render: () => text.split("\n"), invalidate: () => {} };
+    });
+    this.pi.on("before_agent_start", (event, ctx) => this.onBeforeAgentStart(event, ctx));
+    if (!this.taskId! || !this.taskDir!) return;
+    this.pi.on("tool_result", (event) => this.onToolResult(event));
+    this.pi.on("session_start", (_event, ctx) => this.onSessionStart(_event, ctx));
+    this.pi.on("agent_settled", (_event, ctx) => this.onAgentSettled(_event, ctx));
+    this.usageFile = join(this.taskDir, "usage.json");
+    this.pi.on("agent_start", (_event, ctx) => this.onAgentStart(_event, ctx));
+    this.pi.on("message_update", () => this.watchdog.progress());
+    this.pi.on("tool_execution_start", () => this.watchdog.pause());
+    this.pi.on("tool_execution_end", () => this.watchdog.start());
+    this.pi.on("agent_end", (event, ctx) => this.onAgentEnd(event, ctx));
+    this.pi.registerTool({
+      name: "orch_mark_tdd",
+      label: "orch mark tdd",
+      description:
+        "Marca o comando bash mais recente como red (teste falhou antes da correção) ou green (teste passou depois) de um test seam do plano. O exit code é registrado pela ferramenta, não informado por você.",
+      parameters: {
+        type: "object",
+        properties: {
+          seam: { type: "string" },
+          phase: { type: "string", enum: ["red", "green"] },
         },
-        result: { type: "string", description: "Resumo objetivo do trabalho e pendências." },
-        question: { type: "string", description: "Pergunta necessária para desbloquear; use com status blocked." },
-        artifacts: {
-          type: "array",
-          items: { type: "string" },
-          description: "URLs ou caminhos de evidências relevantes.",
-        },
+        required: ["seam", "phase"],
+        additionalProperties: false,
       },
-      required: ["status", "result"],
-      additionalProperties: false,
-    },
-    execute(_toolCallId: string, params: Record<string, unknown>) {
-      return asPromise(() => {
-        const report = validateReport(
-          {
-            ...params,
-            task_id: taskId,
-            reported_at: new Date().toISOString(),
-            released_tools: releasedToolsFromPolicy(),
+      execute: (_toolCallId, params) => this.executeOrchMarkTdd(_toolCallId, params),
+    });
+    this.pi.registerTool({
+      name: "orch_submit_plan",
+      label: "orch submit plan",
+      description:
+        "Registra o plano antes de editar. Envie problema, diagnóstico arquivo:linha, abordagem, alternativa rejeitada, test seams, etapas com checks específicos e cobertura de cada critério do ticket. Identidade e SHAs são preenchidos pelo worker. Em caso de recusa, corrija os itens listados e reenvie.",
+      parameters: {
+        type: "object",
+        properties: {
+          plan: {
+            ...IMPLEMENTATION_PLAN_SCHEMA,
+            description:
+              "Plano completo conforme o formato indicado; task_id, tentativa e SHAs são preenchidos pelo worker.",
           },
-          taskId,
-        );
-        const file = join(taskDir, "report.json");
-        writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
-        renameSync(`${file}.tmp`, file);
-        return {
-          content: [{ type: "text" as const, text: `Relatório registrado (${report.status}).` }],
-          details: report,
-        };
-      });
-    },
-  });
+        },
+        required: ["plan"],
+        additionalProperties: false,
+      },
+      execute: (_toolCallId, params) => this.executeOrchSubmitPlan(_toolCallId, params),
+    });
+    this.pi.registerTool({
+      name: "orch_ask",
+      label: "orch ask",
+      description:
+        "Envia ao orquestrador uma dúvida operacional dentro do escopo aprovado, sem bloquear a tarefa. Depois da chamada, encerre o turno sem orch_report: a resposta chega como nova mensagem e a tarefa continua. Dúvida de produto, arquitetura ou escopo: use orch_report com status blocked.",
+      parameters: {
+        type: "object",
+        properties: {
+          kind: { type: "string", enum: [...ASK_KINDS] },
+          question: { type: "string", description: "A pergunta, em uma frase." },
+          context: { type: "string", description: "O que você já verificou e por que a dúvida importa." },
+        },
+        required: ["kind", "question"],
+        additionalProperties: false,
+      },
+      execute: (_toolCallId, params) => this.executeOrchAsk(_toolCallId, params),
+    });
+    this.pi.registerTool({
+      name: "orch_report",
+      label: "orch report",
+      description:
+        "Registra uma vez o resultado final para o orquestrador. done significa concluído; failed, falha; blocked exige question curta quando depende de decisão humana. Inclua evidências e URLs em artifacts.",
+      parameters: {
+        type: "object",
+        properties: {
+          status: {
+            type: "string",
+            enum: [...REPORT_STATUSES],
+            description: "done, failed ou blocked; use blocked quando aguarda decisão.",
+          },
+          result: { type: "string", description: "Resumo objetivo do trabalho e pendências." },
+          question: { type: "string", description: "Pergunta necessária para desbloquear; use com status blocked." },
+          artifacts: {
+            type: "array",
+            items: { type: "string" },
+            description: "URLs ou caminhos de evidências relevantes.",
+          },
+        },
+        required: ["status", "result"],
+        additionalProperties: false,
+      },
+      execute: (_toolCallId, params) => this.executeOrchReport(_toolCallId, params),
+    });
+  }
 }
