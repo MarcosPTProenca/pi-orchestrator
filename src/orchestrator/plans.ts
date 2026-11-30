@@ -63,7 +63,7 @@ export interface Plan {
   // keep: teto de risco concedido na aprovação; ausente = sem teto (planos anteriores) (issue #308).
   max_risk?: (typeof RISK_LEVELS)[number];
   // keep: autorização por operação; ausente = planos antigos, sem restrição extra (issue #308).
-  operations?: { publish?: boolean; integrate?: boolean };
+  operations?: { publish?: boolean; integrate?: boolean; items?: string[] };
   items: PlanItem[];
 }
 
@@ -303,7 +303,7 @@ export class PlanStore {
     action: PlanAction,
     autoMerge?: boolean,
     maxRisk?: string,
-    operations?: { publish?: boolean; integrate?: boolean },
+    operations?: { publish?: boolean; integrate?: boolean; items?: string[] },
   ): Plan {
     const plan = this.show(planId);
     plan.state = nextState(plan.state, action);
@@ -313,9 +313,18 @@ export class PlanStore {
         throw new Error("operations.publish precisa ser booleano");
       if (operations.integrate !== undefined && typeof operations.integrate !== "boolean")
         throw new Error("operations.integrate precisa ser booleano");
+      if (
+        operations.items !== undefined &&
+        !(Array.isArray(operations.items) && operations.items.every((i) => typeof i === "string"))
+      )
+        throw new Error("operations.items precisa ser lista de ids de item");
+      const known = new Set(plan.items.map((i) => i.id));
+      if (operations.items?.some((i) => !known.has(i)))
+        throw new Error("operations.items cita item que não existe no plano");
       plan.operations = {
         ...(operations.publish === undefined ? {} : { publish: operations.publish }),
         ...(operations.integrate === undefined ? {} : { integrate: operations.integrate }),
+        ...(operations.items === undefined ? {} : { items: [...operations.items] }),
       };
     }
     if (action === "approve" && maxRisk !== undefined) {
@@ -491,4 +500,16 @@ export class PlanStore {
 // keep: operations.integrate do plano só restringe; auto_merge efetivo nunca passa do que o plano aprovou (issue #308).
 export function effectiveAutoMerge(plan: Plan): boolean {
   return plan.auto_merge && plan.operations?.integrate !== false;
+}
+
+// keep: autorização do plano só cobre os itens aprovados; item fora da lista nasce sem autorização extra (issue #308).
+export function delegateAuthority(plan: Plan, itemId: string): Record<string, boolean> {
+  const ops = plan.operations;
+  const covered = ops?.items === undefined || ops.items.includes(itemId);
+  if (!covered) return { auto_merge: false, publish: false, integrate: false };
+  return {
+    auto_merge: effectiveAutoMerge(plan),
+    ...(ops?.publish === undefined ? {} : { publish: ops.publish }),
+    ...(ops?.integrate === undefined ? {} : { integrate: ops.integrate }),
+  };
 }

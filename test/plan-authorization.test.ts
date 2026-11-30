@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ticketFacts } from "../src/orchestrator/delivery.ts";
 import { toExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { makeHarness } from "./fakes.ts";
-import { PlanStore, effectiveAutoMerge } from "../src/orchestrator/plans.ts";
+import { PlanStore, effectiveAutoMerge, delegateAuthority } from "../src/orchestrator/plans.ts";
 import { repoPolicyFor } from "../src/orchestrator/delivery.ts";
 import type { TaskRecord } from "../src/shared/contract.ts";
 
@@ -187,6 +187,47 @@ test("approve grava operations.integrate e recusa tipo inválido (issue #308)", 
       () => store.act("p-io2", "approve", true, undefined, { integrate: "sim" as unknown as boolean }),
       /integrate precisa ser booleano/,
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("autorização do plano vale só para os itens aprovados; item fora da lista não herda nada (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-items-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-items", "Plano", ["item A", "item B"], false);
+    const plan = store.show("p-items");
+    const [a, b] = plan.items.map((i) => i.id);
+    const approved = store.act("p-items", "approve", true, undefined, { items: [a] });
+    assert.deepEqual(approved.operations?.items, [a]);
+    assert.deepEqual(delegateAuthority(approved, a), { auto_merge: true });
+    assert.deepEqual(delegateAuthority(approved, b), { auto_merge: false, publish: false, integrate: false });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plano sem lista de itens mantém a autorização para todos (compatibilidade) (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-items-legacy-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-legacy", "Plano", ["item A", "item B"], false);
+    const approved = store.act("p-legacy", "approve", true, undefined, { integrate: false });
+    const [a, b] = approved.items.map((i) => i.id);
+    assert.deepEqual(delegateAuthority(approved, a), { auto_merge: false, integrate: false });
+    assert.deepEqual(delegateAuthority(approved, b), { auto_merge: false, integrate: false });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("operations.items recusa lista que não é de ids em texto (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-items-bad-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-bad", "Plano", ["item A"], false);
+    assert.throws(() => store.act("p-bad", "approve", true, undefined, { items: [1 as never] }), /items/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
