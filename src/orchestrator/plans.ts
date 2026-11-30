@@ -63,7 +63,7 @@ export interface Plan {
   // keep: teto de risco concedido na aprovação; ausente = sem teto (planos anteriores) (issue #308).
   max_risk?: (typeof RISK_LEVELS)[number];
   // keep: autorização por operação; ausente = planos antigos, sem restrição extra (issue #308).
-  operations?: { publish?: boolean };
+  operations?: { publish?: boolean; integrate?: boolean };
   items: PlanItem[];
 }
 
@@ -303,14 +303,20 @@ export class PlanStore {
     action: PlanAction,
     autoMerge?: boolean,
     maxRisk?: string,
-    operations?: { publish?: boolean },
+    operations?: { publish?: boolean; integrate?: boolean },
   ): Plan {
     const plan = this.show(planId);
     plan.state = nextState(plan.state, action);
     if (action === "approve" && autoMerge !== undefined) plan.auto_merge = autoMerge;
     if (action === "approve" && operations !== undefined) {
-      if (typeof operations.publish !== "boolean") throw new Error("operations.publish precisa ser booleano");
-      plan.operations = { publish: operations.publish };
+      if (operations.publish !== undefined && typeof operations.publish !== "boolean")
+        throw new Error("operations.publish precisa ser booleano");
+      if (operations.integrate !== undefined && typeof operations.integrate !== "boolean")
+        throw new Error("operations.integrate precisa ser booleano");
+      plan.operations = {
+        ...(operations.publish === undefined ? {} : { publish: operations.publish }),
+        ...(operations.integrate === undefined ? {} : { integrate: operations.integrate }),
+      };
     }
     if (action === "approve" && maxRisk !== undefined) {
       if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
@@ -480,4 +486,9 @@ export class PlanStore {
     }
     return touched;
   }
+}
+
+// keep: operations.integrate do plano só restringe; auto_merge efetivo nunca passa do que o plano aprovou (issue #308).
+export function effectiveAutoMerge(plan: Plan): boolean {
+  return plan.auto_merge && plan.operations?.integrate !== false;
 }

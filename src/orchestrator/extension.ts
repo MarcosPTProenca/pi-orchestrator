@@ -47,6 +47,7 @@ import { IntegrationStore, requestIntegration } from "../shared/merge-gate.ts";
 import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.ts";
 import {
   PlanStore,
+  effectiveAutoMerge,
   findOwnedLaunch,
   itemOwnedBy,
   launchable,
@@ -401,7 +402,8 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           ...spec,
           role: spec.role ?? `plano-${planId}`,
           mode: spec.mode as DelegateInput["mode"],
-          auto_merge: plan.auto_merge,
+          auto_merge: effectiveAutoMerge(plan),
+          ...(plan.operations?.integrate === undefined ? {} : { integrate: plan.operations.integrate }),
           ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
           ...(plan.operations?.publish === undefined ? {} : { publish: plan.operations.publish }),
         });

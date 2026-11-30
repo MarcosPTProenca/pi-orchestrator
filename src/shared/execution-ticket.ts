@@ -95,7 +95,13 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function toExecutionTicket(
-  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[]; auto_merge?: boolean; publish?: boolean },
+  input: IntakeInput & {
+    acceptance?: string[];
+    allowed_tools?: string[];
+    auto_merge?: boolean;
+    publish?: boolean;
+    integrate?: boolean;
+  },
   ctx: TicketContext,
 ): ExecutionTicket {
   const pack = buildIntake(input);
@@ -125,8 +131,9 @@ export function toExecutionTicket(
     objective: mask(pack.objective),
     request: mask(pack.request),
     scope: pack.constraints.map(mask),
+    // keep: plano só restringe integração; integrate:true nunca concede o que o modo não concede (issue #308).
     authority: ready
-      ? { execute_plan: grant.execute_plan, integrate: grant.integrate }
+      ? { execute_plan: grant.execute_plan, integrate: grant.integrate && input.integrate !== false }
       : { execute_plan: false, integrate: false },
     allowed_actions: ready ? [...granted, ...releases] : [],
     status: ready ? "ready" : "needs_clarification",

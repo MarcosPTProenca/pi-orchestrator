@@ -440,7 +440,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         max_risk: { type: "string", enum: ["L0", "L1", "L2", "L3"] },
         operations: {
           type: "object",
-          properties: { publish: { type: "boolean" } },
+          properties: { publish: { type: "boolean" }, integrate: { type: "boolean" } },
         },
         title: { type: "string" },
         spec: { type: "string", description: "Markdown da spec aprovada que vincula os tickets ao plano." },

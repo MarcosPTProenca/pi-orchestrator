@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { ticketFacts } from "../src/orchestrator/delivery.ts";
 import { toExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { makeHarness } from "./fakes.ts";
-import { PlanStore } from "../src/orchestrator/plans.ts";
+import { PlanStore, effectiveAutoMerge } from "../src/orchestrator/plans.ts";
 import { repoPolicyFor } from "../src/orchestrator/delivery.ts";
 import type { TaskRecord } from "../src/shared/contract.ts";
 
@@ -137,6 +137,56 @@ test("approve grava operations no plano; sem operations o campo fica ausente (is
     store.create("p-old", "Plano antigo", ["item B"], false);
     const legacy = store.act("p-old", "approve", false);
     assert.equal(legacy.operations, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("plano que restringe integrate tira a autorização de integração do ticket (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput({ integrate: false }), ticketCtx);
+  assert.deepEqual(t.authority, { execute_plan: true, integrate: false });
+});
+
+test("integrate:true não amplia a autorização de integração do modo (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput({ mode: "report", integrate: true }), ticketCtx);
+  assert.equal(t.authority.integrate, false);
+});
+
+test("sem integrate no plano, a autorização do modo é mantida (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput(), ticketCtx);
+  assert.deepEqual(t.authority, { execute_plan: true, integrate: true });
+});
+
+test("effectiveAutoMerge: integrate restrito desliga auto_merge; nunca liga o que o plano não aprovou (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-integ-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-int", "Plano", ["item A"], false);
+    const restricted = store.act("p-int", "approve", true, undefined, { integrate: false });
+    assert.equal(effectiveAutoMerge(restricted), false);
+    store.create("p-int2", "Plano 2", ["item B"], false);
+    const plain = store.act("p-int2", "approve", true);
+    assert.equal(effectiveAutoMerge(plain), true);
+    store.create("p-int3", "Plano 3", ["item C"], false);
+    const off = store.act("p-int3", "approve", false, undefined, { integrate: true });
+    assert.equal(effectiveAutoMerge(off), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("approve grava operations.integrate e recusa tipo inválido (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-integ-ops-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-30T00:00:00.000Z");
+    store.create("p-io", "Plano", ["item A"], false);
+    const ok = store.act("p-io", "approve", true, undefined, { integrate: false });
+    assert.deepEqual(ok.operations, { integrate: false });
+    store.create("p-io2", "Plano 2", ["item B"], false);
+    assert.throws(
+      () => store.act("p-io2", "approve", true, undefined, { integrate: "sim" as unknown as boolean }),
+      /integrate precisa ser booleano/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
