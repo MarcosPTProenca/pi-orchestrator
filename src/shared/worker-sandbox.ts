@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { resolve, sep } from "node:path";
 
 export function workerSandboxArgs(stateDir: string, taskDir: string, command: string[]): string[] {
@@ -11,12 +11,14 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
   if (!existsSync(state) || !existsSync(task))
     throw new Error("estado e pasta da tarefa precisam existir antes do isolamento");
   try {
-    execFileSync("bwrap", ["--version"], { stdio: "ignore", timeout: 5_000 });
+    execFileSync("bwrap", ["--bind", "/", "/", "--", "true"], { stdio: "ignore", timeout: 5_000 });
   } catch {
     throw new Error("bubblewrap (bwrap) é obrigatório para iniciar workers com o estado do orquestrador protegido");
   }
 
   const ticket = resolve(task, "ticket.json");
+  const reviews = resolve(state, "reviews");
+  mkdirSync(reviews, { recursive: true });
   return [
     "bwrap",
     "--bind",
@@ -25,6 +27,9 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
     "--ro-bind",
     state,
     state,
+    "--bind",
+    reviews,
+    reviews,
     "--bind",
     task,
     task,

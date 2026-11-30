@@ -16,6 +16,8 @@ test(
     const state = join(stateDir, "state.json");
     const ticket = join(taskDir, "ticket.json");
     const report = join(taskDir, "report.json");
+    const review = join(stateDir, "reviews", "owner", "repo", "pr1", `${"a".repeat(40)}.json`);
+    const hookLog = join(stateDir, "reviews", "hook.log");
     writeFileSync(state, "state-original");
     writeFileSync(ticket, "ticket-original");
     try {
@@ -29,12 +31,17 @@ test(
         fs.readFileSync(path);
       }
       fs.writeFileSync(${JSON.stringify(report)}, "worker-report");
+      fs.mkdirSync(require("node:path").dirname(${JSON.stringify(review)}), { recursive: true });
+      fs.writeFileSync(${JSON.stringify(review)}, "review-verdict");
+      fs.appendFileSync(${JSON.stringify(hookLog)}, "hook-event\\n");
     `;
       const args = workerSandboxArgs(stateDir, taskDir, [process.execPath, "-e", source]);
       execFileSync(args[0], args.slice(1), { stdio: "pipe", timeout: 10_000 });
       assert.equal(readFileSync(state, "utf8"), "state-original");
       assert.equal(readFileSync(ticket, "utf8"), "ticket-original");
       assert.equal(readFileSync(report, "utf8"), "worker-report");
+      assert.equal(readFileSync(review, "utf8"), "review-verdict");
+      assert.equal(readFileSync(hookLog, "utf8"), "hook-event\n");
     } finally {
       rmSync(stateDir, { recursive: true, force: true });
     }
