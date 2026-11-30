@@ -58,6 +58,36 @@ test(
   },
 );
 
+test(
+  "worker sandbox supports the detached bash process used by Pi (#308)",
+  { skip: process.platform !== "linux" },
+  () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "orch-sandbox-bash-"));
+    const taskDir = join(stateDir, "tasks", "t-test");
+    mkdirSync(taskDir, { recursive: true });
+    try {
+      const source = `
+        const { spawn } = await import("node:child_process");
+        const child = spawn("/bin/bash", ["-c", "printf bash-ok"], {
+          detached: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let output = "";
+        child.stdout.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => { output += chunk; });
+        child.on("error", (error) => { console.error(error.code); process.exitCode = 1; });
+        child.on("close", (code) => {
+          if (code !== 0 || output !== "bash-ok") process.exitCode = 2;
+        });
+      `;
+      const args = workerSandboxArgs(stateDir, taskDir, [process.execPath, "--input-type=module", "-e", source]);
+      execFileSync(args[0], args.slice(1), { stdio: "pipe", timeout: 10_000 });
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("worker sandbox refuses a task directory outside orchestrator state", () => {
   assert.throws(() => workerSandboxArgs("/tmp/state", "/tmp/task", ["true"]), /dentro do estado/);
 });

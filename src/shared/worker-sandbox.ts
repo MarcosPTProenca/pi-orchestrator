@@ -24,6 +24,8 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
     "--bind",
     "/",
     "/",
+    "--dev",
+    "/dev",
     "--ro-bind",
     state,
     state,
