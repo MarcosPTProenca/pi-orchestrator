@@ -168,6 +168,28 @@ export function fetchPrStateAt(
   return fetchPrState(originUrl(projectPath), pr.number, pr.owner, pr.name, projectPath);
 }
 
+function checkOf(c: Record<string, unknown>): PrState["checks"][number] {
+  const checkSuite = c.checkSuite as { databaseId?: unknown } | undefined;
+  return {
+    name: textOf(c.name ?? c.context, "check"),
+    conclusion: textOf(c.conclusion) || textOf(c.state) || null,
+    status: textOf(c.status) || null,
+    run_id: typeof checkSuite?.databaseId === "number" ? checkSuite.databaseId : undefined,
+  };
+}
+
+export function prStateFrom(json: unknown, number: number): PrState {
+  const pr = (json as { data: { repository: { pullRequest: Record<string, unknown> } } }).data.repository.pullRequest;
+  return {
+    number,
+    state: textOf(pr.state),
+    mergeable: textOf(pr.mergeable),
+    mergeStateStatus: textOf(pr.mergeStateStatus),
+    headRefOid: textOf(pr.headRefOid),
+    checks: rollupContexts(pr).map(checkOf),
+  };
+}
+
 export function fetchPrState(
   remoteUrl: string,
   number: number,
@@ -186,25 +208,7 @@ export function fetchPrState(
       (err, stdout, stderr) => {
         if (err) return reject(new Error(`gh api graphql falhou: ${(stderr || err.message).trim()}`));
         try {
-          const pr = (JSON.parse(stdout) as { data: { repository: { pullRequest: Record<string, unknown> } } }).data
-            .repository.pullRequest;
-          const ctx = rollupContexts(pr);
-          resolve({
-            number,
-            state: textOf(pr.state),
-            mergeable: textOf(pr.mergeable),
-            mergeStateStatus: textOf(pr.mergeStateStatus),
-            headRefOid: textOf(pr.headRefOid),
-            checks: ctx.map((c) => ({
-              name: textOf(c.name ?? c.context, "check"),
-              conclusion: textOf(c.conclusion) || textOf(c.state) || null,
-              status: textOf(c.status) || null,
-              run_id:
-                typeof (c.checkSuite as { databaseId?: unknown } | undefined)?.databaseId === "number"
-                  ? (c.checkSuite as { databaseId: number }).databaseId
-                  : undefined,
-            })),
-          });
+          resolve(prStateFrom(JSON.parse(stdout), number));
         } catch (e) {
           reject(toError(e));
         }

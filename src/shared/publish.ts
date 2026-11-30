@@ -30,6 +30,35 @@ export function publishActionsIn(command: string): PublishAction[] {
   return PATTERNS.filter((p) => p.re.test(command)).map((p) => p.action);
 }
 
+function pushBlock(state: PublishState, git: GitNow): string | null {
+  if (state.branch && git.branch && git.branch !== state.branch) {
+    return `branch atual (${git.branch}) difere da branch do attempt (${state.branch})`;
+  }
+  if (state.pushed_sha && state.pushed_sha === git.head_sha) {
+    return `HEAD ${git.head_sha} já publicado: não repita o push`;
+  }
+  return null;
+}
+
+function actionBlock(
+  action: PublishAction,
+  allowed: string[],
+  state: PublishState | null,
+  now: () => GitNow,
+): string | null {
+  if (!allowed.includes(action)) {
+    return `ação ${action} não permitida pelo ticket (allowed_actions: ${allowed.join(", ") || "nenhuma"})`;
+  }
+  if (action === "open_pr" && state?.pr_url) {
+    return `PR já registrada (${state.pr_url}): atualize a existente em vez de criar outra`;
+  }
+  if (action === "push" && state?.branch === "HEAD") {
+    return "branch HEAD não é válida para publicação; crie uma branch nomeada antes do push";
+  }
+  if (action === "push" && state) return pushBlock(state, now());
+  return null;
+}
+
 export function publishBlockReason(
   command: string,
   allowed: string[],
@@ -37,24 +66,8 @@ export function publishBlockReason(
   now: () => GitNow,
 ): string | null {
   for (const action of publishActionsIn(command)) {
-    if (!allowed.includes(action)) {
-      return `ação ${action} não permitida pelo ticket (allowed_actions: ${allowed.join(", ") || "nenhuma"})`;
-    }
-    if (action === "open_pr" && state?.pr_url) {
-      return `PR já registrada (${state.pr_url}): atualize a existente em vez de criar outra`;
-    }
-    if (action === "push" && state?.branch === "HEAD") {
-      return "branch HEAD não é válida para publicação; crie uma branch nomeada antes do push";
-    }
-    if (action === "push" && state) {
-      const git = now();
-      if (state.branch && git.branch && git.branch !== state.branch) {
-        return `branch atual (${git.branch}) difere da branch do attempt (${state.branch})`;
-      }
-      if (state.pushed_sha && state.pushed_sha === git.head_sha) {
-        return `HEAD ${git.head_sha} já publicado: não repita o push`;
-      }
-    }
+    const block = actionBlock(action, allowed, state, now);
+    if (block) return block;
   }
   return null;
 }

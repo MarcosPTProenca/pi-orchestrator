@@ -286,6 +286,80 @@ export function requireIssueSources(items: (string | ItemInput)[]): void {
   });
 }
 
+function deliveryOf(item: PlanItem, ev: DeliveryEvent): ItemDelivery {
+  return {
+    phase: ev.name,
+    head_sha: ev.head_sha ?? null,
+    pr: ev.pr ?? item.pr,
+    reason: ev.reason ?? null,
+  };
+}
+
+type PlanOperations = NonNullable<Plan["operations"]>;
+
+function validateOperations(plan: Plan, operations: PlanOperations): void {
+  if (operations.publish !== undefined && typeof operations.publish !== "boolean")
+    throw new Error("operations.publish precisa ser booleano");
+  if (operations.integrate !== undefined && typeof operations.integrate !== "boolean")
+    throw new Error("operations.integrate precisa ser booleano");
+  if (
+    operations.integration_platforms !== undefined &&
+    (!Array.isArray(operations.integration_platforms) ||
+      operations.integration_platforms.some((platform) => !["github_pr", "direct_push"].includes(platform)))
+  )
+    throw new Error("operations.integration_platforms inválida");
+  if (operations.items !== undefined && !operations.items.every((item) => typeof item === "string"))
+    throw new Error("operations.items precisa ser lista de ids de item");
+  const known = new Set(plan.items.map((item) => item.id));
+  if (operations.items?.some((item) => !known.has(item)))
+    throw new Error("operations.items cita item que não existe no plano");
+}
+
+function applyOperations(plan: Plan, operations: PlanOperations): void {
+  validateOperations(plan, operations);
+  plan.operations = {
+    ...(operations.publish === undefined ? {} : { publish: operations.publish }),
+    ...(operations.integrate === undefined ? {} : { integrate: operations.integrate }),
+    ...(operations.integration_platforms === undefined
+      ? {}
+      : { integration_platforms: [...operations.integration_platforms] }),
+    ...(operations.items === undefined ? {} : { items: [...operations.items] }),
+  };
+}
+
+function applyAuthorization(plan: Plan, authorization: PlanAuthorizationGrant): void {
+  if (authorization.policy_version !== 1) throw new Error("authorization.policy_version inválida");
+  if (!authorization.approved_by.trim()) throw new Error("authorization.approved_by obrigatório");
+  if (Number.isNaN(Date.parse(authorization.approved_at))) throw new Error("authorization.approved_at inválido");
+  if (
+    !Array.isArray(authorization.item_ids) ||
+    authorization.item_ids.some((id) => !plan.items.some((item) => item.id === id))
+  )
+    throw new Error("authorization.item_ids inválido");
+  if (
+    !Array.isArray(authorization.integration_platforms) ||
+    authorization.integration_platforms.some((platform) => !["github_pr", "direct_push"].includes(platform))
+  )
+    throw new Error("authorization.integration_platforms inválida");
+  if (
+    typeof authorization.close_ticket_on_verified_delivery !== "boolean" ||
+    typeof authorization.cleanup_workers !== "boolean"
+  )
+    throw new Error("authorization fields inválidos");
+  if (
+    !Number.isInteger(authorization.recovery_budget) ||
+    authorization.recovery_budget < 0 ||
+    authorization.recovery_budget > MAX_AUTO_RELAUNCH
+  )
+    throw new Error(`authorization.recovery_budget inválido (máximo ${MAX_AUTO_RELAUNCH})`);
+  plan.authorization = {
+    ...authorization,
+    item_ids: [...authorization.item_ids],
+    integration_platforms: [...authorization.integration_platforms],
+    items_fingerprint: itemsFingerprint(plan, authorization),
+  };
+}
+
 export class PlanStore {
   constructor(
     private readonly dir: string,
@@ -370,80 +444,19 @@ export class PlanStore {
     action: PlanAction,
     autoMerge?: boolean,
     maxRisk?: string,
-    operations?: {
-      publish?: boolean;
-      integrate?: boolean;
-      integration_platforms?: ("github_pr" | "direct_push")[];
-      items?: string[];
-    },
+    operations?: PlanOperations,
     authorization?: PlanAuthorizationGrant,
   ): Plan {
     const plan = this.show(planId);
     plan.state = nextState(plan.state, action);
-    if (action === "approve" && autoMerge !== undefined) plan.auto_merge = autoMerge;
-    if (action === "approve" && operations !== undefined) {
-      if (operations.publish !== undefined && typeof operations.publish !== "boolean")
-        throw new Error("operations.publish precisa ser booleano");
-      if (operations.integrate !== undefined && typeof operations.integrate !== "boolean")
-        throw new Error("operations.integrate precisa ser booleano");
-      if (
-        operations.integration_platforms !== undefined &&
-        (!Array.isArray(operations.integration_platforms) ||
-          operations.integration_platforms.some((p) => !["github_pr", "direct_push"].includes(p)))
-      )
-        throw new Error("operations.integration_platforms inválida");
-      if (
-        operations.items !== undefined &&
-        !(Array.isArray(operations.items) && operations.items.every((i) => typeof i === "string"))
-      )
-        throw new Error("operations.items precisa ser lista de ids de item");
-      const known = new Set(plan.items.map((i) => i.id));
-      if (operations.items?.some((i) => !known.has(i)))
-        throw new Error("operations.items cita item que não existe no plano");
-      plan.operations = {
-        ...(operations.publish === undefined ? {} : { publish: operations.publish }),
-        ...(operations.integrate === undefined ? {} : { integrate: operations.integrate }),
-        ...(operations.integration_platforms === undefined
-          ? {}
-          : { integration_platforms: [...operations.integration_platforms] }),
-        ...(operations.items === undefined ? {} : { items: [...operations.items] }),
-      };
-    }
-    if (action === "approve" && maxRisk !== undefined) {
-      if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
-      plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
-    }
-    if (action === "approve" && authorization !== undefined) {
-      if (authorization.policy_version !== 1) throw new Error("authorization.policy_version inválida");
-      if (!authorization.approved_by.trim()) throw new Error("authorization.approved_by obrigatório");
-      if (Number.isNaN(Date.parse(authorization.approved_at))) throw new Error("authorization.approved_at inválido");
-      if (
-        !Array.isArray(authorization.item_ids) ||
-        authorization.item_ids.some((id) => !plan.items.some((i) => i.id === id))
-      )
-        throw new Error("authorization.item_ids inválido");
-      if (
-        !Array.isArray(authorization.integration_platforms) ||
-        authorization.integration_platforms.some((p) => !["github_pr", "direct_push"].includes(p))
-      )
-        throw new Error("authorization.integration_platforms inválida");
-      if (
-        typeof authorization.close_ticket_on_verified_delivery !== "boolean" ||
-        typeof authorization.cleanup_workers !== "boolean"
-      )
-        throw new Error("authorization fields inválidos");
-      if (
-        !Number.isInteger(authorization.recovery_budget) ||
-        authorization.recovery_budget < 0 ||
-        authorization.recovery_budget > MAX_AUTO_RELAUNCH
-      )
-        throw new Error(`authorization.recovery_budget inválido (máximo ${MAX_AUTO_RELAUNCH})`);
-      plan.authorization = {
-        ...authorization,
-        item_ids: [...authorization.item_ids],
-        integration_platforms: [...authorization.integration_platforms],
-        items_fingerprint: itemsFingerprint(plan, authorization),
-      };
+    if (action === "approve") {
+      if (autoMerge !== undefined) plan.auto_merge = autoMerge;
+      if (operations !== undefined) applyOperations(plan, operations);
+      if (maxRisk !== undefined) {
+        if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
+        plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
+      }
+      if (authorization !== undefined) applyAuthorization(plan, authorization);
     }
     this.write(plan);
     return plan;
@@ -495,26 +508,24 @@ export class PlanStore {
   recordDelivery(ev: DeliveryEvent): void {
     for (const planId of this.list()) {
       const plan = this.show(planId);
-      let changed = false;
-      for (const item of plan.items) {
-        if (item.task_id !== ev.task_id) continue;
-        const next: ItemDelivery = {
-          phase: ev.name,
-          head_sha: ev.head_sha ?? null,
-          pr: ev.pr ?? item.pr,
-          reason: ev.reason ?? null,
-        };
-        const promote = ev.name === "pr_open" && item.status === "in_progress";
-        if (ev.name === "pr_open" && !promote && item.delivery !== null) continue;
-        if (!promote && JSON.stringify(item.delivery) === JSON.stringify(next)) continue;
-        if (promote) item.status = "pr_open";
-        if (ev.name === "pr_open" && ev.pr !== undefined) item.pr = ev.pr;
-        item.delivery = next;
-        item.updated_at = this.now();
-        changed = true;
-      }
+      const changed = plan.items
+        .filter((item) => item.task_id === ev.task_id)
+        .map((item) => this.applyDelivery(item, ev))
+        .some((c) => c);
       if (changed) this.write(plan);
     }
+  }
+
+  private applyDelivery(item: PlanItem, ev: DeliveryEvent): boolean {
+    const next = deliveryOf(item, ev);
+    const promote = ev.name === "pr_open" && item.status === "in_progress";
+    if (ev.name === "pr_open" && !promote && item.delivery !== null) return false;
+    if (!promote && JSON.stringify(item.delivery) === JSON.stringify(next)) return false;
+    if (promote) item.status = "pr_open";
+    if (ev.name === "pr_open" && ev.pr !== undefined) item.pr = ev.pr;
+    item.delivery = next;
+    item.updated_at = this.now();
+    return true;
   }
 
   pausedFor(taskId: string): boolean {

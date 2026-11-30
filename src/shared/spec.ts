@@ -95,52 +95,77 @@ function sectionOf(body: string, name: string): string[] | null {
   return out;
 }
 
-export function checkSpec(markdown: string, risk: Risk): Finding[] {
-  const body = split(markdown).body;
-  const findings: Finding[] = [];
+function sectionFindings(body: string, risk: Risk): Finding[] {
   const required = risk === "trivial" ? CORE_SECTIONS : FULL_SECTIONS;
-  for (const name of required) {
-    if (sectionOf(body, name) === null) findings.push({ code: "missing_section", message: `falta seção ## ${name}` });
-  }
+  return required
+    .filter((name) => sectionOf(body, name) === null)
+    .map((name) => ({ code: "missing_section", message: `falta seção ## ${name}` }));
+}
 
-  const requirements = (sectionOf(body, "Requisitos") ?? []).flatMap((l) => {
+function requirementIds(body: string): string[] {
+  return (sectionOf(body, "Requisitos") ?? []).flatMap((l) => {
     const m = /^- (R\d+):/.exec(l);
     return m ? [m[1]] : [];
   });
+}
+
+function duplicateFindings(requirements: string[]): Finding[] {
   const seen = new Set<string>();
+  const out: Finding[] = [];
   for (const id of requirements) {
-    if (seen.has(id)) findings.push({ code: "duplicate_id", message: `ID ${id} duplicado` });
+    if (seen.has(id)) out.push({ code: "duplicate_id", message: `ID ${id} duplicado` });
     seen.add(id);
   }
+  return out;
+}
 
-  const scenarios = (sectionOf(body, "Cenários") ?? []).filter((l) => /^- S\d+ \(/.test(l));
+function scenarioLines(body: string): string[] {
+  return (sectionOf(body, "Cenários") ?? []).filter((l) => /^- S\d+ \(/.test(l));
+}
+
+function coverageFindings(body: string, requirements: string[]): Finding[] {
+  const scenarios = scenarioLines(body);
   const covered = new Set(scenarios.flatMap((l) => l.match(/R\d+/g) ?? []));
+  const out: Finding[] = [];
   for (const id of new Set(requirements)) {
-    if (!covered.has(id)) findings.push({ code: "uncovered_requirement", message: `${id} sem cenário` });
+    if (!covered.has(id)) out.push({ code: "uncovered_requirement", message: `${id} sem cenário` });
   }
   for (const line of scenarios) {
     if (!/Given/.test(line) || !/When/.test(line) || !/Then/.test(line)) {
-      findings.push({ code: "incomplete_scenario", message: `cenário sem Given/When/Then: ${line}` });
+      out.push({ code: "incomplete_scenario", message: `cenário sem Given/When/Then: ${line}` });
     }
   }
+  return out;
+}
 
+function decisionFindings(body: string): Finding[] {
+  const out: Finding[] = [];
   const nonGoals = sectionOf(body, "Non-goals");
-  if (nonGoals && !nonGoals.some((l) => /^- \S/.test(l))) {
-    findings.push({ code: "empty_non_goals", message: "Non-goals vazio" });
-  }
-
+  if (nonGoals && !nonGoals.some((l) => /^- \S/.test(l)))
+    out.push({ code: "empty_non_goals", message: "Non-goals vazio" });
   if (body.split("\n").some((l) => l.includes("CONTRADIÇÃO"))) {
-    findings.push({ code: "contradiction", message: "contradição reconhecida na spec" });
+    out.push({ code: "contradiction", message: "contradição reconhecida na spec" });
   }
   for (const line of sectionOf(body, "Decisões pendentes") ?? []) {
-    if (line.includes("[essencial]")) findings.push({ code: "essential_open_decision", message: line.trim() });
+    if (line.includes("[essencial]")) out.push({ code: "essential_open_decision", message: line.trim() });
   }
   for (const line of body.split("\n")) {
     if (line.includes("[crítica]") && !/fonte:/.test(line)) {
-      findings.push({ code: "critical_claim_without_source", message: line.trim() });
+      out.push({ code: "critical_claim_without_source", message: line.trim() });
     }
   }
-  return findings;
+  return out;
+}
+
+export function checkSpec(markdown: string, risk: Risk): Finding[] {
+  const body = split(markdown).body;
+  const requirements = requirementIds(body);
+  return [
+    ...sectionFindings(body, risk),
+    ...duplicateFindings(requirements),
+    ...coverageFindings(body, requirements),
+    ...decisionFindings(body),
+  ];
 }
 
 export function needsOracle(risk: Risk): boolean {
@@ -205,6 +230,47 @@ function finish(
   };
 }
 
+type Parsed = NonNullable<ReturnType<typeof parseVerdict>>;
+type Step<T> = { result: ReviewResult } | { value: T };
+
+async function consultOracle(current: string, oracle: ReviewOptions["oracle"], calls: number): Promise<Step<Parsed>> {
+  let raw: string;
+  try {
+    raw = await oracle(buildOracleContract(current));
+  } catch {
+    return {
+      result: finish(current, "unverified", [{ code: "oracle_error", message: "Oracle falhou ou expirou" }], calls),
+    };
+  }
+  const parsed = parseVerdict(raw);
+  if (!parsed) {
+    return {
+      result: finish(
+        current,
+        "unverified",
+        [{ code: "oracle_unparseable", message: "resposta fora do contrato" }],
+        calls,
+      ),
+    };
+  }
+  return { value: parsed };
+}
+
+async function reviseOnce(
+  current: string,
+  findings: Parsed["findings"],
+  revise: NonNullable<ReviewOptions["revise"]>,
+  calls: number,
+): Promise<Step<string>> {
+  try {
+    return { value: await revise(current, findings) };
+  } catch {
+    return {
+      result: finish(current, "unverified", [{ code: "revise_error", message: "revisão automática falhou" }], calls),
+    };
+  }
+}
+
 export async function reviewSpec(markdown: string, opts: ReviewOptions): Promise<ReviewResult> {
   let current = markdown;
   let calls = 0;
@@ -217,32 +283,15 @@ export async function reviewSpec(markdown: string, opts: ReviewOptions): Promise
     if (!needsOracle(opts.risk)) {
       return finish(current, "ok", [], calls, "bug trivial e gate determinístico limpo: Oracle dispensado");
     }
-
     calls++;
-    let raw: string;
-    try {
-      raw = await opts.oracle(buildOracleContract(current));
-    } catch {
-      return finish(current, "unverified", [{ code: "oracle_error", message: "Oracle falhou ou expirou" }], calls);
-    }
-    const parsed = parseVerdict(raw);
-    if (!parsed) {
-      return finish(
-        current,
-        "unverified",
-        [{ code: "oracle_unparseable", message: "resposta fora do contrato" }],
-        calls,
-      );
-    }
+    const consulted = await consultOracle(current, opts.oracle, calls);
+    if ("result" in consulted) return consulted.result;
+    const parsed = consulted.value;
     const oracleFindings = parsed.findings.map((f) => ({ code: `oracle_${f.severity}`, message: f.message }));
     if (parsed.verdict !== "changes_required") return finish(current, parsed.verdict, oracleFindings, calls);
-    if (round >= MAX_ORACLE_CALLS || !opts.revise) {
-      return finish(current, "changes_required", oracleFindings, calls);
-    }
-    try {
-      current = await opts.revise(current, parsed.findings);
-    } catch {
-      return finish(current, "unverified", [{ code: "revise_error", message: "revisão automática falhou" }], calls);
-    }
+    if (round >= MAX_ORACLE_CALLS || !opts.revise) return finish(current, "changes_required", oracleFindings, calls);
+    const revised = await reviseOnce(current, parsed.findings, opts.revise, calls);
+    if ("result" in revised) return revised.result;
+    current = revised.value;
   }
 }

@@ -130,59 +130,67 @@ function readFailedCheckLog(runId: number | undefined, cwd: string, remote: stri
 }
 
 export default function orchestratorExtension(pi: ExtensionAPI): void {
-  // keep: #300 — depois de session_shutdown, nenhum callback em voo fala com o pi antigo.
-  const lifecycle = createLifecycle();
-  const eventSink: EventSink = lifecycle.guardSink({
-    sendMessage: (msg, opts) => pi.sendMessage(msg, opts),
-    appendEntry: (type, data) => pi.appendEntry(type, data),
+  new ExtensionRuntime(pi).wire();
+}
+
+type OpenPrParams = [
+  t: TaskRecord,
+  source: string,
+  pr: { owner: string; name: string; number: number },
+  remote: string,
+  s: Awaited<ReturnType<typeof fetchPrState>>,
+  verdict: ReturnType<typeof prVerdict>,
+];
+
+class ExtensionRuntime {
+  private readonly pi: ExtensionAPI;
+  private readonly lifecycle = createLifecycle();
+  private readonly eventSink: EventSink = this.lifecycle.guardSink({
+    sendMessage: (msg, opts) => this.pi.sendMessage(msg, opts),
+    appendEntry: (type, data) => this.pi.appendEntry(type, data),
   });
-  pi.registerEntryRenderer(UI_ENTRY, (entry) => {
-    const text = (entry.data as { content?: string } | undefined)?.content ?? "";
-    return { render: () => text.split("\n"), invalidate: () => {} };
-  });
-  const stateDir = defaultStateDir();
-  const store = new Store(join(stateDir, "state.json"));
-  const dryRun = process.env.PI_ORCH_DRY_RUN === "1";
-  const maxActive = maxActiveFrom(process.env.PI_ORCH_MAX_ACTIVE);
-  let owner = dryRun;
-  let ownerPid: number | undefined;
-  let ownerDir: string | undefined;
-  const assertWritable = (): void => {
-    if (!owner)
+  private readonly stateDir = defaultStateDir();
+  private readonly store = new Store(join(this.stateDir, "state.json"));
+  private readonly dryRun = process.env.PI_ORCH_DRY_RUN === "1";
+  private readonly maxActive = maxActiveFrom(process.env.PI_ORCH_MAX_ACTIVE);
+  private owner = this.dryRun;
+  private ownerPid: number | undefined;
+  private ownerDir: string | undefined;
+  assertWritable(): void {
+    if (!this.owner)
       throw new Error(
-        `sessão somente leitura: a sessão do orquestrador (pid ${ownerPid ?? "?"}) já cuida deste projeto`,
+        `sessão somente leitura: a sessão do orquestrador (pid ${this.ownerPid ?? "?"}) já cuida deste projeto`,
       );
-  };
-
-  const quotas = async (): Promise<ProviderQuota[]> => readQuota();
-
-  const chooseModel = async (requested: string | undefined): Promise<{ model: string | undefined; reason: string }> => {
+  }
+  async quotas(): Promise<ProviderQuota[]> {
+    return readQuota();
+  }
+  async chooseModel(requested: string | undefined): Promise<{ model: string | undefined; reason: string }> {
     const avail = availableModels();
     if (requested !== undefined && requested.trim() !== "") {
       const model = resolveModel(requested, avail);
-      checkRequestedQuota(model!, await quotas());
+      checkRequestedQuota(model!, await this.quotas());
       return { model, reason: "pedido explícito" };
     }
-    const picked = pickModel(DEFAULT_PRIORITY, await quotas(), avail);
+    const picked = pickModel(DEFAULT_PRIORITY, await this.quotas(), avail);
     return { model: picked.model, reason: picked.reason };
-  };
-
-  const queue: { fix?: FixQueue<DelegateInput> } = {};
-  const orch = new Orchestrator({
+  }
+  private readonly queue: { fix?: FixQueue<DelegateInput> } = {};
+  private readonly orch = new Orchestrator({
     leaseWorktree: (projectPath, taskId) => leaseTreehouse(projectPath, taskId),
     releaseWorktree: (t) => releaseLease(treehouseOps, t.project_path, t.task_id).message,
     inspectWorktree: (t) => inspectLease(treehouseOps, t.project_path, t.task_id),
     herdr: new HerdrCli(),
     presentationSpaces: process.env.PI_ORCH_PRESENTATION_SPACES === "1",
-    store,
-    tasksDir: join(stateDir, "tasks"),
+    store: this.store,
+    tasksDir: join(this.stateDir, "tasks"),
     workerExtPath: process.env.PI_ORCH_WORKER_EXT ?? resolve(here, "../worker/worker-ext.ts"),
     prReviewHookPath: process.env.PI_ORCH_PR_REVIEW_EXT ?? resolve(here, "../pr-review/hook.ts"),
     now: () => Date.now(),
     newHex: () => randomBytes(4).toString("hex"),
     availableModels,
-    dryRun,
-    chooseModel,
+    dryRun: this.dryRun,
+    chooseModel: (...args) => this.chooseModel(...args),
     enrichSource: async (input: DelegateInput) => {
       const pr = input.source ? prFromUrl(input.source) : null;
       if (!pr) return input;
@@ -213,18 +221,16 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
       }
     },
     onTerminal: (taskId: string) => {
-      void queue.fix?.settle(taskId).then(() => queue.fix?.pump());
+      void this.queue.fix?.settle(taskId).then(() => this.queue.fix?.pump());
     },
   });
-
-  const hookToken = randomBytes(24).toString("hex");
-  let hookHandle: HookHandle | undefined;
-
-  const notices = new NoticeBatcher<{ key: string; text: string; event: WatchEvent }>(
+  private readonly hookToken = randomBytes(24).toString("hex");
+  private hookHandle: HookHandle | undefined;
+  private readonly notices = new NoticeBatcher<{ key: string; text: string; event: WatchEvent }>(
     Number(process.env.PI_ORCH_NOTICE_WINDOW_MS ?? 5000),
     (batch) => {
-      if (!lifecycle.canDeliver()) return;
-      eventSink.sendMessage(
+      if (!this.lifecycle.canDeliver()) return;
+      this.eventSink.sendMessage(
         {
           customType: "orch-event",
           content: batch.map((b) => b.text).join("\n\n---\n\n"),
@@ -234,7 +240,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
         { triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))) },
       );
       // keep: confirma só após o envio; se sendMessage lançar, o batcher tenta de novo e o pendente persiste.
-      for (const b of batch) orch.markEventDelivered(b.event);
+      for (const b of batch) this.orch.markEventDelivered(b.event);
     },
     undefined,
     3,
@@ -242,747 +248,929 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
       console.error(`pi-orch: aviso ${item.key} não entregue após 3 tentativas; fica pendente para o próximo início`);
     },
   );
-
-  // keep: o aviso de pergunta vai ao orquestrador, que responde ou escala; o replay de pergunta pendente usa o mesmo texto.
-  const askTextFor = (event: WatchEvent): string => askMessageFor(event);
-
-  const announce = async (event: WatchEvent): Promise<void> => {
+  askTextFor(event: WatchEvent): string {
+    return askMessageFor(event);
+  }
+  async announce(event: WatchEvent): Promise<void> {
+    if (this.askNotice(event)) return;
+    const prLine = (await this.verificationNotice(event)) + (await this.failureNotice(event));
+    this.notices.push({ key: `${event.task_id}:${event.status}`, text: modelMessageFor(event) + prLine, event });
+  }
+  askNotice(event: WatchEvent): boolean {
     if (event.kind === "ask") {
-      notices.push({
+      this.notices.push({
         key: `${event.task_id}:ask:${event.ask_id ?? event.question}`,
-        text: askTextFor(event),
+        text: this.askTextFor(event),
         event,
       });
-      return;
+      return true;
     }
-    let prLine = "";
-    if (event.status === "done") {
-      const task = orch.get(event.task_id);
-      const env: VerifyEnv = {
-        taskDir: task.task_dir,
-        prCheck: async (url) => {
-          const pr = prFromUrl(url);
-          if (!pr) return { ok: false, line: `${url} não é PR` };
-          const state = await fetchPrStateAt(task.project_path, pr);
-          return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
-        },
-        remoteBranchCheck: (branch, sha) => {
-          const remote = originUrl(task.project_path);
-          const refs = execFileSync("git", ["ls-remote", remote, `refs/heads/${branch}`], {
-            cwd: task.project_path,
-            encoding: "utf8",
-            timeout: 15_000,
-          }).trim();
-          const actual = refs.split(/\s+/)[0] ?? "";
-          return Promise.resolve({
-            ok: actual === sha,
-            line:
-              actual === sha
-                ? `Branch ${branch} publicada em ${sha}.`
-                : `Branch ${branch} remota aponta para ${actual || "nenhum commit"}, esperado ${sha}.`,
-          });
-        },
-        pathExists: (path) => existsSync(path),
-      };
-      const v = await judgeDone(task.mode ?? "", event.status, event.artifacts, env);
-      orch.setVerification(event.task_id, v);
-      if (v.verdict === "rejected")
-        prLine = `\nVerificação REPROVADA: ${v.reason}. Não diga que a tarefa está concluída; diga o que falta.`;
-      else if (v.verdict === "unverified")
-        prLine = `\nVerificação não concluída: ${v.reason}. Não dê a tarefa por concluída.`;
-      else if (v.verdict === "approved") prLine = `\nVerificação aprovada: ${v.reason}`;
-    }
+    return false;
+  }
+  async verificationNotice(event: WatchEvent): Promise<string> {
+    if (event.status !== "done") return "";
+    const task = this.orch.get(event.task_id);
+    const result = await judgeDone(task.mode ?? "", event.status, event.artifacts, this.verificationEnvironment(task));
+    this.orch.setVerification(event.task_id, result);
+    return this.verificationText(result);
+  }
+  private verificationText(result: Awaited<ReturnType<typeof judgeDone>>): string {
+    if (result.verdict === "rejected")
+      return `\nVerificação REPROVADA: ${result.reason}. Não diga que tarefa está concluída; diga o que falta.`;
+    if (result.verdict === "unverified")
+      return `\nVerificação não concluída: ${result.reason}. Não dê tarefa por concluída.`;
+    if (result.verdict === "approved") return `\nVerificação aprovada: ${result.reason}`;
+    return "";
+  }
+  private verificationEnvironment(task: TaskRecord): VerifyEnv {
+    return {
+      taskDir: task.task_dir,
+      prCheck: (url) => this.checkVerificationPr(task, url),
+      remoteBranchCheck: (branch, sha) => this.checkVerificationBranch(task, branch, sha),
+      pathExists: (path) => existsSync(path),
+    };
+  }
+  private async checkVerificationPr(task: TaskRecord, url: string): Promise<{ ok: boolean; line: string }> {
+    const pr = prFromUrl(url);
+    if (!pr) return { ok: false, line: `${url} não é PR` };
+    const state = await fetchPrStateAt(task.project_path, pr);
+    return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
+  }
+  private checkVerificationBranch(
+    task: TaskRecord,
+    branch: string,
+    sha: string,
+  ): Promise<{ ok: boolean; line: string }> {
+    const remote = originUrl(task.project_path);
+    const refs = execFileSync("git", ["ls-remote", remote, `refs/heads/${branch}`], {
+      cwd: task.project_path,
+      encoding: "utf8",
+      timeout: 15_000,
+    }).trim();
+    const actual = refs.split(/\s+/)[0] ?? "";
+    return Promise.resolve({
+      ok: actual === sha,
+      line:
+        actual === sha
+          ? `Branch ${branch} publicada em ${sha}.`
+          : `Branch ${branch} remota aponta para ${actual || "nenhum commit"}, esperado ${sha}.`,
+    });
+  }
+
+  async failureNotice(event: WatchEvent): Promise<string> {
     if (notifyEnabled(process.env)) {
-      const n = notificationFor(event);
-      if (n) execFile("herdr", notifyArgs(n), { timeout: 10_000 }, () => undefined);
+      const notification = notificationFor(event);
+      if (notification) execFile("herdr", notifyArgs(notification), { timeout: 10_000 }, () => undefined);
     }
-    if (event.status === "failed") {
-      const task = orch.get(event.task_id);
-      const reason = event.result ?? event.error ?? "";
-      const kind = classifyFailure(reason);
-      const next = kind === "quota" || kind === "auth" ? nextModelFor(task.model ?? "", kind, DEFAULT_PRIORITY) : null;
-      const why = kind === "quota" ? "cota esgotada" : "erro de credencial";
-      if (
-        next &&
-        chainDepth(task, (id) => {
-          try {
-            return orch.get(id);
-          } catch {
-            return undefined;
-          }
-        }) < MAX_AUTO_RELAUNCH
-      ) {
-        try {
-          const fresh = await orch.relaunch(event.task_id, next);
-          prLine += `\nFalha por ${why} em ${task.model}. Relancei sozinho com ${next}: nova tarefa ${fresh.task_id}. Nenhum relatório confirma a correção do problema anterior; acompanhe a nova tarefa.`;
-        } catch (err) {
-          prLine += `\nFalha por ${why} em ${task.model}. Tentei relançar com ${next} e não consegui: ${err instanceof Error ? err.message : String(err)}. Decida o próximo passo.`;
-        }
-      } else if (next) {
-        prLine += `\nFalha por ${why} em ${task.model}. Limite de ${MAX_AUTO_RELAUNCH} trocas automáticas atingido; para relançar: orch_relaunch(task_id="${event.task_id}", model="${next}").`;
-      } else if (kind === "quota") {
-        prLine += `\nCota esgotada em ${task.model}. Não há outro modelo na ordem de prioridade.`;
-      } else {
-        prLine += failureHintFor(reason, event.task_id);
+    return event.status === "failed" ? this.failureAdvice(event) : "";
+  }
+  private failureAdvice(event: WatchEvent): string | Promise<string> {
+    const task = this.orch.get(event.task_id);
+    const reason = event.result ?? event.error ?? "";
+    const kind = classifyFailure(reason);
+    const next = this.nextFailureModel(task, kind);
+    if (next) return this.retryAdvice(event, task, kind, next);
+    if (kind === "quota") return `\nCota esgotada em ${task.model}. Não há outro modelo na ordem de prioridade.`;
+    return failureHintFor(reason, event.task_id);
+  }
+  private nextFailureModel(task: TaskRecord, kind: ReturnType<typeof classifyFailure>): string | null {
+    if (kind !== "quota" && kind !== "auth") return null;
+    return nextModelFor(task.model ?? "", kind, DEFAULT_PRIORITY);
+  }
+  private retryAdvice(
+    event: WatchEvent,
+    task: TaskRecord,
+    kind: ReturnType<typeof classifyFailure>,
+    next: string,
+  ): Promise<string> | string {
+    const why = kind === "quota" ? "cota esgotada" : "erro de credencial";
+    const depth = chainDepth(task, (id) => {
+      try {
+        return this.orch.get(id);
+      } catch {
+        return undefined;
       }
+    });
+    if (depth >= MAX_AUTO_RELAUNCH)
+      return `\nFalha por ${why} em ${task.model}. Limite de ${MAX_AUTO_RELAUNCH} trocas automáticas atingido; para relançar: orch_relaunch(task_id="${event.task_id}", model="${next}").`;
+    return this.relaunchAdvice(event, task, why, next);
+  }
+
+  private async relaunchAdvice(event: WatchEvent, task: TaskRecord, why: string, next: string): Promise<string> {
+    try {
+      const fresh = await this.orch.relaunch(event.task_id, next);
+      return `\nFalha por ${why} em ${task.model}. Relancei sozinho com ${next}: nova tarefa ${fresh.task_id}. Nenhum relatório confirma a correção do problema anterior; acompanhe a nova tarefa.`;
+    } catch (err) {
+      return `\nFalha por ${why} em ${task.model}. Tentei relançar com ${next} e não consegui: ${err instanceof Error ? err.message : String(err)}. Decida o próximo passo.`;
     }
-    notices.push({ key: `${event.task_id}:${event.status}`, text: modelMessageFor(event) + prLine, event });
-  };
+  }
 
-  let sweepTimer: ReturnType<typeof setInterval> | undefined;
-  let sweeping = false;
-  const startSweep = (): void => {
-    if (dryRun || sweepTimer) return;
-    sweepTimer = setInterval(
-      () => {
-        if (sweeping) return;
-        sweeping = true;
-        orch
-          .sweep()
-          .then(async (events) => {
-            for (const e of events) await announce(e);
-          })
-          .catch(() => undefined)
-          .finally(() => {
-            sweeping = false;
-          });
-      },
-      Number(process.env.PI_ORCH_SWEEP_MS ?? 20_000),
-    );
-    sweepTimer.unref();
-  };
-
-  let idleTimer: ReturnType<typeof setInterval> | undefined;
-  const idleWatch = new IdleWatch();
-  let idleChecking = false;
-  const stallWatch = new StallWatch();
-  const prWatch = new PrActionWatch();
-  const fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private sweeping = false;
+  startSweep(): void {
+    if (this.dryRun || this.sweepTimer) return;
+    this.sweepTimer = setInterval(() => void this.runSweep(), Number(process.env.PI_ORCH_SWEEP_MS ?? 20_000));
+    this.sweepTimer.unref();
+  }
+  private async runSweep(): Promise<void> {
+    if (this.sweeping) return;
+    this.sweeping = true;
+    try {
+      for (const event of await this.orch.sweep()) await this.announce(event);
+    } catch {
+      return;
+    } finally {
+      this.sweeping = false;
+    }
+  }
+  private idleTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly idleWatch = new IdleWatch();
+  private idleChecking = false;
+  private readonly stallWatch = new StallWatch();
+  private readonly prWatch = new PrActionWatch();
+  private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
     maxAttempts: envPositive(process.env.PI_ORCH_FIX_ATTEMPTS, 2),
   });
-  const prChecked = new Map<string, number>();
-  const planStore = new PlanStore(join(defaultStateDir(), "plans"));
-  const mergePolicies = new MergePolicyStore(join(defaultStateDir(), "merge-policy"));
-  const integrations = new IntegrationStore(join(defaultStateDir(), "integration"));
-  const reviewNoticed = new Set<string>();
-  // keep: lançamentos em curso nesta sessão (planId/itemId); a varredura de órfãos não mexe neles.
-  const launching = new Set<string>();
-  const ORPHAN_LAUNCH_MS = envPositive(process.env.PI_ORCH_ORPHAN_LAUNCH_MS, 120_000);
-  const planFailures = new PlanFailureWatch();
-  const planFailureLog = join(defaultStateDir(), "plan-failures.log");
-  // keep: aviso sai só na primeira falha do episódio (ver PlanFailureWatch); o registro estruturado vai para planFailureLog.
-  const notifyPlanFailure = (failure: PlanFailure): void => {
-    writePlanFailure(planFailureLog, failure);
-    emitEvent(eventSink, EVENT_POLICY["plan-failed"], {
+  private readonly prChecked = new Map<string, number>();
+  private readonly planStore = new PlanStore(join(defaultStateDir(), "plans"));
+  private readonly mergePolicies = new MergePolicyStore(join(defaultStateDir(), "merge-policy"));
+  private readonly integrations = new IntegrationStore(join(defaultStateDir(), "integration"));
+  private readonly reviewNoticed = new Set<string>();
+  private readonly launching = new Set<string>();
+  private readonly ORPHAN_LAUNCH_MS = envPositive(process.env.PI_ORCH_ORPHAN_LAUNCH_MS, 120_000);
+  private readonly planFailures = new PlanFailureWatch();
+  private readonly planFailureLog = join(defaultStateDir(), "plan-failures.log");
+  notifyPlanFailure(failure: PlanFailure): void {
+    writePlanFailure(this.planFailureLog, failure);
+    emitEvent(this.eventSink, EVENT_POLICY["plan-failed"], {
       customType: "orch-event",
-      content: `Falha em ${failure.where}${failure.plan_id ? ` do plano ${failure.plan_id}` : ""}: ${failure.error}. O ciclo seguiu; a próxima varredura tenta de novo. Registro: ${planFailureLog}.`,
+      content: `Falha em ${failure.where}${failure.plan_id ? ` do plano ${failure.plan_id}` : ""}: ${failure.error}. O ciclo seguiu; a próxima varredura tenta de novo. Registro: ${this.planFailureLog}.`,
       display: true,
     });
-  };
-  const visionNote = (projectPath: string): string => {
+  }
+  visionNote(projectPath: string): string {
     const vn = missingVisionNotice(projectPath, readVision(projectPath));
     return vn ? ` ${vn}` : "";
-  };
-  const launchReadyItems = async (planId: string): Promise<void> => {
-    const plan = planStore.show(planId);
-    for (const item of launchable(plan).filter((i) => itemOwnedBy(i, (p) => orch.ownsProject(p)))) {
+  }
+  async launchReadyItems(planId: string): Promise<void> {
+    const plan = this.planStore.show(planId);
+    for (const item of launchable(plan).filter((i) => itemOwnedBy(i, (p) => this.orch.ownsProject(p)))) {
       // keep: o teto PI_ORCH_MAX_ACTIVE também vale para o avanço automático; sem vaga o item fica pendente e a próxima varredura tenta de novo.
-      if (launchRoom(maxActive, orch.activeCount()) === 0) break;
+      if (launchRoom(this.maxActive, this.orch.activeCount()) === 0) break;
       const spec = item.delegate;
       if (!spec) continue;
       try {
-        planStore.reserve(planId, item.id);
+        this.planStore.reserve(planId, item.id);
       } catch {
         continue;
       }
       const key = `${planId}/${item.id}`;
-      launching.add(key);
+      this.launching.add(key);
       try {
-        const task = await orch.delegate({
+        const task = await this.orch.delegate({
           ...spec,
           role: spec.role ?? `plano-${planId}`,
           mode: spec.mode as DelegateInput["mode"],
           ...delegateAuthority(plan, item.id),
           ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
         });
-        planStore.launched(planId, item.id, task.task_id);
-        emitEvent(eventSink, EVENT_POLICY["plan-launched"], {
+        this.planStore.launched(planId, item.id, task.task_id);
+        emitEvent(this.eventSink, EVENT_POLICY["plan-launched"], {
           customType: "orch-event",
-          content: `Plano ${planId}, item ${item.id} (${item.title}): lancei a tarefa ${task.task_id} (${projectLabel(task.project_id)}).${visionNote(spec.project_path)}`,
+          content: `Plano ${planId}, item ${item.id} (${item.title}): lancei a tarefa ${task.task_id} (${projectLabel(task.project_id)}).${this.visionNote(spec.project_path)}`,
           display: true,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        planStore.blocked(planId, item.id, msg);
-        emitEvent(eventSink, EVENT_POLICY["launch-failed"], {
+        this.planStore.blocked(planId, item.id, msg);
+        emitEvent(this.eventSink, EVENT_POLICY["launch-failed"], {
           customType: "orch-event",
           content: `Plano ${planId}, item ${item.id} (${item.title}) não foi lançado: ${msg}. Decida: corrigir a especificação ou seguir manualmente.`,
           display: true,
         });
       } finally {
-        launching.delete(key);
+        this.launching.delete(key);
       }
     }
-  };
-  const launchReady = (planId: string): Promise<void> =>
-    guardPlanStep(
-      planFailures,
+  }
+  launchReady(planId: string): Promise<void> {
+    return guardPlanStep(
+      this.planFailures,
       `launchReady:${planId}`,
       "launchReady",
       planId,
-      () => launchReadyItems(planId),
-      notifyPlanFailure,
+      () => this.launchReadyItems(planId),
+      (...args) => this.notifyPlanFailure(...args),
     );
-  // keep: reserva órfã (processo caiu entre reserve() e orch.delegate) é adotada se a tarefa existe; sem ela, vira blocked e não é relançada, para não duplicar.
-  const recoverOrphanLaunches = (): void => {
-    for (const planId of planStore.list()) {
-      const plan = planStore.show(planId);
-      if (!planOwnedBy(plan, (p) => orch.ownsProject(p))) continue;
-      const inFlight = new Set(
-        [...launching].filter((k) => k.startsWith(`${planId}/`)).map((k) => k.slice(planId.length + 1)),
-      );
-      for (const item of orphanLaunches(plan, Date.now(), ORPHAN_LAUNCH_MS, inFlight)) {
-        // keep: tarefa já atribuída a outro item do plano (mesmo papel e projeto) não pode ser adotada de novo.
-        const taken = new Set(planStore.show(planId).items.flatMap((i) => (i.task_id ? [i.task_id] : [])));
-        const taskId = findOwnedLaunch(item, planId, orch.owned(), taken);
-        if (taskId) {
-          planStore.launched(planId, item.id, taskId);
-          emitEvent(eventSink, EVENT_POLICY["plan-launched"], {
-            customType: "orch-event",
-            content: `Plano ${planId}, item ${item.id} (${item.title}): reserva interrompida recuperada; tarefa ${taskId} já existia.`,
-            display: true,
-          });
-          continue;
-        }
-        const msg = "lançamento interrompido antes de criar a tarefa";
-        planStore.blocked(planId, item.id, msg);
-        emitEvent(eventSink, EVENT_POLICY["launch-failed"], {
+  }
+  recoverOrphanLaunches(): void {
+    for (const planId of this.planStore.list()) this.recoverOrphanLaunchesForPlan(planId);
+  }
+  private recoverOrphanLaunchesForPlan(planId: string): void {
+    const plan = this.planStore.show(planId);
+    if (!planOwnedBy(plan, (p) => this.orch.ownsProject(p))) return;
+    const inFlight = new Set(
+      [...this.launching].filter((k) => k.startsWith(`${planId}/`)).map((k) => k.slice(planId.length + 1)),
+    );
+    for (const item of orphanLaunches(plan, Date.now(), this.ORPHAN_LAUNCH_MS, inFlight)) {
+      // keep: tarefa já atribuída a outro item do plano (mesmo papel e projeto) não pode ser adotada de novo.
+      const taken = new Set(this.planStore.show(planId).items.flatMap((i) => (i.task_id ? [i.task_id] : [])));
+      const taskId = findOwnedLaunch(item, planId, this.orch.owned(), taken);
+      if (taskId) {
+        this.planStore.launched(planId, item.id, taskId);
+        emitEvent(this.eventSink, EVENT_POLICY["plan-launched"], {
           customType: "orch-event",
-          content: `Plano ${planId}, item ${item.id} (${item.title}) não foi lançado: ${msg}. Não relancei para evitar duplicata. Decida: relançar ou seguir manualmente.`,
+          content: `Plano ${planId}, item ${item.id} (${item.title}): reserva interrompida recuperada; tarefa ${taskId} já existia.`,
           display: true,
         });
+        continue;
       }
+      const msg = "lançamento interrompido antes de criar a tarefa";
+      this.planStore.blocked(planId, item.id, msg);
+      emitEvent(this.eventSink, EVENT_POLICY["launch-failed"], {
+        customType: "orch-event",
+        content: `Plano ${planId}, item ${item.id} (${item.title}) não foi lançado: ${msg}. Não relancei para evitar duplicata. Decida: relançar ou seguir manualmente.`,
+        display: true,
+      });
     }
-  };
-  const advancePlans = async (): Promise<void> => {
-    for (const planId of planStore.list()) {
+  }
+  async advancePlans(): Promise<void> {
+    for (const planId of this.planStore.list()) {
       await guardPlanStep(
-        planFailures,
+        this.planFailures,
         `advancePlans:${planId}`,
         "advancePlans",
         planId,
         async () => {
-          if (!planOwnedBy(planStore.show(planId), (p) => orch.ownsProject(p))) return;
-          await launchReady(planId);
+          if (!planOwnedBy(this.planStore.show(planId), (p) => this.orch.ownsProject(p))) return;
+          await this.launchReady(planId);
           // keep: aviso só na transição para concluído; o plano já concluído é varrido de novo a cada ciclo e não pode reemitir.
-          if (!planStore.completedNow(planId)) return;
-          const plan = planStore.show(planId);
-          emitEvent(eventSink, EVENT_POLICY["plan-completed"], {
+          if (!this.planStore.completedNow(planId)) return;
+          const plan = this.planStore.show(planId);
+          emitEvent(this.eventSink, EVENT_POLICY["plan-completed"], {
             customType: "orch-event",
             content: `Plano ${planId} (${plan.title}) concluído: ${plan.items.map((i) => `${i.id} ${i.title}${i.pr ? ` (${i.pr})` : ""}`).join("; ")}.`,
             display: true,
           });
         },
-        notifyPlanFailure,
+        (...args) => this.notifyPlanFailure(...args),
       );
     }
-  };
-  const recordFix = (taskId: string, action: FixAction): void => {
+  }
+  recordFix(taskId: string, action: FixAction): void {
     const ev = deliveryFromFix(action, taskId);
-    if (ev) planStore.recordDelivery(ev);
-  };
-  const reconcileItem = async (planId: string, item: PlanItem, taskId: string): Promise<void> => {
-    const task = orch.get(taskId);
-    if (!orch.ownsTask(task)) return;
+    if (ev) this.planStore.recordDelivery(ev);
+  }
+  async reconcileItem(planId: string, item: PlanItem, taskId: string): Promise<void> {
+    const task = this.orch.get(taskId);
+    if (!this.orch.ownsTask(task)) return;
     const url = prUrlOf(task);
-    const pr = url ? prFromUrl(url) : null;
-    // keep: item sem PR avança no done; antes disso passa pela revisão de escopo. Item com PR avança no merge, que já é aprovado pelo usuário.
-    if (task.status === "done" && !url) {
-      await gateDoneWithoutPr(task, planId, item);
-      return;
-    }
-    if (!url || !pr || Date.now() - (prChecked.get(task.task_id) ?? 0) < PR_CHECK_MS) return;
-    prChecked.set(task.task_id, Date.now());
-    const state = await fetchPrStateAt(task.project_path, pr);
-    if (prVerdict(state) !== "merged") return;
-    if (planStore.markMerged(task.task_id).length === 0) return;
-    emitEvent(eventSink, EVENT_POLICY["plan-transition"], {
-      customType: "orch-event",
-      content: `Plano ${planId}, item ${item.id}: PR #${pr.number} mergeada (tarefa ${task.task_id}). Lançando o próximo passo.`,
-      display: true,
-    });
-    await advancePlans();
-  };
-  const reconcilePlans = async (): Promise<void> => {
+    if (await this.advanceDoneItem(task, planId, item, url)) return;
+    const target = this.reconcilePrTarget(url);
+    if (!target || this.prCheckIsFresh(task)) return;
+    this.prChecked.set(task.task_id, Date.now());
+    await this.reconcileMergedItem(task, planId, item, target);
+  }
+  async reconcilePlans(): Promise<void> {
     await guardPlanStep(
-      planFailures,
+      this.planFailures,
       "recoverOrphanLaunches",
       "recoverOrphanLaunches",
       null,
-      () => recoverOrphanLaunches(),
-      notifyPlanFailure,
+      () => this.recoverOrphanLaunches(),
+      (...args) => this.notifyPlanFailure(...args),
     );
-    for (const planId of planStore.list()) {
+    for (const planId of this.planStore.list()) {
       await guardPlanStep(
-        planFailures,
+        this.planFailures,
         `reconcilePlans:${planId}`,
         "reconcilePlans",
         planId,
         async () => {
-          for (const item of trackedItems(planStore.show(planId))) {
+          for (const item of trackedItems(this.planStore.show(planId))) {
             const taskId = item.task_id;
             if (!taskId) continue;
             await guardPlanStep(
-              planFailures,
+              this.planFailures,
               `reconcilePlans:${planId}/${item.id}`,
               "reconcilePlans",
               planId,
-              () => reconcileItem(planId, item, taskId),
-              notifyPlanFailure,
+              () => this.reconcileItem(planId, item, taskId),
+              (...args) => this.notifyPlanFailure(...args),
             );
           }
         },
-        notifyPlanFailure,
+        (...args) => this.notifyPlanFailure(...args),
       );
     }
     // keep: item pendente por falta de vaga é lançado quando uma tarefa termina, sem turno de LLM.
-    await advancePlans();
-  };
-  const gateDoneWithoutPr = async (task: TaskRecord, planId: string, item: PlanItem): Promise<void> => {
+    await this.advancePlans();
+  }
+  async gateDoneWithoutPr(task: TaskRecord, planId: string, item: PlanItem): Promise<void> {
     const step = scopeStep(item.scope, task.verification);
     if (step.action === "wait") return;
-    if (step.action === "request") {
-      const delegate = item.delegate;
-      planStore.requestScope(planId, item.id);
-      emitEvent(eventSink, EVENT_POLICY["scope-review"], {
-        customType: "orch-event",
-        content: scopeReviewText({
-          taskId: task.task_id,
-          planId,
-          itemId: item.id,
-          itemTitle: item.title,
-          projectLabel: projectLabel(task.project_id),
-          projectPath: task.project_path,
-          request: delegate?.request ?? item.title,
-          objective: delegate?.objective ?? "(não informado)",
-          source: delegate?.source ?? task.source ?? null,
-          branch: task.branch ?? delegate?.branch ?? null,
-          artifacts: task.artifacts,
-          vision: readVision(task.project_path),
-        }),
-        display: true,
-      });
-      return;
-    }
-    if (step.action === "block") {
-      planStore.blocked(planId, item.id, step.reason);
-      emitEvent(eventSink, EVENT_POLICY["scope-blocked"], {
-        customType: "orch-event",
-        content: `Plano ${planId}, item ${item.id} (${item.title}): tarefa ${task.task_id} ${step.reason}. O plano não avança. Decida: corrigir, ajustar a spec ou seguir manualmente.`,
-        display: true,
-      });
-      return;
-    }
-    if (planStore.markTaskDone(task.task_id).length === 0) return;
-    const scopeLine = item.scope?.verdict === "aligned" ? ` Escopo conferido: ${item.scope.reason}.` : "";
-    emitEvent(eventSink, EVENT_POLICY["plan-transition"], {
-      customType: "orch-event",
-      content: `Plano ${planId}, item ${item.id}: tarefa ${task.task_id} concluída sem PR.${scopeLine} Lançando o próximo passo.`,
-      display: true,
-    });
-    await advancePlans();
-  };
-  // keep: o parecer chega por orch_scope_verdict; reconcilePlans reavalia o item na hora, sem esperar a varredura.
-  const recordScopeVerdict = async (taskId: string, raw: string): Promise<string> => {
+    if (step.action === "request") return this.requestScopeReview(task, planId, item);
+    if (step.action === "block") return this.blockScopeReview(task, planId, item, step.reason);
+    await this.completeDoneWithoutPr(task, planId, item);
+  }
+  async recordScopeVerdict(taskId: string, raw: string): Promise<string> {
     const v = parseScopeVerdict(raw);
-    const touched = planStore.recordScope(taskId, v.verdict, v.reason);
+    const touched = this.planStore.recordScope(taskId, v.verdict, v.reason);
     if (touched.length === 0) throw new Error(`nenhum item aguarda revisão de escopo para a tarefa ${taskId}`);
-    await reconcilePlans();
+    await this.reconcilePlans();
     return `Parecer de escopo registrado para ${taskId}: ${v.verdict}. ${v.reason}`;
-  };
-  const mergeApproved = async (
+  }
+  async mergeApproved(
     t: TaskRecord,
     source: string,
     pr: { owner: string; name: string; number: number },
     remote: string,
     head: string,
     assessment: ReviewAssessment | null,
-  ): Promise<void> => {
+  ): Promise<void> {
     const ticket = ticketFacts(t);
     const result = await requestIntegration(
       {
         repo: `${pr.owner}/${pr.name}`,
         number: pr.number,
         expected_head_sha: head,
-        policy: repoPolicyFor(mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge, t.max_risk),
+        policy: repoPolicyFor(this.mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge, t.max_risk),
         ticket,
         review: { head_sha: head, approved: true, assessment },
       },
-      { github: ghMergeGithub(remote, t.project_path), store: integrations },
+      { github: ghMergeGithub(remote, t.project_path), store: this.integrations },
     );
     const route = integrationRoute(result);
     if (route.kind === "merge_requested") {
-      planStore.recordDelivery({ name: "merge_eligible", task_id: t.task_id, head_sha: head });
+      this.planStore.recordDelivery({ name: "merge_eligible", task_id: t.task_id, head_sha: head });
       return;
     }
     const key = `${t.task_id}@${head}`;
-    if (reviewNoticed.has(key)) return;
-    reviewNoticed.add(key);
-    if (route.kind === "ask_worker") {
-      try {
-        await orch.send(t.task_id, integrationFixText(source, head, route.reasons));
-      } catch (err) {
-        emitEvent(eventSink, EVENT_POLICY["send-failed"], {
-          customType: "orch-event",
-          content: `${taskHeadline(t, source, `PR #${pr.number} aprovada, merge pendente`)} Não consegui enviar ao worker o que falta: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual.`,
-          display: true,
-        });
-      }
-      return;
-    }
-    const why = route.reasons.join("; ");
-    emitEvent(eventSink, EVENT_POLICY["review-approved"], {
-      customType: "orch-event",
-      content: route.manual
-        ? `${taskHeadline(t, source, `PR #${pr.number} aprovada pelo review`)} Precisa da sua aprovação para o merge: ${why}. Decida: aprovar o merge ou não. O plano avança quando a PR for mergeada.`
-        : `${taskHeadline(t, source, `PR #${pr.number} aprovada pelo review`)} Merge automático não pedido: ${why}. O plano avança quando a PR for mergeada.`,
-      display: true,
-    });
-  };
-  const applyReview = async (
+    if (this.reviewNoticed.has(key)) return;
+    this.reviewNoticed.add(key);
+    if (await this.askWorkerToFixMerge(t, source, pr, head, route)) return;
+    if (route.kind === "ask_user") this.emitReviewApproved(t, source, pr, route);
+  }
+  async applyReview(
     t: TaskRecord,
     source: string,
     pr: { owner: string; name: string; number: number },
     remote: string,
     head: string,
     review: ReviewResult,
-  ): Promise<void> => {
-    const out = fixLoop.apply(t.task_id, reviewEvent(review));
-    if (out.action.kind === "approved") return mergeApproved(t, source, pr, remote, head, reviewAssessment(review));
-    recordFix(t.task_id, out.action);
-    if (out.action.kind === "send_findings") {
-      try {
-        await orch.send(t.task_id, findingsText(source, head, review));
-      } catch (err) {
-        fixLoop.restore(t.task_id, out.previous);
-        emitEvent(eventSink, EVENT_POLICY["send-failed"], {
-          customType: "orch-event",
-          content: `${taskHeadline(t, source, `PR #${pr.number} reprovada pelo review`)} Não consegui enviar os achados ao worker: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual.`,
-          display: true,
-        });
-      }
-    } else if (out.action.kind === "blocked") {
-      emitEvent(eventSink, EVENT_POLICY["fix-blocked"], {
-        customType: "orch-event",
-        content: `${taskHeadline(t, source, `PR #${pr.number} reprovada pelo review`)} ${out.action.reason}. Decida: corrigir manualmente ou orch_send.`,
-        display: true,
-      });
-    }
-  };
-  const checkPr = async (
+  ): Promise<void> {
+    const out = this.fixLoop.apply(t.task_id, reviewEvent(review));
+    if (out.action.kind === "approved")
+      return this.mergeApproved(t, source, pr, remote, head, reviewAssessment(review));
+    this.recordFix(t.task_id, out.action);
+    if (out.action.kind === "send_findings") await this.sendReviewFindings(t, source, pr, head, review, out.previous);
+    if (out.action.kind === "blocked") this.reportBlockedReview(t, source, pr, out.action.reason);
+  }
+  async checkPr(t: TaskRecord, source: string, pr: { owner: string; name: string; number: number }): Promise<void> {
+    const remote = originUrl(t.project_path);
+    const s = await fetchPrState(remote, pr.number, pr.owner, pr.name, t.project_path);
+    const verdict = prVerdict(s);
+    if (verdict === "merged") return this.handleMergedPr(t, source, pr, s);
+    await this.handleOpenPr(t, source, pr, remote, s, verdict);
+  }
+  private async handleMergedPr(
     t: TaskRecord,
     source: string,
     pr: { owner: string; name: string; number: number },
-  ): Promise<void> => {
-    const remote = originUrl(t.project_path);
-    const s = await fetchPrState(remote, pr.number, pr.owner, pr.name, t.project_path);
+    s: Awaited<ReturnType<typeof fetchPrState>>,
+  ): Promise<void> {
+    const noticeKey = mergedNoticeKey(t.task_id, source, s.headRefOid);
+    if (!mergeNotices.claim(noticeKey)) return;
+    try {
+      this.prWatch.forget(t.task_id);
+      this.fixLoop.apply(t.task_id, { type: "revoke", reason: "PR mergeada" });
+      const outcome = await this.orch.closeMerged(t.task_id);
+      const plan = this.planStore.markMerged(t.task_id).map((m) => `plano ${m.plan}, item ${m.item}`);
+      this.planStore.recordDelivery({ name: "merged", task_id: t.task_id, pr: source });
+      await this.advancePlans();
+      const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
+      const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
+      const headline = taskHeadline(t, source, `PR #${pr.number} mergeada`);
+      this.emitMergedNotice(headline, closed, planLine, plan.length > 0);
+    } catch (err) {
+      mergeNotices.release(noticeKey);
+      throw err;
+    }
+    return;
+  }
+  private async handleOpenPr(...args: OpenPrParams): Promise<void> {
+    const [t, source, pr, remote, s, verdict] = args;
     const label = projectLabel(t.project_id);
-    const verdict = prVerdict(s);
-    if (verdict === "merged") {
-      const noticeKey = mergedNoticeKey(t.task_id, source, s.headRefOid);
-      if (!mergeNotices.claim(noticeKey)) return;
+    if (!(await this.trackOpenPr(t, source, pr, remote, s, verdict))) return;
+    const action = this.preparePrAction(t, s, verdict);
+    if (!action) return;
+    await this.sendPreparedPrAction(t, source, pr, remote, s, action, label);
+  }
+  private async sendPreparedPrAction(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    remote: string,
+    s: Awaited<ReturnType<typeof fetchPrState>>,
+    action: { kind: PrAction; red: string[] },
+    label: string,
+  ): Promise<void> {
+    if (action.kind !== "ci") {
+      await this.sendPrFix(t, source, pr, s, action.kind, action.red, label, null);
+      return;
+    }
+    const fix = await this.prepareCiFix(t, source, pr, remote, s, action.red);
+    if (!fix || fix.action.kind !== "send_ci_fix") return;
+    await this.sendPrFix(t, source, pr, s, action.kind, action.red, label, fix);
+  }
+
+  private async trackOpenPr(...args: OpenPrParams): Promise<boolean> {
+    const [t, source, pr, remote, s, verdict] = args;
+    this.planStore.recordDelivery({ name: "pr_open", task_id: t.task_id, pr: source, head_sha: s.headRefOid });
+    if (verdict === "pending" || this.planStore.pausedFor(t.task_id)) return false;
+    const head = this.fixLoop.apply(t.task_id, { type: "head", head_sha: s.headRefOid });
+    this.recordFix(t.task_id, head.action);
+    const review = readReview(this.stateDir, pr, s.headRefOid);
+    if (review) await this.applyReview(t, source, pr, remote, s.headRefOid, review);
+    return true;
+  }
+  private preparePrAction(
+    t: TaskRecord,
+    s: Awaited<ReturnType<typeof fetchPrState>>,
+    verdict: ReturnType<typeof prVerdict>,
+  ): { kind: PrAction; red: string[] } | null {
+    const red = this.redChecks(s, verdict);
+    const kind = this.actionKind(verdict, red);
+    this.prWatch.shouldAct(t.task_id, s.headRefOid, verdict === "conflict", "conflict");
+    this.prWatch.shouldAct(t.task_id, s.headRefOid, red.length > 0, "ci");
+    if (kind === null || !this.prWatch.shouldAct(t.task_id, s.headRefOid, true, kind)) return null;
+    return { kind, red };
+  }
+  private redChecks(s: Awaited<ReturnType<typeof fetchPrState>>, verdict: ReturnType<typeof prVerdict>): string[] {
+    return verdict === "conflict" ? [] : failingChecks(s);
+  }
+  private actionKind(verdict: ReturnType<typeof prVerdict>, red: string[]): PrAction | null {
+    if (verdict === "conflict") return "conflict";
+    return red.length > 0 ? "ci" : null;
+  }
+
+  async checkIdle(): Promise<void> {
+    if (this.dryRun || this.idleChecking) return;
+    this.idleChecking = true;
+    try {
+      await this.checkIdleSurfaces();
+    } catch {
+      this.reportIdleFailure();
+    } finally {
+      this.idleChecking = false;
+    }
+  }
+  startIdleWatch(): void {
+    if (this.dryRun || this.idleTimer) return;
+    this.idleTimer = setInterval(() => void this.checkIdle(), IDLE_CHECK_MS);
+    this.idleTimer.unref();
+  }
+  async startHook(): Promise<void> {
+    if (this.dryRun || this.hookHandle) return;
+    this.hookHandle = await startHook0(
+      this.hookToken,
+      async (taskId) => {
+        const event = await this.orch.noticeFor(taskId);
+        if (event) await this.announce(event);
+      },
+      Number(process.env.PI_ORCH_HOOK_PORT ?? 0),
+    );
+    this.orch.setHook(this.hookHandle.url, this.hookToken);
+  }
+  async startTask(input: DelegateInput): Promise<string> {
+    const task = await this.orch.delegate(input);
+    return task.task_id;
+  }
+  private orchUsage: ReturnType<typeof orchestratorUsage> | null = null;
+
+  constructor(pi: ExtensionAPI) {
+    this.pi = pi;
+  }
+
+  wire(): void {
+    this.pi.registerEntryRenderer(UI_ENTRY, (entry) => {
+      const text = (entry.data as { content?: string } | undefined)?.content ?? "";
+      return { render: () => text.split("\n"), invalidate: () => {} };
+    });
+    this.pi.on("session_start", (_event, ctx) => {
+      this.orchUsage = orchestratorUsage(ctx.sessionManager.getEntries());
+    });
+    this.pi.on("agent_end", (_event, ctx) => {
+      this.orchUsage = orchestratorUsage(ctx.sessionManager.getEntries());
+    });
+    this.pi.on("session_start", async (_event, ctx) => {
+      if (this.dryRun) return;
+      const key = scopeKey(ctx.cwd);
+      this.ownerDir = scopeOwnerDir(this.stateDir, key);
+      const own = acquireOwnership(this.ownerDir);
+      this.owner = own.owner;
+      this.ownerPid = own.holder?.pid;
+      if (!this.owner) {
+        emitEvent(this.eventSink, EVENT_POLICY["readonly-session"], {
+          customType: "orch-event",
+          content: `Outra sessão do orquestrador (pid ${this.ownerPid}) já cuida deste projeto (${ctx.cwd}). Esta sessão está em modo somente leitura: consulta sim; não lança, não responde, não cancela e não avisa.`,
+          display: true,
+        });
+        return;
+      }
       try {
-        prWatch.forget(t.task_id);
-        fixLoop.apply(t.task_id, { type: "revoke", reason: "PR mergeada" });
-        const outcome = await orch.closeMerged(t.task_id);
-        const plan = planStore.markMerged(t.task_id).map((m) => `plano ${m.plan}, item ${m.item}`);
-        planStore.recordDelivery({ name: "merged", task_id: t.task_id, pr: source });
-        await advancePlans();
-        const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
-        const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
-        const headline = taskHeadline(t, source, `PR #${pr.number} mergeada`);
-        if (plan.length > 0) {
-          emitEvent(eventSink, EVENT_POLICY["pr-merged-with-plan"], {
+        this.store.archiveOldTasks(Date.now());
+      } catch (error) {
+        console.error(
+          `pi-orch: falha ao arquivar tarefas antigas: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      this.orch.setScope(key, (projectPath) => ownsByRepo(projectPath, key, ctx.cwd));
+      this.orch.adoptUnowned(legacyAdopter({ key, cwd: ctx.cwd, stateDir: this.stateDir }));
+      try {
+        const terminal = new Set(
+          this.orch
+            .owned()
+            .filter((t) => !isActive(t.status))
+            .map((t) => t.task_id),
+        );
+        const projects = [...new Set(this.orch.owned().map((t) => t.project_path))];
+        const leasesNow = (): OrphanLease[] =>
+          projects.flatMap((p) => orphanLeases(treehouseOps, p, terminal).map((l) => ({ ...l, project: basename(p) })));
+        const orphans = leasesNow();
+        if (orphans.length > 0) {
+          for (const o of orphans) {
+            try {
+              this.orch.release(o.holder);
+            } catch {}
+          }
+          const stillLeased = new Set(leasesNow().map((o) => o.path));
+          const released = orphans.filter((o) => !stillLeased.has(o.path));
+          const kept = orphans
+            .filter((o) => stillLeased.has(o.path))
+            .map((o) => ({ ...o, note: this.orch.get(o.holder).worktree_note ?? "motivo não registrado" }));
+          emitEvent(this.eventSink, EVENT_POLICY["orphan-worktrees"], {
             customType: "orch-event",
-            content: `${headline} ${closed}.${planLine}`,
-            display: true,
-          });
-        } else {
-          emitEvent(eventSink, EVENT_POLICY["pr-merged-no-plan"], {
-            customType: "orch-event",
-            content: `${headline} ${closed}. Confira se há próximo passo e diga ao usuário.`,
+            content: orphanReleaseNoticeFor({ released, kept }),
             display: true,
           });
         }
-      } catch (err) {
-        mergeNotices.release(noticeKey);
-        throw err;
+      } catch {}
+      await this.checkIdle();
+      this.startIdleWatch();
+      await this.startHook();
+      this.startSweep();
+      const pane = process.env.HERDR_PANE_ID;
+      if (pane) {
+        // keep: só o pane próprio da sessão; nunca renomeia pane de worker ou de terceiros.
+        execFile(
+          "herdr",
+          ["agent", "rename", pane, orchestratorAgentName(ctx.cwd)],
+          { timeout: 15_000 },
+          () => undefined,
+        );
+        execFile("herdr", ["pane", "rename", pane, ORCHESTRATOR_PANE_LABEL], { timeout: 15_000 }, () => undefined);
       }
-      return;
-    }
-    planStore.recordDelivery({ name: "pr_open", task_id: t.task_id, pr: source, head_sha: s.headRefOid });
-    if (verdict === "pending" || planStore.pausedFor(t.task_id)) return;
-    const head = fixLoop.apply(t.task_id, { type: "head", head_sha: s.headRefOid });
-    recordFix(t.task_id, head.action);
-    // keep: o review é disparado pelo hook pr-review no worker (abrir/atualizar PR); aqui só se consome o veredito do head.
-    const review = readReview(stateDir, pr, s.headRefOid);
-    if (review) await applyReview(t, source, pr, remote, s.headRefOid, review);
-    const conflict = verdict === "conflict";
-    const red = conflict ? [] : failingChecks(s);
-    const kind: PrAction | null = conflict ? "conflict" : red.length > 0 ? "ci" : null;
-    prWatch.shouldAct(t.task_id, s.headRefOid, conflict, "conflict");
-    prWatch.shouldAct(t.task_id, s.headRefOid, red.length > 0, "ci");
-    if (kind === null || !prWatch.shouldAct(t.task_id, s.headRefOid, true, kind)) return;
-    let fix: { action: FixAction; previous: FixRecord | null } | null = null;
-    if (kind === "ci") {
-      const failed = s.checks.filter((c) => red.includes(c.name));
-      const logs = await Promise.all(failed.map((c) => readFailedCheckLog(c.run_id, t.project_path, remote)));
-      const classifications = logs.map(classifyCiFailure);
-      const external = classifications.find((c) => c.kind !== "code");
-      if (external) {
-        prWatch.markActed(t.task_id, s.headRefOid, "ci");
-        const reason = classifications.map((c) => c.reason).join("; ");
-        fix = fixLoop.apply(t.task_id, { type: "ci_infra", head_sha: s.headRefOid, checks: red, reason });
-        emitEvent(eventSink, EVENT_POLICY["fix-blocked"], {
+      await this.orch.reconcile();
+      const pending = await this.orch.pendingNotices();
+      if (pending.length > 0) {
+        emitEvent(this.eventSink, EVENT_POLICY["pending-replay"], {
           customType: "orch-event",
-          content: `${taskHeadline(t, source, `PR #${pr.number} com falha de CI infra/flaky`)} Checks: ${red.join(", ")}. ${reason}. Não acionei o worker nem consumi tentativa; aguardando novo resultado do CI.`,
-          display: true,
+          content: pending.map((e) => (e.kind === "ask" ? this.askTextFor(e) : modelMessageFor(e))).join("\n\n---\n\n"),
+          display: false,
+          details: { pending: pending.map((e) => e.task_id) },
         });
-        return;
+        for (const e of pending) this.orch.markEventDelivered(e);
       }
-      fix = fixLoop.apply(t.task_id, { type: "ci_red", head_sha: s.headRefOid, checks: red });
-      recordFix(t.task_id, fix.action);
-      if (fix.action.kind === "blocked") {
-        emitEvent(eventSink, EVENT_POLICY["fix-blocked"], {
-          customType: "orch-event",
-          content: `${taskHeadline(t, source, `PR #${pr.number} com CI vermelho`)} ${fix.action.reason}. Decida: corrigir manualmente ou orch_send.`,
-          display: true,
-        });
-        return;
-      }
-      if (fix.action.kind !== "send_ci_fix") return;
+    });
+    this.pi.on("cache_warming_decision", () => cacheWarmingOverride());
+    this.pi.on("tool_call", (event, ctx) => {
+      if (event.toolName !== "subagent") return undefined;
+      const reason = oracleCallGate({ agent: event.input.agent, cwd: ctx.cwd });
+      if (reason) return { block: true, reason };
+      return undefined;
+    });
+    this.pi.on("before_agent_start", (event) => {
+      if (event.systemPrompt.includes(ORCHESTRATOR_ROLE)) return;
+      return { systemPrompt: `${event.systemPrompt}\n\n${ORCHESTRATOR_ROLE}` };
+    });
+    this.pi.on("session_shutdown", () => {
+      this.lifecycle.dispose();
+      for (const left of this.notices.drain()) this.orch.reopenNotice(left.event.task_id);
+      if (this.owner && !this.dryRun && this.ownerDir) releaseOwnership(this.ownerDir);
+      this.hookHandle?.close();
+      this.hookHandle = undefined;
+      if (this.sweepTimer) clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
+      if (this.idleTimer) clearInterval(this.idleTimer);
+      this.idleTimer = undefined;
+      this.idleWatch.reset();
+    });
+    registerOrchestratorTools(this.pi, {
+      orch: this.orch,
+      planStore: this.planStore,
+      eventSink: this.eventSink,
+      dryRun: this.dryRun,
+      maxActive: this.maxActive,
+      queue: this.queue,
+      assertWritable: (...args) => this.assertWritable(...args),
+      chooseModel: (...args) => this.chooseModel(...args),
+      startTask: (...args) => this.startTask(...args),
+      launchReady: (...args) => this.launchReady(...args),
+      scopeVerdict: (...args) => this.recordScopeVerdict(...args),
+      usage: () => this.orchUsage,
+    });
+  }
+  private async prepareCiFix(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    remote: string,
+    s: Awaited<ReturnType<typeof fetchPrState>>,
+    red: string[],
+  ): Promise<{ action: FixAction; previous: FixRecord | null } | null> {
+    const failed = s.checks.filter((c) => red.includes(c.name));
+    const logs = await Promise.all(failed.map((c) => readFailedCheckLog(c.run_id, t.project_path, remote)));
+    const classifications = logs.map(classifyCiFailure);
+    const external = classifications.find((c) => c.kind !== "code");
+    if (external) {
+      this.prWatch.markActed(t.task_id, s.headRefOid, "ci");
+      const reason = classifications.map((c) => c.reason).join("; ");
+      this.fixLoop.apply(t.task_id, { type: "ci_infra", head_sha: s.headRefOid, checks: red, reason });
+      emitEvent(this.eventSink, EVENT_POLICY["fix-blocked"], {
+        customType: "orch-event",
+        content: `${taskHeadline(t, source, `PR #${pr.number} com falha de CI infra/flaky`)} Checks: ${red.join(", ")}. ${reason}. Não acionei o worker nem consumi tentativa; aguardando novo resultado do CI.`,
+        display: true,
+      });
+      return null;
     }
-    const text = kind === "conflict" ? conflictInstruction(source) : ciInstruction(source, red);
-    const what = kind === "conflict" ? "está com conflito de merge" : `tem checks falhando: ${red.join(", ")}`;
+    const fix = this.fixLoop.apply(t.task_id, { type: "ci_red", head_sha: s.headRefOid, checks: red });
+    this.recordFix(t.task_id, fix.action);
+    if (fix.action.kind === "blocked")
+      emitEvent(this.eventSink, EVENT_POLICY["fix-blocked"], {
+        customType: "orch-event",
+        content: `${taskHeadline(t, source, `PR #${pr.number} com CI vermelho`)} ${fix.action.reason}. Decida: corrigir manualmente ou orch_send.`,
+        display: true,
+      });
+    return fix;
+  }
+  private async sendPrFix(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    s: Awaited<ReturnType<typeof fetchPrState>>,
+    kind: PrAction,
+    red: string[],
+    label: string,
+    fix: { action: FixAction; previous: FixRecord | null } | null,
+  ): Promise<void> {
+    const text = this.prFixText(kind, source, red);
+    const what = this.prFixDescription(kind, red);
     try {
-      await orch.send(t.task_id, text);
-      prWatch.markActed(t.task_id, s.headRefOid, kind);
-      emitEvent(eventSink, EVENT_POLICY["ci-action-sent"], {
+      await this.orch.send(t.task_id, text);
+      this.prWatch.markActed(t.task_id, s.headRefOid, kind);
+      emitEvent(this.eventSink, EVENT_POLICY["ci-action-sent"], {
         customType: "orch-event",
         content: `${taskHeadline(t, source, `PR #${pr.number} ${what}`)} Acionei o próprio worker para corrigir; acompanho a PR.`,
         display: true,
       });
     } catch (err) {
-      if (fix) fixLoop.restore(t.task_id, fix.previous);
-      emitEvent(eventSink, EVENT_POLICY["send-failed"], {
+      if (fix) this.fixLoop.restore(t.task_id, fix.previous);
+      emitEvent(this.eventSink, EVENT_POLICY["send-failed"], {
         customType: "orch-event",
         content: `PR #${pr.number} de ${t.task_id} (${label}) ${what}, e não consegui acionar o worker: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual ou orch_relaunch.`,
         display: true,
       });
     }
-  };
-  const checkIdle = async (): Promise<void> => {
-    if (dryRun || idleChecking) return;
-    idleChecking = true;
-    try {
-      const herdr = new HerdrCli();
-      const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
-      for (const id of deadTabTaskIds(orch.owned(), live)) orch.forgetDeadTab(id);
-      const idle = idleSurfaces(orch.owned(), live);
-      if (idleWatch.observe(idle)) {
-        emitEvent(eventSink, EVENT_POLICY["idle-candidates"], {
-          customType: "orch-event",
-          content: idleNoticeFor(idle),
-          display: true,
-        });
-      }
-      const running = orch.owned().filter((t) => t.status === "running");
-      stallWatch.prune(new Set(running.map((t) => t.task_id)));
-      const stalled: { task_id: string; project_id: string }[] = [];
-      for (const t of running) {
-        const text = await orch.logs(t.task_id, 30).catch(() => null);
-        if (text !== null && stallWatch.observe(t.task_id, text, Date.now(), STALL_MIN * 60_000)) stalled.push(t);
-      }
-      if (stalled.length > 0) {
-        emitEvent(eventSink, EVENT_POLICY["worker-stalled"], {
-          customType: "orch-event",
-          content: stallNoticeFor(stalled, STALL_MIN, projectLabel),
-          display: true,
-        });
-      }
-      for (const t of orch.owned()) {
-        const url = prUrlOf(t);
-        if (!isPrWatched(t) || !url) continue;
-        const pr = prFromUrl(url);
-        if (!pr || Date.now() - (prChecked.get(t.task_id) ?? 0) < PR_CHECK_MS) continue;
-        prChecked.set(t.task_id, Date.now());
-        await checkPr(t, url, pr).catch(() => undefined);
-      }
-      await reconcilePlans();
-    } catch {
-      if (idleWatch.fail()) {
-        emitEvent(eventSink, EVENT_POLICY["herdr-check-failed"], {
-          customType: "orch-event",
-          content: "Não foi possível conferir superfícies ociosas no Herdr; nova tentativa no próximo ciclo.",
-          display: true,
-        });
-      }
-    } finally {
-      idleChecking = false;
-    }
-  };
-  const startIdleWatch = (): void => {
-    if (dryRun || idleTimer) return;
-    idleTimer = setInterval(() => void checkIdle(), IDLE_CHECK_MS);
-    idleTimer.unref();
-  };
+  }
 
-  const startHook = async (): Promise<void> => {
-    if (dryRun || hookHandle) return;
-    hookHandle = await startHook0(
-      hookToken,
-      async (taskId) => {
-        const event = await orch.noticeFor(taskId);
-        if (event) await announce(event);
-      },
-      Number(process.env.PI_ORCH_HOOK_PORT ?? 0),
-    );
-    orch.setHook(hookHandle.url, hookToken);
-  };
+  private emitMergedNotice(headline: string, closed: string, planLine: string, hasPlan: boolean): void {
+    const content = hasPlan
+      ? `${headline} ${closed}.${planLine}`
+      : `${headline} ${closed}. Confira se há próximo passo e diga ao usuário.`;
+    const event: "pr-merged-with-plan" | "pr-merged-no-plan" = hasPlan ? "pr-merged-with-plan" : "pr-merged-no-plan";
+    emitEvent(this.eventSink, EVENT_POLICY[event], { customType: "orch-event", content, display: true });
+  }
+  private prFixText(kind: PrAction, source: string, red: string[]): string {
+    return kind === "conflict" ? conflictInstruction(source) : ciInstruction(source, red);
+  }
+  private prFixDescription(kind: PrAction, red: string[]): string {
+    return kind === "conflict" ? "está com conflito de merge" : `tem checks falhando: ${red.join(", ")}`;
+  }
 
-  const startTask = async (input: DelegateInput): Promise<string> => {
-    const task = await orch.delegate(input);
-    return task.task_id;
-  };
-
-  let orchUsage: ReturnType<typeof orchestratorUsage> | null = null;
-  pi.on("session_start", (_event, ctx) => {
-    orchUsage = orchestratorUsage(ctx.sessionManager.getEntries());
-  });
-  pi.on("agent_end", (_event, ctx) => {
-    orchUsage = orchestratorUsage(ctx.sessionManager.getEntries());
-  });
-
-  pi.on("session_start", async (_event, ctx) => {
-    if (dryRun) return;
-    const key = scopeKey(ctx.cwd);
-    ownerDir = scopeOwnerDir(stateDir, key);
-    const own = acquireOwnership(ownerDir);
-    owner = own.owner;
-    ownerPid = own.holder?.pid;
-    if (!owner) {
-      emitEvent(eventSink, EVENT_POLICY["readonly-session"], {
+  private async checkIdleSurfaces(): Promise<void> {
+    const herdr = new HerdrCli();
+    const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
+    this.forgetDeadTabs(live);
+    this.reportIdleSurfaces(live);
+    const running = this.orch.owned().filter((t) => t.status === "running");
+    this.stallWatch.prune(new Set(running.map((t) => t.task_id)));
+    await this.reportStalledWorkers(running);
+    await this.checkWatchedPrs();
+    await this.reconcilePlans();
+  }
+  private forgetDeadTabs(live: { tabIds: Set<string>; panes: Awaited<ReturnType<HerdrCli["panes"]>> }): void {
+    for (const id of deadTabTaskIds(this.orch.owned(), live)) this.orch.forgetDeadTab(id);
+  }
+  private reportIdleSurfaces(live: { tabIds: Set<string>; panes: Awaited<ReturnType<HerdrCli["panes"]>> }): void {
+    const idle = idleSurfaces(this.orch.owned(), live);
+    if (this.idleWatch.observe(idle))
+      emitEvent(this.eventSink, EVENT_POLICY["idle-candidates"], {
         customType: "orch-event",
-        content: `Outra sessão do orquestrador (pid ${ownerPid}) já cuida deste projeto (${ctx.cwd}). Esta sessão está em modo somente leitura: consulta sim; não lança, não responde, não cancela e não avisa.`,
+        content: idleNoticeFor(idle),
         display: true,
       });
-      return;
+  }
+  private async reportStalledWorkers(running: TaskRecord[]): Promise<void> {
+    const stalled: { task_id: string; project_id: string }[] = [];
+    for (const task of running) {
+      const text = await this.orch.logs(task.task_id, 30).catch(() => null);
+      if (text !== null && this.stallWatch.observe(task.task_id, text, Date.now(), STALL_MIN * 60_000))
+        stalled.push(task);
     }
-    try {
-      store.archiveOldTasks(Date.now());
-    } catch (error) {
-      console.error(
-        `pi-orch: falha ao arquivar tarefas antigas: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
-    orch.setScope(key, (projectPath) => ownsByRepo(projectPath, key, ctx.cwd));
-    orch.adoptUnowned(legacyAdopter({ key, cwd: ctx.cwd, stateDir }));
-    try {
-      const terminal = new Set(
-        orch
-          .owned()
-          .filter((t) => !isActive(t.status))
-          .map((t) => t.task_id),
-      );
-      const projects = [...new Set(orch.owned().map((t) => t.project_path))];
-      const leasesNow = (): OrphanLease[] =>
-        projects.flatMap((p) => orphanLeases(treehouseOps, p, terminal).map((l) => ({ ...l, project: basename(p) })));
-      const orphans = leasesNow();
-      if (orphans.length > 0) {
-        for (const o of orphans) {
-          try {
-            orch.release(o.holder);
-          } catch {}
-        }
-        const stillLeased = new Set(leasesNow().map((o) => o.path));
-        const released = orphans.filter((o) => !stillLeased.has(o.path));
-        const kept = orphans
-          .filter((o) => stillLeased.has(o.path))
-          .map((o) => ({ ...o, note: orch.get(o.holder).worktree_note ?? "motivo não registrado" }));
-        emitEvent(eventSink, EVENT_POLICY["orphan-worktrees"], {
-          customType: "orch-event",
-          content: orphanReleaseNoticeFor({ released, kept }),
-          display: true,
-        });
-      }
-    } catch {}
-    await checkIdle();
-    startIdleWatch();
-    await startHook();
-    startSweep();
-    const pane = process.env.HERDR_PANE_ID;
-    if (pane) {
-      // keep: só o pane próprio da sessão; nunca renomeia pane de worker ou de terceiros.
-      execFile(
-        "herdr",
-        ["agent", "rename", pane, orchestratorAgentName(ctx.cwd)],
-        { timeout: 15_000 },
-        () => undefined,
-      );
-      execFile("herdr", ["pane", "rename", pane, ORCHESTRATOR_PANE_LABEL], { timeout: 15_000 }, () => undefined);
-    }
-    await orch.reconcile();
-    const pending = await orch.pendingNotices();
-    if (pending.length > 0) {
-      emitEvent(eventSink, EVENT_POLICY["pending-replay"], {
+    if (stalled.length > 0)
+      emitEvent(this.eventSink, EVENT_POLICY["worker-stalled"], {
         customType: "orch-event",
-        content: pending.map((e) => (e.kind === "ask" ? askTextFor(e) : modelMessageFor(e))).join("\n\n---\n\n"),
-        display: false,
-        details: { pending: pending.map((e) => e.task_id) },
+        content: stallNoticeFor(stalled, STALL_MIN, projectLabel),
+        display: true,
       });
-      for (const e of pending) orch.markEventDelivered(e);
+  }
+  private async checkWatchedPrs(): Promise<void> {
+    for (const task of this.orch.owned()) {
+      const target = this.prCheckTarget(task);
+      if (!target) continue;
+      this.prChecked.set(task.task_id, Date.now());
+      await this.checkPr(task, target.url, target.pr).catch(() => undefined);
     }
-  });
+  }
+  private reportIdleFailure(): void {
+    if (this.idleWatch.fail())
+      emitEvent(this.eventSink, EVENT_POLICY["herdr-check-failed"], {
+        customType: "orch-event",
+        content: "Não foi possível conferir superfícies ociosas no Herdr; nova tentativa no próximo ciclo.",
+        display: true,
+      });
+  }
 
-  pi.on("cache_warming_decision", () => cacheWarmingOverride());
-  // keep: o gate roda antes do subagent; agente do Oracle sem bash e sem escrita não chega a ser lançado.
-  pi.on("tool_call", (event, ctx) => {
-    if (event.toolName !== "subagent") return undefined;
-    const reason = oracleCallGate({ agent: event.input.agent, cwd: ctx.cwd });
-    if (reason) return { block: true, reason };
-    return undefined;
-  });
+  private prCheckTarget(task: TaskRecord): { url: string; pr: NonNullable<ReturnType<typeof prFromUrl>> } | null {
+    if (!isPrWatched(task)) return null;
+    const url = prUrlOf(task);
+    if (!url) return null;
+    const pr = prFromUrl(url);
+    if (!pr || this.prCheckIsFresh(task)) return null;
+    return { url, pr };
+  }
+  private prCheckIsFresh(task: TaskRecord): boolean {
+    return Date.now() - (this.prChecked.get(task.task_id) ?? 0) < PR_CHECK_MS;
+  }
 
-  pi.on("before_agent_start", (event) => {
-    if (event.systemPrompt.includes(ORCHESTRATOR_ROLE)) return;
-    return { systemPrompt: `${event.systemPrompt}\n\n${ORCHESTRATOR_ROLE}` };
-  });
+  private requestScopeReview(task: TaskRecord, planId: string, item: PlanItem): void {
+    this.planStore.requestScope(planId, item.id);
+    emitEvent(this.eventSink, EVENT_POLICY["scope-review"], {
+      customType: "orch-event",
+      content: scopeReviewText({
+        taskId: task.task_id,
+        planId,
+        itemId: item.id,
+        itemTitle: item.title,
+        projectLabel: projectLabel(task.project_id),
+        projectPath: task.project_path,
+        request: this.scopeRequest(item),
+        objective: this.scopeObjective(item),
+        source: this.scopeSource(task, item),
+        branch: this.scopeBranch(task, item),
+        artifacts: task.artifacts,
+        vision: readVision(task.project_path),
+      }),
+      display: true,
+    });
+  }
+  private scopeRequest(item: PlanItem): string {
+    return item.delegate?.request ?? item.title;
+  }
+  private scopeObjective(item: PlanItem): string {
+    return item.delegate?.objective ?? "(não informado)";
+  }
+  private scopeSource(task: TaskRecord, item: PlanItem): string | null {
+    return item.delegate?.source ?? task.source ?? null;
+  }
+  private scopeBranch(task: TaskRecord, item: PlanItem): string | null {
+    return task.branch ?? item.delegate?.branch ?? null;
+  }
+  private blockScopeReview(task: TaskRecord, planId: string, item: PlanItem, reason: string): void {
+    this.planStore.blocked(planId, item.id, reason);
+    emitEvent(this.eventSink, EVENT_POLICY["scope-blocked"], {
+      customType: "orch-event",
+      content: `Plano ${planId}, item ${item.id} (${item.title}): tarefa ${task.task_id} ${reason}. O plano não avança. Decida: corrigir, ajustar spec ou seguir manualmente.`,
+      display: true,
+    });
+  }
+  private async completeDoneWithoutPr(task: TaskRecord, planId: string, item: PlanItem): Promise<void> {
+    if (this.planStore.markTaskDone(task.task_id).length === 0) return;
+    const scopeLine = item.scope?.verdict === "aligned" ? ` Escopo conferido: ${item.scope.reason}.` : "";
+    emitEvent(this.eventSink, EVENT_POLICY["plan-transition"], {
+      customType: "orch-event",
+      content: `Plano ${planId}, item ${item.id}: tarefa ${task.task_id} concluída sem PR.${scopeLine} Lançando o próximo passo.`,
+      display: true,
+    });
+    await this.advancePlans();
+  }
 
-  pi.on("session_shutdown", () => {
-    lifecycle.dispose();
-    for (const left of notices.drain()) orch.reopenNotice(left.event.task_id);
-    if (owner && !dryRun && ownerDir) releaseOwnership(ownerDir);
-    hookHandle?.close();
-    hookHandle = undefined;
-    if (sweepTimer) clearInterval(sweepTimer);
-    sweepTimer = undefined;
-    if (idleTimer) clearInterval(idleTimer);
-    idleTimer = undefined;
-    idleWatch.reset();
-  });
+  private reconcilePrTarget(url: string | null): NonNullable<ReturnType<typeof prFromUrl>> | null {
+    if (!url) return null;
+    return prFromUrl(url);
+  }
+  private async advanceDoneItem(
+    task: TaskRecord,
+    planId: string,
+    item: PlanItem,
+    url: string | null,
+  ): Promise<boolean> {
+    if (task.status !== "done" || url) return false;
+    await this.gateDoneWithoutPr(task, planId, item);
+    return true;
+  }
+  private async reconcileMergedItem(
+    task: TaskRecord,
+    planId: string,
+    item: PlanItem,
+    pr: NonNullable<ReturnType<typeof prFromUrl>>,
+  ): Promise<void> {
+    const state = await fetchPrStateAt(task.project_path, pr);
+    if (prVerdict(state) !== "merged") return;
+    if (this.planStore.markMerged(task.task_id).length === 0) return;
+    emitEvent(this.eventSink, EVENT_POLICY["plan-transition"], {
+      customType: "orch-event",
+      content: `Plano ${planId}, item ${item.id}: PR #${pr.number} mergeada (tarefa ${task.task_id}). Lançando o próximo passo.`,
+      display: true,
+    });
+    await this.advancePlans();
+  }
 
-  registerOrchestratorTools(pi, {
-    orch,
-    planStore,
-    eventSink,
-    dryRun,
-    maxActive,
-    queue,
-    assertWritable,
-    chooseModel,
-    startTask,
-    launchReady,
-    scopeVerdict: recordScopeVerdict,
-    usage: () => orchUsage,
-  });
+  private async sendReviewFindings(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    head: string,
+    review: ReviewResult,
+    previous: FixRecord | null,
+  ): Promise<void> {
+    try {
+      await this.orch.send(t.task_id, findingsText(source, head, review));
+    } catch (err) {
+      this.fixLoop.restore(t.task_id, previous);
+      emitEvent(this.eventSink, EVENT_POLICY["send-failed"], {
+        customType: "orch-event",
+        content: `${taskHeadline(t, source, `PR #${pr.number} reprovada pelo review`)} Não consegui enviar os achados ao worker: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual.`,
+        display: true,
+      });
+    }
+  }
+  private reportBlockedReview(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    reason: string,
+  ): void {
+    emitEvent(this.eventSink, EVENT_POLICY["fix-blocked"], {
+      customType: "orch-event",
+      content: `${taskHeadline(t, source, `PR #${pr.number} reprovada pelo review`)} ${reason}. Decida: corrigir manualmente ou orch_send.`,
+      display: true,
+    });
+  }
+
+  private async askWorkerToFixMerge(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    head: string,
+    route: Exclude<ReturnType<typeof integrationRoute>, { kind: "merge_requested" }>,
+  ): Promise<boolean> {
+    if (route.kind !== "ask_worker") return false;
+    try {
+      await this.orch.send(t.task_id, integrationFixText(source, head, route.reasons));
+    } catch (err) {
+      emitEvent(this.eventSink, EVENT_POLICY["send-failed"], {
+        customType: "orch-event",
+        content: `${taskHeadline(t, source, `PR #${pr.number} aprovada, merge pendente`)} Não consegui enviar ao worker o que falta: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual.`,
+        display: true,
+      });
+    }
+    return true;
+  }
+  private emitReviewApproved(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    route: Extract<ReturnType<typeof integrationRoute>, { kind: "ask_user" }>,
+  ): void {
+    const why = route.reasons.join("; ");
+    emitEvent(this.eventSink, EVENT_POLICY["review-approved"], {
+      customType: "orch-event",
+      content: route.manual
+        ? `${taskHeadline(t, source, `PR #${pr.number} aprovada pelo review`)} Precisa da sua aprovação para o merge: ${why}. Decida: aprovar o merge ou não. O plano avança quando a PR for mergeada.`
+        : `${taskHeadline(t, source, `PR #${pr.number} aprovada pelo review`)} Merge automático não pedido: ${why}. O plano avança quando a PR for mergeada.`,
+      display: true,
+    });
+  }
 }

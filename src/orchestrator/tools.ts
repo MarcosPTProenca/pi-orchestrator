@@ -15,6 +15,7 @@ import {
   requireIssueSources,
   type ItemInput,
   type ItemStatus,
+  type PlanAction,
   type PlanDelegate,
   type PlanStore,
 } from "./plans.ts";
@@ -113,10 +114,9 @@ const DELEGATE_ITEM = {
   additionalProperties: false,
 };
 
-export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToolContext): void {
-  const { orch, planStore, eventSink, dryRun, maxActive, queue, assertWritable, chooseModel, startTask, launchReady } =
-    ctx;
-  pi.registerTool({
+function toolOrchDelegate(ctx: OrchestratorToolContext) {
+  const { orch, dryRun, maxActive, assertWritable, chooseModel } = ctx;
+  return {
     name: "orch_delegate",
     label: "orch delegate",
     description:
@@ -172,9 +172,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         ...(notices.length ? { notices } : {}),
       });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchFixRedPrs(ctx: OrchestratorToolContext) {
+  const { orch, eventSink, maxActive, queue, assertWritable, startTask } = ctx;
+  return {
     name: "orch_fix_red_prs",
     label: "orch fix red prs",
     description:
@@ -231,9 +234,11 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         failed_to_start: queue.fix.failedSince(failedMark).map((f) => ({ pr: f.item.role, error: f.error })),
       });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchLocateProject() {
+  return {
     name: "orch_locate_project",
     label: "orch locate project",
     description:
@@ -253,9 +258,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         return asText({ query: params.query, root, candidates });
       });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchStatus(ctx: OrchestratorToolContext) {
+  const { orch } = ctx;
+  return {
     name: "orch_status",
     label: "orch status",
     description:
@@ -306,9 +314,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       }));
       return Promise.resolve(asText(params.usage === true ? { projects, orquestrador: ctx.usage() } : projects));
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchInbox(ctx: OrchestratorToolContext) {
+  const { orch, assertWritable } = ctx;
+  return {
     name: "orch_inbox",
     label: "orch inbox",
     description:
@@ -323,9 +334,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       const page = await orch.inboxPage({ consume: params.consume !== false, limit: INBOX_MAX_ITEMS });
       return asText({ items: page.items.map((ev) => compactEvent(ev)), omitted: page.omitted });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchLogs(ctx: OrchestratorToolContext) {
+  const { orch } = ctx;
+  return {
     name: "orch_logs",
     label: "orch logs",
     description:
@@ -343,9 +357,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       const tail = tailLog(await orch.logs(params.task_id, params.lines));
       return asText({ task_id: params.task_id, ...tail });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchHistory(ctx: OrchestratorToolContext) {
+  const { orch } = ctx;
+  return {
     name: "orch_history",
     label: "orch history",
     description:
@@ -364,9 +381,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     execute(_id: string, params: { task_id: string; offset?: number; limit?: number; detail?: boolean }) {
       return Promise.resolve(asText({ task_id: params.task_id, ...orch.history(params.task_id, params) }));
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchSend(ctx: OrchestratorToolContext) {
+  const { orch, maxActive, assertWritable } = ctx;
+  return {
     name: "orch_send",
     label: "orch send",
     description:
@@ -394,9 +414,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       const task = await orch.send(params.task_id, params.text, params.ask_id);
       return asText({ task_id: task.task_id, status: task.status, delivered_after: "turno atual do worker" });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchRelaunch(ctx: OrchestratorToolContext) {
+  const { orch, assertWritable } = ctx;
+  return {
     name: "orch_relaunch",
     label: "orch relaunch",
     description:
@@ -420,9 +443,11 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         model: task.model,
       });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchPlan(ctx: OrchestratorToolContext) {
+  return {
     name: "orch_plan",
     label: "orch plan",
     description:
@@ -565,110 +590,14 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       _onUpdate?: unknown,
       toolCtx?: { ui: { confirm: (title: string, message: string) => Promise<boolean> } },
     ) {
-      assertWritable();
-      const action = textOf(raw.action);
-      const id = textOf(raw.id);
-      if (action === "show") return asText(id ? planStore.show(id) : { plans: planStore.list() });
-      if (action === "approve" || action === "pause" || action === "cancel") {
-        if (!id) throw new Error(`${action} exige id`);
-        let authorization: import("./plans.ts").PlanAuthorizationGrant | undefined;
-        if (action === "approve") {
-          const approvedBy = process.env.PI_ORCH_APPROVER_ID?.trim();
-          if (!approvedBy) throw new Error("PI_ORCH_APPROVER_ID ausente; aprovação humana bloqueada");
-          const current = planStore.show(id);
-          const autoMerge = raw.auto_merge === true;
-          const operations =
-            typeof raw.operations === "object" && raw.operations !== null
-              ? (raw.operations as Record<string, unknown>)
-              : {};
-          const maxRisk = typeof raw.max_risk === "string" ? raw.max_risk : undefined;
-          const integrationRequested = operations.integrate !== false && (autoMerge || operations.integrate === true);
-          if (integrationRequested && maxRisk === undefined)
-            throw new Error("max_risk obrigatório para autorização de integração");
-          if (
-            integrationRequested &&
-            (!Array.isArray(operations.integration_platforms) || operations.integration_platforms.length === 0)
-          )
-            throw new Error("integration_platforms obrigatório para autorização de integração");
-          if (!toolCtx) throw new Error("confirmação humana indisponível; aprovação bloqueada");
-          const confirmed = await toolCtx.ui.confirm(
-            "Confirmar aprovação do plano",
-            JSON.stringify({
-              id,
-              title: current.title,
-              items: current.items.map((item) => ({ id: item.id, title: item.title })),
-              auto_merge: autoMerge,
-              max_risk: maxRisk ?? null,
-              operations,
-            }),
-          );
-          if (!confirmed) throw new Error("aprovação cancelada pelo usuário");
-          authorization = {
-            policy_version: 1,
-            approved_by: approvedBy,
-            approved_at: new Date().toISOString(),
-            item_ids: current.items.map((item) => item.id),
-            close_ticket_on_verified_delivery: operations.close_ticket_on_verified_delivery === true,
-            cleanup_workers: operations.cleanup_workers === true,
-            recovery_budget: typeof operations.recovery_budget === "number" ? operations.recovery_budget : 0,
-            integration_platforms: Array.isArray(operations.integration_platforms)
-              ? (operations.integration_platforms as ("github_pr" | "direct_push")[])
-              : [],
-          };
-        }
-        const plan = planStore.act(
-          id,
-          action,
-          action === "approve" && typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined,
-          action === "approve" && typeof raw.max_risk === "string" ? raw.max_risk : undefined,
-          action === "approve" && typeof raw.operations === "object" && raw.operations !== null
-            ? raw.operations
-            : undefined,
-          authorization,
-        );
-        return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
-          asText({ id: plan.id, state: planStore.show(id).state }),
-        );
-      }
-      if (action === "update") {
-        if (typeof raw.plan !== "string" || typeof raw.item !== "string") throw new Error("update exige plan e item");
-        const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
-        if (raw.status !== undefined) fields.status = textOf(raw.status) as ItemStatus;
-        if (raw.task_id !== undefined) fields.task_id = textOf(raw.task_id);
-        if (raw.pr !== undefined) fields.pr = textOf(raw.pr);
-        return asText(planStore.update(String(raw.plan ?? ""), String(raw.item ?? ""), fields));
-      }
-      if (action !== "create") throw new Error(`ação de plano inválida: ${action}`);
-      if (typeof raw.id !== "string" || typeof raw.title !== "string") throw new Error("create exige id e title");
-      const hasSpecRoute = raw.spec !== undefined || raw.tickets !== undefined || raw.target !== undefined;
-      let items: (string | ItemInput)[];
-      if (hasSpecRoute) {
-        if (raw.items !== undefined) throw new Error("items e spec/tickets/target são mutuamente exclusivos");
-        if (
-          typeof raw.spec !== "string" ||
-          !Array.isArray(raw.tickets) ||
-          typeof raw.target !== "object" ||
-          raw.target === null
-        ) {
-          throw new Error("plano vinculado a spec exige spec, tickets e target");
-        }
-        items = planItemsFromTickets(
-          raw.spec,
-          raw.tickets as TicketDraft[],
-          raw.target as Pick<PlanDelegate, "project_path" | "mode" | "role" | "model">,
-        );
-      } else {
-        if (!Array.isArray(raw.items)) throw new Error("forneça items ou o trio spec/tickets/target");
-        items = raw.items as (string | ItemInput)[];
-      }
-      requireIssueSources(items);
-      const plan = planStore.create(String(raw.id ?? ""), String(raw.title ?? ""), items);
-      const delegated = plan.items.filter((i) => i.delegate !== null).length;
-      return asText({ id: plan.id, items: plan.items.length, lancaveis: delegated });
+      return executeOrchPlan(ctx, raw, toolCtx);
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchScopeVerdict(ctx: OrchestratorToolContext) {
+  const { assertWritable } = ctx;
+  return {
     name: "orch_scope_verdict",
     label: "orch scope verdict",
     description:
@@ -686,9 +615,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       assertWritable();
       return asText(await ctx.scopeVerdict(params.task_id, params.raw));
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchClose(ctx: OrchestratorToolContext) {
+  const { orch, assertWritable } = ctx;
+  return {
     name: "orch_close",
     label: "orch close",
     description:
@@ -717,9 +649,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         ...(outcome.reason ? { reason: outcome.reason } : {}),
       });
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchUsage(ctx: OrchestratorToolContext) {
+  const { orch } = ctx;
+  return {
     name: "orch_usage",
     label: "orch usage",
     description:
@@ -728,9 +663,12 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
     execute() {
       return Promise.resolve(asText(summarizeUsage(orch.owned().map((t) => ({ model: t.model, usage: t.usage })))));
     },
-  });
+  };
+}
 
-  pi.registerTool({
+function toolOrchCancel(ctx: OrchestratorToolContext) {
+  const { orch, queue, assertWritable } = ctx;
+  return {
     name: "orch_cancel",
     label: "orch cancel",
     description: "Cancela uma tarefa ativa fechando somente a tab que o orquestrador criou. Não apaga relatórios.",
@@ -746,5 +684,159 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
       void queue.fix?.settle(params.task_id).then(() => queue.fix?.pump());
       return asText({ task_id: task.task_id, status: task.status });
     },
-  });
+  };
+}
+
+export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToolContext): void {
+  pi.registerTool(toolOrchDelegate(ctx));
+  pi.registerTool(toolOrchFixRedPrs(ctx));
+  pi.registerTool(toolOrchLocateProject());
+  pi.registerTool(toolOrchStatus(ctx));
+  pi.registerTool(toolOrchInbox(ctx));
+  pi.registerTool(toolOrchLogs(ctx));
+  pi.registerTool(toolOrchHistory(ctx));
+  pi.registerTool(toolOrchSend(ctx));
+  pi.registerTool(toolOrchRelaunch(ctx));
+  pi.registerTool(toolOrchPlan(ctx));
+  pi.registerTool(toolOrchScopeVerdict(ctx));
+  pi.registerTool(toolOrchClose(ctx));
+  pi.registerTool(toolOrchUsage(ctx));
+  pi.registerTool(toolOrchCancel(ctx));
+}
+
+type PlanApprovalUi = { ui: { confirm: (title: string, message: string) => Promise<boolean> } };
+
+function assertIntegrationGrant(
+  autoMerge: boolean | undefined,
+  maxRisk: string | undefined,
+  operations: Record<string, unknown>,
+): void {
+  const requested = operations.integrate !== false && (autoMerge === true || operations.integrate === true);
+  if (!requested) return;
+  if (maxRisk === undefined) throw new Error("max_risk obrigatório para autorização de integração");
+  if (!Array.isArray(operations.integration_platforms) || operations.integration_platforms.length === 0)
+    throw new Error("integration_platforms obrigatório para autorização de integração");
+}
+
+async function authorizationForApproval(
+  planStore: PlanStore,
+  id: string,
+  autoMerge: boolean | undefined,
+  maxRisk: string | undefined,
+  operations: Record<string, unknown> | undefined,
+  toolCtx: PlanApprovalUi | undefined,
+): Promise<import("./plans.ts").PlanAuthorizationGrant> {
+  const approvedBy = process.env.PI_ORCH_APPROVER_ID?.trim();
+  if (!approvedBy) throw new Error("PI_ORCH_APPROVER_ID ausente; aprovação humana bloqueada");
+  const current = planStore.show(id);
+  const operationRecord = operations ?? {};
+  assertIntegrationGrant(autoMerge, maxRisk, operationRecord);
+  if (!toolCtx) throw new Error("confirmação humana indisponível; aprovação bloqueada");
+  const confirmed = await toolCtx.ui.confirm(
+    "Confirmar aprovação do plano",
+    JSON.stringify({
+      id,
+      title: current.title,
+      items: current.items.map((item) => ({ id: item.id, title: item.title })),
+      auto_merge: autoMerge === true,
+      max_risk: maxRisk ?? null,
+      operations: operationRecord,
+    }),
+  );
+  if (!confirmed) throw new Error("aprovação cancelada pelo usuário");
+  return {
+    policy_version: 1,
+    approved_by: approvedBy,
+    approved_at: new Date().toISOString(),
+    item_ids: current.items.map((item) => item.id),
+    close_ticket_on_verified_delivery: operationRecord.close_ticket_on_verified_delivery === true,
+    cleanup_workers: operationRecord.cleanup_workers === true,
+    recovery_budget: typeof operationRecord.recovery_budget === "number" ? operationRecord.recovery_budget : 0,
+    integration_platforms: Array.isArray(operationRecord.integration_platforms)
+      ? (operationRecord.integration_platforms as ("github_pr" | "direct_push")[])
+      : [],
+  };
+}
+
+async function executePlanAction(
+  ctx: OrchestratorToolContext,
+  raw: Record<string, unknown>,
+  action: PlanAction,
+  id: string,
+  toolCtx?: PlanApprovalUi,
+) {
+  const { planStore, launchReady } = ctx;
+  const operations =
+    typeof raw.operations === "object" && raw.operations !== null
+      ? (raw.operations as Record<string, unknown>)
+      : undefined;
+  const autoMerge = typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined;
+  const maxRisk = typeof raw.max_risk === "string" ? raw.max_risk : undefined;
+  const authorization =
+    action === "approve"
+      ? await authorizationForApproval(planStore, id, autoMerge, maxRisk, operations, toolCtx)
+      : undefined;
+  const plan = planStore.act(
+    id,
+    action,
+    action === "approve" ? autoMerge : undefined,
+    action === "approve" ? maxRisk : undefined,
+    action === "approve" && typeof raw.operations === "object" && raw.operations !== null ? raw.operations : undefined,
+    authorization,
+  );
+  return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
+    asText({ id: plan.id, state: planStore.show(id).state }),
+  );
+}
+
+function executePlanUpdate(ctx: OrchestratorToolContext, raw: Record<string, unknown>) {
+  const { planStore } = ctx;
+  if (typeof raw.plan !== "string" || typeof raw.item !== "string") throw new Error("update exige plan e item");
+  const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
+  if (raw.status !== undefined) fields.status = textOf(raw.status) as ItemStatus;
+  if (raw.task_id !== undefined) fields.task_id = textOf(raw.task_id);
+  if (raw.pr !== undefined) fields.pr = textOf(raw.pr);
+  return asText(planStore.update(raw.plan, raw.item, fields));
+}
+
+async function executeOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknown>, toolCtx?: PlanApprovalUi) {
+  ctx.assertWritable();
+  const action = textOf(raw.action);
+  const id = textOf(raw.id);
+  if (action === "show") return asText(id ? ctx.planStore.show(id) : { plans: ctx.planStore.list() });
+  if (action === "approve" || action === "pause" || action === "cancel") {
+    if (!id) throw new Error(`${action} exige id`);
+    return executePlanAction(ctx, raw, action, id, toolCtx);
+  }
+  if (action === "update") return executePlanUpdate(ctx, raw);
+  return createOrchPlan(ctx, raw);
+}
+function createOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknown>) {
+  const { planStore } = ctx;
+  if (typeof raw.id !== "string" || typeof raw.title !== "string") throw new Error("create exige id e title");
+  const hasSpecRoute = raw.spec !== undefined || raw.tickets !== undefined || raw.target !== undefined;
+  let items: (string | ItemInput)[];
+  if (hasSpecRoute) {
+    if (raw.items !== undefined) throw new Error("items e spec/tickets/target são mutuamente exclusivos");
+    if (
+      typeof raw.spec !== "string" ||
+      !Array.isArray(raw.tickets) ||
+      typeof raw.target !== "object" ||
+      raw.target === null
+    ) {
+      throw new Error("plano vinculado a spec exige spec, tickets e target");
+    }
+    items = planItemsFromTickets(
+      raw.spec,
+      raw.tickets as TicketDraft[],
+      raw.target as Pick<PlanDelegate, "project_path" | "mode" | "role" | "model">,
+    );
+  } else {
+    if (!Array.isArray(raw.items)) throw new Error("forneça items ou o trio spec/tickets/target");
+    items = raw.items as (string | ItemInput)[];
+  }
+  requireIssueSources(items);
+  const plan = planStore.create(String(raw.id ?? ""), String(raw.title ?? ""), items);
+  const delegated = plan.items.filter((i) => i.delegate !== null).length;
+  return asText({ id: plan.id, items: plan.items.length, lancaveis: delegated });
 }

@@ -83,43 +83,49 @@ interface AssistantRow {
   usage: Usage;
 }
 
+type AssistantMessage = {
+  role?: string;
+  responseId?: string;
+  timestamp?: number;
+  provider?: string;
+  model?: string;
+  durationMs?: number;
+  stopReason?: string;
+  usage?: Record<string, number>;
+};
+
+export function rowOf(m: AssistantMessage, u: Record<string, number>): AssistantRow {
+  return {
+    responseId: m.responseId,
+    timestamp: m.timestamp,
+    provider: m.provider,
+    model: m.model,
+    durationMs: m.durationMs,
+    stopReason: m.stopReason,
+    usage: {
+      ...newUsage(),
+      input: u.input ?? 0,
+      output: u.output ?? 0,
+      cacheRead: u.cacheRead ?? 0,
+      cacheWrite: u.cacheWrite ?? 0,
+      totalTokens: u.totalTokens ?? 0,
+    },
+  };
+}
+
+export function rowFromLine(line: string): AssistantRow | null {
+  if (!line.trim()) return null;
+  const e = JSON.parse(line) as { type?: string; message?: AssistantMessage };
+  const m = e.message;
+  if (e.type !== "message" || m?.role !== "assistant" || !m.usage) return null;
+  return rowOf(m, m.usage);
+}
+
 function readAssistants(file: string): AssistantRow[] {
-  const rows: AssistantRow[] = [];
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    const e = JSON.parse(line) as { type?: string; message?: Record<string, unknown> };
-    const m = e.message as
-      | {
-          role?: string;
-          responseId?: string;
-          timestamp?: number;
-          provider?: string;
-          model?: string;
-          durationMs?: number;
-          stopReason?: string;
-          usage?: Record<string, number>;
-        }
-      | undefined;
-    if (e.type !== "message" || m?.role !== "assistant" || !m.usage) continue;
-    const u = m.usage;
-    rows.push({
-      responseId: m.responseId,
-      timestamp: m.timestamp,
-      provider: m.provider,
-      model: m.model,
-      durationMs: m.durationMs,
-      stopReason: m.stopReason,
-      usage: {
-        ...newUsage(),
-        input: u.input ?? 0,
-        output: u.output ?? 0,
-        cacheRead: u.cacheRead ?? 0,
-        cacheWrite: u.cacheWrite ?? 0,
-        totalTokens: u.totalTokens ?? 0,
-      },
-    });
-  }
-  return rows;
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .map(rowFromLine)
+    .filter((r): r is AssistantRow => r !== null);
 }
 
 const sum = (rows: AssistantRow[]) =>
@@ -134,173 +140,224 @@ const sum = (rows: AssistantRow[]) =>
     { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
   );
 
-async function main(): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), "pi-orch-usage-"));
-  const agentDir = join(root, "agent");
-  const sessionDir = join(root, "sessions");
-  const cwd = join(root, "work");
-  mkdirSync(agentDir);
-  mkdirSync(sessionDir);
-  mkdirSync(cwd);
+interface PiResult {
+  exit: number;
+  ms: number;
+  stderr?: string;
+}
 
-  const server = fakeLlm();
-  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
-  const port = (server.address() as { port: number }).port;
-  writeFileSync(
-    join(agentDir, "models.json"),
-    JSON.stringify({
-      providers: {
-        fakellm: {
-          baseUrl: `http://127.0.0.1:${port}/v1`,
-          api: "openai-completions",
-          apiKey: "fake",
-          models: [
-            {
-              id: "fake-model",
-              contextWindow: 100000,
-              maxTokens: 4000,
-              reasoning: false,
-              input: ["text"],
-              cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
-            },
-          ],
-        },
-      },
-    }),
-  );
+type PiFn = (args: string[], extraEnv?: Record<string, string>, production?: boolean) => Promise<PiResult>;
 
+const HARNESS_FLAGS = [
+  "-ne",
+  "--no-context-files",
+  "--no-skills",
+  "--no-prompt-templates",
+  "--no-themes",
+  "--no-tools",
+  "--offline",
+];
+
+function modelArgs(): string[] {
+  return real
+    ? ["-e", realExt as string, "--provider", "claude-bridge", "--model", "claude-haiku-5-5"]
+    : ["--provider", "fakellm", "--model", "fake-model"];
+}
+
+function piEnv(agentDir: string, extra: Record<string, string>): NodeJS.ProcessEnv {
+  return { ...process.env, ...(real ? {} : { PI_CODING_AGENT_DIR: agentDir }), ...extra };
+}
+
+function failureOf(err: unknown, ms: number): PiResult {
+  const e = err as { code?: number; stderr?: string };
+  return { exit: e.code ?? -1, ms, stderr: (e.stderr ?? "").slice(0, 300) };
+}
+
+function makePi(root: { cwd: string; sessionDir: string; agentDir: string }): PiFn {
   // keep: lançamento igual ao do orquestrador; --no-tools tira read/bash/orch_report e o modelo emite marcação de ferramenta como texto.
-  const pi = async (args: string[], extraEnv: Record<string, string> = {}, production = false) => {
+  return async (args, extraEnv = {}, production = false) => {
     const started = Date.now();
-    const harnessFlags = [
-      "-ne",
-      "--no-context-files",
-      "--no-skills",
-      "--no-prompt-templates",
-      "--no-themes",
-      "--no-tools",
-      "--offline",
-    ];
-    const base = [
-      ...(production ? [] : harnessFlags),
-      "--session-dir",
-      sessionDir,
-      ...(real
-        ? ["-e", realExt as string, "--provider", "claude-bridge", "--model", "claude-haiku-5-5"]
-        : ["--provider", "fakellm", "--model", "fake-model"]),
-    ];
+    const base = [...(production ? [] : HARNESS_FLAGS), "--session-dir", root.sessionDir, ...modelArgs()];
     try {
-      await run("pi", [...base, ...args], {
-        cwd,
-        timeout: 180_000,
-        env: { ...process.env, ...(real ? {} : { PI_CODING_AGENT_DIR: agentDir }), ...extraEnv },
-      });
+      await run("pi", [...base, ...args], { cwd: root.cwd, timeout: 180_000, env: piEnv(root.agentDir, extraEnv) });
       return { exit: 0, ms: Date.now() - started };
     } catch (err) {
-      const e = err as { code?: number; stderr?: string };
-      return { exit: e.code ?? -1, ms: Date.now() - started, stderr: (e.stderr ?? "").slice(0, 300) };
+      return failureOf(err, Date.now() - started);
     }
   };
+}
 
-  const steps: Record<string, unknown>[] = [];
-  const log = async (label: string, args: string[], env: Record<string, string> = {}) =>
-    steps.push({ step: label, ...(await pi(args, env)) });
+function writeModels(agentDir: string, port: number): void {
+  const model = {
+    id: "fake-model",
+    contextWindow: 100000,
+    maxTokens: 4000,
+    reasoning: false,
+    input: ["text"],
+    cost: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 },
+  };
+  const provider = {
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    api: "openai-completions",
+    apiKey: "fake",
+    models: [model],
+  };
+  writeFileSync(join(agentDir, "models.json"), JSON.stringify({ providers: { fakellm: provider } }));
+}
 
-  await log("A1 status (sessão nova)", ["-p", "status?"]);
-  const fileA = readdirSync(sessionDir).find((f) => f.endsWith(".jsonl"));
-  if (!fileA) throw new Error(`sessão A não foi criada: ${JSON.stringify(steps)}`);
-  const pathA = join(sessionDir, fileA);
+async function startServer(): Promise<{ server: Server; port: number }> {
+  const server = fakeLlm();
+  await new Promise<void>((ok) => server.listen(0, "127.0.0.1", () => ok()));
+  return { server, port: (server.address() as { port: number }).port };
+}
 
-  await log("A2 continuação (processo novo)", ["--session", pathA, "-p", "continua"]);
+interface Ctx {
+  pi: PiFn;
+  sessionDir: string;
+  steps: Record<string, unknown>[];
+}
 
+const jsonlFiles = (dir: string) => readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+
+async function logStep(ctx: Ctx, label: string, args: string[], env: Record<string, string> = {}): Promise<void> {
+  ctx.steps.push({ step: label, ...(await ctx.pi(args, env)) });
+}
+
+async function runSessionA(ctx: Ctx): Promise<string> {
+  await logStep(ctx, "A1 status (sessão nova)", ["-p", "status?"]);
+  const fileA = jsonlFiles(ctx.sessionDir)[0];
+  if (!fileA) throw new Error(`sessão A não foi criada: ${JSON.stringify(ctx.steps)}`);
+  const pathA = join(ctx.sessionDir, fileA);
+  await logStep(ctx, "A2 continuação (processo novo)", ["--session", pathA, "-p", "continua"]);
   const [r1, r2] = await Promise.all([
-    pi(["--session", pathA, "-p", "conclusão 1"]),
-    pi(["--session", pathA, "-p", "conclusão 2"]),
+    ctx.pi(["--session", pathA, "-p", "conclusão 1"]),
+    ctx.pi(["--session", pathA, "-p", "conclusão 2"]),
   ]);
-  steps.push({ step: "A3a rajada (concorrente)", ...r1 }, { step: "A3b rajada (concorrente)", ...r2 });
+  ctx.steps.push({ step: "A3a rajada (concorrente)", ...r1 }, { step: "A3b rajada (concorrente)", ...r2 });
+  return pathA;
+}
 
-  await log("B1 fork de A", ["--fork", pathA, "-p", "ramo B"]);
+async function runFork(ctx: Ctx, pathA: string): Promise<void> {
+  await logStep(ctx, "B1 fork de A", ["--fork", pathA, "-p", "ramo B"]);
+  const forks = jsonlFiles(ctx.sessionDir).filter((f) => join(ctx.sessionDir, f) !== pathA);
+  const newest = forks.sort(
+    (a, b) => statSync(join(ctx.sessionDir, b)).mtimeMs - statSync(join(ctx.sessionDir, a)).mtimeMs,
+  )[0];
+  if (newest)
+    await logStep(ctx, "B2 reinício no fork", ["--session", join(ctx.sessionDir, newest), "-p", "após reinício"]);
+}
 
-  const forks = readdirSync(sessionDir).filter((f) => f.endsWith(".jsonl") && join(sessionDir, f) !== pathA);
-  const newest = forks.sort((a, b) => statSync(join(sessionDir, b)).mtimeMs - statSync(join(sessionDir, a)).mtimeMs)[0];
-  if (newest) await log("B2 reinício no fork", ["--session", join(sessionDir, newest), "-p", "após reinício"]);
-
-  const files0 = () => readdirSync(sessionDir).filter((f) => f.endsWith(".jsonl"));
-  const beforeIdle = new Set(files0());
-  await log("D1 sessão ociosa: início", ["-p", "status?"]);
-  const fileD = files0().find((f) => !beforeIdle.has(f));
+async function runIdle(ctx: Ctx): Promise<Record<string, unknown>> {
+  const before = new Set(jsonlFiles(ctx.sessionDir));
+  await logStep(ctx, "D1 sessão ociosa: início", ["-p", "status?"]);
+  const fileD = jsonlFiles(ctx.sessionDir).find((f) => !before.has(f));
   if (!fileD) throw new Error("sessão ociosa não foi criada");
-  const pathD = join(sessionDir, fileD);
+  const pathD = join(ctx.sessionDir, fileD);
   const turnsBeforeIdle = readAssistants(pathD).length;
   await new Promise((ok) => setTimeout(ok, IDLE_MS));
   const turnsAfterIdle = readAssistants(pathD).length;
-  await log("D2 retomada após ociosa", ["--session", pathD, "-p", "após ociosa"]);
-  const idle = {
+  await logStep(ctx, "D2 retomada após ociosa", ["--session", pathD, "-p", "após ociosa"]);
+  return {
     kind: "sessão em disco sem processo Pi ativo",
     idle_ms: IDLE_MS,
     assistant_turns_before_idle: turnsBeforeIdle,
     turns_added_while_idle: turnsAfterIdle - turnsBeforeIdle,
     assistant_turns_after_resume: readAssistants(pathD).length,
   };
+}
 
+async function runDelegation(ctx: Ctx, root: string): Promise<Record<string, unknown>> {
   const taskDir = join(root, "task");
   mkdirSync(taskDir);
   writeFileSync(join(taskDir, "brief.md"), "# Tarefa\nResponda com a palavra ok.\n");
   const workerExt = fileURLToPath(new URL("../src/worker/worker-ext.ts", import.meta.url));
   // keep: mesma mensagem de lançamento do orquestrador (src/shared/launch.ts, modo report).
   const launch = `Leia o brief em ${join(taskDir, "brief.md")} com a ferramenta read e execute a tarefa que ele descreve. Ao terminar, chame orch_report.`;
-  const delegationRun = await pi(
+  const delegationRun = await ctx.pi(
     ["-e", workerExt, "-p", launch],
     { PI_ORCH_ROLE: "worker", PI_ORCH_TASK_ID: "t-baseline", PI_ORCH_TASK_DIR: taskDir },
     true,
   );
-  steps.push({ step: "C1 delegação (worker)", ...delegationRun });
-  const usageFile = join(taskDir, "usage.json");
-  const workerUsage = existsSync(usageFile) ? (JSON.parse(readFileSync(usageFile, "utf8")) as UsageState) : null;
-  const reportFile = join(taskDir, "report.json");
-  const workerReport = existsSync(reportFile)
-    ? (JSON.parse(readFileSync(reportFile, "utf8")) as { status?: string; source?: string })
-    : null;
-  const delegation = {
+  ctx.steps.push({ step: "C1 delegação (worker)", ...delegationRun });
+  return workerFields(taskDir);
+}
+
+export function workerFields(taskDir: string): Record<string, unknown> {
+  const workerUsage = readJsonIfExists<UsageState>(join(taskDir, "usage.json"));
+  const workerReport = readJsonIfExists<{ status?: string; source?: string }>(join(taskDir, "report.json"));
+  return {
     usage_json_written: workerUsage !== null,
     report_status: workerReport?.status ?? null,
-    report_source: workerReport ? (workerReport.source ?? "orch_report") : null,
+    report_source: workerReport?.source ?? (workerReport ? "orch_report" : null),
     ...summarizeTurns(workerUsage?.turns ?? []),
   };
+}
 
+function readJsonIfExists<T>(file: string): T | null {
+  return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as T) : null;
+}
+
+async function runOrchestrator(ctx: Ctx, root: string): Promise<ReturnType<typeof orchestratorUsage>> {
   const orchStateDir = join(root, "orch-state");
   mkdirSync(orchStateDir);
   const orchExt = fileURLToPath(new URL("../src/orchestrator/extension.ts", import.meta.url));
   const orchEnv = { PI_ORCH_DRY_RUN: "1", PI_ORCH_STATE_DIR: orchStateDir };
-  const beforeOrch = new Set(files0());
-  await log("E1 orquestrador: consulta", ["-e", orchExt, "-p", "status?"], orchEnv);
-  const fileE = files0().find((f) => !beforeOrch.has(f));
+  const before = new Set(jsonlFiles(ctx.sessionDir));
+  await logStep(ctx, "E1 orquestrador: consulta", ["-e", orchExt, "-p", "status?"], orchEnv);
+  const fileE = jsonlFiles(ctx.sessionDir).find((f) => !before.has(f));
   if (!fileE) throw new Error("sessão do orquestrador não foi criada");
-  const pathE = join(sessionDir, fileE);
-  await log("E2 orquestrador: continuação", ["-e", orchExt, "--session", pathE, "-p", "continua"], orchEnv);
-  const orchEntries = readFileSync(pathE, "utf8")
+  const pathE = join(ctx.sessionDir, fileE);
+  await logStep(ctx, "E2 orquestrador: continuação", ["-e", orchExt, "--session", pathE, "-p", "continua"], orchEnv);
+  return orchestratorUsage(entriesOf(pathE));
+}
+
+function entriesOf(file: string): unknown[] {
+  return readFileSync(file, "utf8")
     .split("\n")
     .filter((l) => l.trim() !== "")
     .map((l) => JSON.parse(l) as unknown);
-  const orchestrator = orchestratorUsage(orchEntries);
+}
 
-  server.close();
-
-  const files = readdirSync(sessionDir).filter((f) => f.endsWith(".jsonl"));
-  const perFile = files.map((f) => ({ file: f, rows: readAssistants(join(sessionDir, f)) }));
-  let state: UsageState = { total: newUsage(), counted: [], turns: [] };
-  for (const pf of perFile) {
-    const entries = readFileSync(join(sessionDir, pf.file), "utf8")
-      .split("\n")
-      .filter((l) => l.trim() !== "")
-      .map((l) => JSON.parse(l) as unknown);
-    state = addNewUsage(state.total, entriesToMessages(entries), state.counted, state.turns ?? []);
-  }
+export function dedupe(perFile: { rows: AssistantRow[] }[]): {
+  naive: AssistantRow[];
+  uniq: Map<string, AssistantRow>;
+} {
   const naive = perFile.flatMap((pf) => pf.rows);
   const uniq = new Map<string, AssistantRow>();
   for (const r of naive) uniq.set(r.responseId ?? `t:${r.timestamp}`, r);
+  return { naive, uniq };
+}
+
+function aggregate(sessionDir: string, files: string[]) {
+  const perFile = files.map((f) => ({ file: f, rows: readAssistants(join(sessionDir, f)) }));
+  let state: UsageState = { total: newUsage(), counted: [], turns: [] };
+  for (const pf of perFile) {
+    const entries = entriesOf(join(sessionDir, pf.file));
+    state = addNewUsage(state.total, entriesToMessages(entries), state.counted, state.turns ?? []);
+  }
+  return { perFile, state, ...dedupe(perFile) };
+}
+
+async function main(): Promise<void> {
+  const root = mkdtempSync(join(tmpdir(), "pi-orch-usage-"));
+  const dirs = { agentDir: join(root, "agent"), sessionDir: join(root, "sessions"), cwd: join(root, "work") };
+  mkdirSync(dirs.agentDir);
+  mkdirSync(dirs.sessionDir);
+  mkdirSync(dirs.cwd);
+  const { server, port } = await startServer();
+  writeModels(dirs.agentDir, port);
+  const ctx: Ctx = { pi: makePi(dirs), sessionDir: dirs.sessionDir, steps: [] };
+
+  const pathA = await runSessionA(ctx);
+  await runFork(ctx, pathA);
+  const idle = await runIdle(ctx);
+  const delegation = await runDelegation(ctx, root);
+  const orchestrator = await runOrchestrator(ctx, root);
+  server.close();
+
+  const { perFile, state, naive, uniq } = aggregate(dirs.sessionDir, jsonlFiles(dirs.sessionDir));
   const result = {
-    steps,
+    steps: ctx.steps,
     sessions: perFile.map((pf) => ({ file: pf.file, assistantTurns: pf.rows.length })),
     assistantEntriesAcrossFiles: naive.length,
     uniqueResponses: uniq.size,
@@ -330,7 +387,9 @@ async function main(): Promise<void> {
   else rmSync(root, { recursive: true, force: true });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

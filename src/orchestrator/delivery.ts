@@ -74,41 +74,48 @@ export function ticketFor(taskId: string): TicketFacts {
   return { id: taskId, state: "running", branch: null, allowed_paths: [] };
 }
 
-export function ticketFacts(t: TaskRecord): TicketFacts {
-  const state: TicketFacts["state"] = t.status === "cancelled" ? "cancelled" : t.status === "done" ? "done" : "running";
-  let allowed_paths: string[] = [];
-  // keep: auto_merge vem da tarefa gravada pelo orquestrador; ticket.json é editável pelo worker e não concede autorização (issue #308).
-  const auto_merge = t.auto_merge;
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
+function safeRelativePath(file: unknown): string | null {
+  if (typeof file !== "string" || file.trim() === "" || isAbsolute(file)) return null;
+  const path = normalize(file.trim());
+  return path === "." || path === ".." || path.startsWith("../") ? null : path;
+}
+
+function pathsOfStep(step: unknown): string[] {
+  if (!isObject(step) || !("files" in step) || !Array.isArray(step.files)) return [];
+  return step.files.map(safeRelativePath).filter((p): p is string => p !== null);
+}
+
+function allowedPathsOf(t: TaskRecord): string[] {
   try {
     const plan: unknown = JSON.parse(readFileSync(join(t.task_dir, "implementation-plan.json"), "utf8"));
-    if (
-      typeof plan === "object" &&
-      plan !== null &&
+    if (!(
+      isObject(plan) &&
       "task_id" in plan &&
       plan.task_id === t.task_id &&
       "steps" in plan &&
       Array.isArray(plan.steps)
-    ) {
-      allowed_paths = [
-        ...new Set(
-          plan.steps.flatMap((step: unknown) => {
-            if (typeof step !== "object" || step === null || !("files" in step) || !Array.isArray(step.files))
-              return [];
-            return step.files.flatMap((file: unknown) => {
-              if (typeof file !== "string" || file.trim() === "" || isAbsolute(file)) return [];
-              const path = normalize(file.trim());
-              return path === "." || path === ".." || path.startsWith("../") ? [] : [path];
-            });
-          }),
-        ),
-      ];
+    )) {
+      return [];
     }
-  } catch {}
+    return [...new Set(plan.steps.flatMap(pathsOfStep))];
+  } catch {
+    return [];
+  }
+}
+
+export function ticketFacts(t: TaskRecord): TicketFacts {
+  const state: TicketFacts["state"] = t.status === "cancelled" ? "cancelled" : t.status === "done" ? "done" : "running";
+  // keep: auto_merge vem do estado gravado pelo orquestrador, nunca de ticket.json editável pelo worker (issue #308).
+  const auto_merge = t.auto_merge;
   return {
     id: t.task_id,
     state,
     branch: t.branch ?? null,
-    allowed_paths,
+    allowed_paths: allowedPathsOf(t),
     ...(auto_merge === undefined ? {} : { auto_merge }),
   };
 }
