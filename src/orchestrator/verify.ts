@@ -128,6 +128,8 @@ export async function judgeDone(
       if (!env.taskDir)
         return { verdict: "rejected", reason: "diretório da tarefa indisponível para verificar publicação" };
       const published = readPublishState(env.taskDir);
+      if (published?.branch === "HEAD")
+        return { verdict: "rejected", reason: "direct-push com branch inválida (HEAD); use uma branch nomeada" };
       if (!published?.branch || !published.pushed_sha)
         return { verdict: "rejected", reason: "direct-push sem branch e commit publicados registrados" };
       if (!env.remoteBranchCheck) return { verdict: "unverified", reason: "verificação da branch remota indisponível" };

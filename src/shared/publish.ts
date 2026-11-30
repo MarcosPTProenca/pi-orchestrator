@@ -43,6 +43,9 @@ export function publishBlockReason(
     if (action === "open_pr" && state?.pr_url) {
       return `PR já registrada (${state.pr_url}): atualize a existente em vez de criar outra`;
     }
+    if (action === "push" && state?.branch === "HEAD") {
+      return "branch HEAD não é válida para publicação; crie uma branch nomeada antes do push";
+    }
     if (action === "push" && state) {
       const git = now();
       if (state.branch && git.branch && git.branch !== state.branch) {
