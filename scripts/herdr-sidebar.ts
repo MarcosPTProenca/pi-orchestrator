@@ -27,9 +27,41 @@ function writeAtomic(path: string, text: string): void {
   renameSync(tmp, target);
 }
 
+function readConfig(): string {
+  return existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+}
+
+function printApplyInstructions(): void {
+  console.log("Valide com: herdr config check. Para aplicar sem reiniciar o servidor: herdr server reload-config.");
+}
+
+function enablePriority(text: string, current: string | null): void {
+  const out = planEnablePriority(text, force);
+  if (out.status === "conflict") {
+    console.error(
+      `ui.agent_panel_sort já está como "${current}", definido por você. Nada foi alterado. Use --force para trocar (a linha antiga some).`,
+    );
+    process.exit(2);
+  }
+  if (out.status === "unchanged") console.log('ui.agent_panel_sort já é "priority"; nada a fazer.');
+  else {
+    writeAtomic(configPath, out.text);
+    console.log(`ui.agent_panel_sort = "priority" ativado em ${configPath}`);
+  }
+}
+
+function disablePriority(text: string): void {
+  const out = planDisablePriority(text);
+  if (out.status === "unchanged") console.log("Nenhuma linha ativada pela Pi Factory; nada a remover.");
+  else {
+    writeAtomic(configPath, out.text);
+    console.log(`linha da Pi Factory removida de ${configPath}`);
+  }
+}
+
 function main(): void {
   const supported = supportsPanelSort(herdr(["--default-config"]));
-  const text = existsSync(configPath) ? readFileSync(configPath, "utf8") : "";
+  const text = readConfig();
   const current = readPanelSort(text);
   if (command === "status") {
     console.log(JSON.stringify({ config: configPath, suportado: supported, agent_panel_sort: current }));
@@ -40,30 +72,17 @@ function main(): void {
     process.exit(1);
   }
   if (command === "enable") {
-    const out = planEnablePriority(text, force);
-    if (out.status === "conflict") {
-      console.error(
-        `ui.agent_panel_sort já está como "${current}", definido por você. Nada foi alterado. Use --force para trocar (a linha antiga some).`,
-      );
-      process.exit(2);
-    }
-    if (out.status === "unchanged") console.log('ui.agent_panel_sort já é "priority"; nada a fazer.');
-    else {
-      writeAtomic(configPath, out.text);
-      console.log(`ui.agent_panel_sort = "priority" ativado em ${configPath}`);
-    }
-  } else if (command === "disable") {
-    const out = planDisablePriority(text);
-    if (out.status === "unchanged") console.log("Nenhuma linha ativada pela Pi Factory; nada a remover.");
-    else {
-      writeAtomic(configPath, out.text);
-      console.log(`linha da Pi Factory removida de ${configPath}`);
-    }
-  } else {
-    console.error("uso: herdr-sidebar status | enable [--force] | disable");
-    process.exit(1);
+    enablePriority(text, current);
+    printApplyInstructions();
+    return;
   }
-  console.log("Valide com: herdr config check. Para aplicar sem reiniciar o servidor: herdr server reload-config.");
+  if (command === "disable") {
+    disablePriority(text);
+    printApplyInstructions();
+    return;
+  }
+  console.error("uso: herdr-sidebar status | enable [--force] | disable");
+  process.exit(1);
 }
 
 main();
