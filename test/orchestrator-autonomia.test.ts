@@ -41,6 +41,10 @@ function rolePromptFromHook(): string {
   }
 }
 
+test("papel do orquestrador permanece conciso (issue #307)", () => {
+  assert.ok(ORCHESTRATOR_ROLE.length < 4000, `papel tem ${ORCHESTRATOR_ROLE.length} caracteres`);
+});
+
 test("hook injeta papel que autoriza investigação com bash sem pedir autorização por comando (issue #307)", () => {
   const prompt = rolePromptFromHook();
   assert.ok(prompt.startsWith("BASE"), "o prompt base deve ser preservado");
