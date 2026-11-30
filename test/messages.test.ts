@@ -32,6 +32,10 @@ test("papel do orquestrador: investiga com ferramentas nativas e lança pelas to
   assert.match(ORCHESTRATOR_ROLE, /orch_locate_project antes de perguntar/);
 });
 
+test("papel do orquestrador cita bash para investigação (issue #325)", () => {
+  assert.match(ORCHESTRATOR_ROLE, /bash/);
+});
+
 test("launcher não exclui ferramentas: subagents de pesquisa ficam disponíveis", () => {
   const bin = readFileSync(join(process.cwd(), "bin", "pi-factory"), "utf8");
   assert.doesNotMatch(bin, /--exclude-tools/);
