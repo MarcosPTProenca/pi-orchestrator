@@ -479,3 +479,45 @@ test("report sem acceptance é aceito e lança sem ticket.json (legado de relat�
     h.restore();
   }
 });
+
+// keep: #308 E2E pelo ponto de entrada real (orch_plan/tools): aprovação única restringe por item e persiste após reinício.
+test("#308 E2E: aprovação única restringe o item lançado, grava ticket com authority restrita e não relança após reinício", async () => {
+  const h = setup();
+  try {
+    const items = plannedItems([224, 225], h.project);
+    await h.f.call("orch_plan", { action: "create", id: "auth-e2e", title: "Autorização E2E", items });
+    const [first, second] = new PlanStore(join(h.stateDir, "plans")).show("auth-e2e").items.map((i) => i.id);
+    await h.f.call("orch_plan", {
+      action: "approve",
+      id: "auth-e2e",
+      auto_merge: true,
+      max_risk: "L1",
+      operations: { integrate: false, publish: false, items: [first] },
+    });
+    assert.equal(h.tasks().length, 1, "só o item autorizado é lançado");
+    const task = h.tasks()[0];
+    const raw = JSON.parse(readFileSync(join(dirname(task.brief_path), "ticket.json"), "utf8")) as {
+      authority: { integrate: boolean };
+      allowed_actions: string[];
+    };
+    assert.equal(raw.authority.integrate, false, "integrate restrito chega ao ticket");
+    assert.deepEqual(raw.allowed_actions, ["create_branch"], "publish restrito tira commit, push e PR");
+    const stored = JSON.parse(readFileSync(join(h.stateDir, "state.json"), "utf8")) as {
+      tasks: Record<string, { auto_merge?: boolean; max_risk?: string }>;
+    };
+    assert.equal(stored.tasks[task.task_id].auto_merge, false, "auto_merge efetivo fica false");
+    assert.equal(stored.tasks[task.task_id].max_risk, "L1", "teto chega à tarefa");
+
+    // keep: reinício = nova leitura do disco pelo PlanStore e novo registro da extensão sobre o mesmo state dir.
+    const reopenedPlan = new PlanStore(join(h.stateDir, "plans")).show("auth-e2e");
+    assert.equal(reopenedPlan.state, "approved");
+    assert.deepEqual(reopenedPlan.operations, { integrate: false, publish: false, items: [first] });
+    assert.equal(reopenedPlan.items.find((i) => i.id === first)?.task_id, task.task_id);
+    assert.equal(reopenedPlan.items.find((i) => i.id === second)?.task_id, null, "item fora da lista segue sem tarefa");
+    orchestratorExtension(h.f.pi);
+    await h.f.call("orch_plan", { action: "show", id: "auth-e2e" });
+    assert.equal(h.tasks().length, 1, "novo registro da extensão não relança nada");
+  } finally {
+    h.restore();
+  }
+});
