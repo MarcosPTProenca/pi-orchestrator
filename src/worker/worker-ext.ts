@@ -14,6 +14,7 @@ import { postToHook } from "../shared/hook.ts";
 import { addCacheWarmUsage, addNewUsage, newUsage, turnsFromState, type UsageState } from "../shared/usage.ts";
 import { maskSecrets } from "../shared/logs.ts";
 import { SESSION_POINTER } from "../shared/session-file.ts";
+import { defaultStateDir } from "../shared/store.ts";
 import { git } from "../shared/git.ts";
 import { parseExecutionTicket, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
@@ -171,6 +172,15 @@ const REVIEW_STORE_BLOCK_REASON =
 const TICKET_WRITE_BLOCK_REASON =
   "O ticket.json é gravado pelo orquestrador e fica fora do alcance do worker: não edite esse arquivo.";
 // keep: só o ticket.json da própria pasta da tarefa é protegido; ticket.json de arquivos do projeto segue editável.
+// keep: o estado do orquestrador (state.json, ticket.json, planos) é de escrita exclusiva do orquestrador; o worker só lê (issue #308).
+const STATE_WRITE_BLOCK_REASON =
+  "O estado do orquestrador (state.json, ticket.json, planos) é gravado só pelo orquestrador: o worker não altera esses arquivos.";
+const isInStateDir = (path: unknown): boolean => {
+  if (typeof path !== "string") return false;
+  const root = resolve(defaultStateDir());
+  const target = resolve(path);
+  return target === root || target.startsWith(`${root}/`);
+};
 const isTicketPath = (path: unknown): boolean => {
   const taskDir = process.env.PI_ORCH_TASK_DIR;
   return typeof path === "string" && !!taskDir && resolve(path) === resolve(taskDir, TICKET_FILE);
@@ -312,9 +322,15 @@ export default function workerExtension(pi: ExtensionAPI): void {
     if (event.toolName === "AskUserQuestion") return { block: true, reason: ASK_BLOCK_REASON };
     if (
       (event.toolName === "write" || event.toolName === "edit") &&
-      isTicketPath((event as { input?: { path?: unknown } }).input?.path)
+      (isTicketPath((event as { input?: { path?: unknown } }).input?.path) ||
+        isInStateDir((event as { input?: { path?: unknown } }).input?.path))
     )
-      return { block: true, reason: TICKET_WRITE_BLOCK_REASON };
+      return {
+        block: true,
+        reason: isInStateDir((event as { input?: { path?: unknown } }).input?.path)
+          ? STATE_WRITE_BLOCK_REASON
+          : TICKET_WRITE_BLOCK_REASON,
+      };
     if (event.toolName === "subagent" && (event as { input?: { agent?: unknown } }).input?.agent === "pr-reviewer")
       return { block: true, reason: REVIEW_BLOCK_REASON };
     const toolReason = toolGateReason(event.toolName);

@@ -83,7 +83,8 @@ test("delegate cria workspace do projeto, tab da tarefa e inicia o worker na tab
   assert.equal(t.tab_id.startsWith(`${t.workspace_id}:`), true);
   const run = h.herdr.opsOf("runInPane")[0].args as { paneId: string; command: string };
   assert.equal(run.paneId, t.pane_id);
-  assert.match(run.command, /^pi -e \/fake\/worker-ext\.ts -e \S*pr-review\/hook\.ts /);
+  assert.match(run.command, /^bwrap --bind \/ \/ /);
+  assert.match(run.command, /-- pi -e \/fake\/worker-ext\.ts -e \S*pr-review\/hook\.ts /);
   assert.match(run.command, /chame orch_report\.'?$/);
   assert.match(readFileSync(t.brief_path, "utf8"), /## O que fazer/);
   assert.match(readFileSync(t.brief_path, "utf8"), /Analise o login/);
@@ -1196,7 +1197,7 @@ test("launch com pane projetado também carrega o hook e não leva PI_PR_REVIEW_
   const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
   const run = h.herdr.opsOf("runInPane")[0].args as { paneId: string; command: string };
   assert.equal(run.paneId, t.pane_id);
-  assert.match(run.command, /^env PI_ORCH_ROLE=worker PI_ORCH_TASK_ID=/);
+  assert.match(run.command, /^bwrap .* -- env PI_ORCH_ROLE=worker PI_ORCH_TASK_ID=/);
   assert.doesNotMatch(run.command, /PI_PR_REVIEW_CHILD/);
   assert.match(run.command, /-e \S*pr-review\/hook\.ts/);
 });

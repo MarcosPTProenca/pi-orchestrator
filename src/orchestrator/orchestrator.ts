@@ -14,6 +14,7 @@ import {
   repoFromRemote,
 } from "../shared/delegation-gate.ts";
 import { TICKET_FILE } from "../shared/plan.ts";
+import { workerSandboxArgs } from "../shared/worker-sandbox.ts";
 import { latestAsk } from "../shared/ask.ts";
 import {
   DIALOGUE_BUDGET_DEFAULT,
@@ -518,6 +519,7 @@ export class Orchestrator {
             PI_ORCH_ROLE: "worker",
             PI_ORCH_TASK_ID: taskId,
             PI_ORCH_TASK_DIR: taskDir,
+            PI_ORCH_STATE_DIR: dirname(this.d.tasksDir),
             PI_ORCH_TOOL_POLICY: toolPolicy,
             ...(this.d.hookUrl && this.d.hookToken
               ? { PI_ORCH_HOOK_URL: this.d.hookUrl, PI_ORCH_HOOK_TOKEN: this.d.hookToken }
@@ -551,16 +553,18 @@ export class Orchestrator {
           opts.briefRevised === true,
         ),
       );
-      const launch = ["pi", ...piArgs];
+      const workerCommand = ["pi", ...piArgs];
       if (projected)
         // keep: o token do webhook fica fora do pane; qualquer leitura do pane o exporia.
-        launch.unshift(
+        workerCommand.unshift(
           "env",
           "PI_ORCH_ROLE=worker",
           `PI_ORCH_TASK_ID=${taskId}`,
           `PI_ORCH_TASK_DIR=${taskDir}`,
+          `PI_ORCH_STATE_DIR=${dirname(this.d.tasksDir)}`,
           `PI_ORCH_TOOL_POLICY=${toolPolicy}`,
         );
+      const launch = workerSandboxArgs(dirname(this.d.tasksDir), taskDir, workerCommand);
       await this.d.herdr.runInPane(tab.pane_id, launch.map(shellQuote).join(" "));
       await this.d.herdr.renamePane(tab.pane_id, workerId).catch(() => undefined);
       return this.update(taskId, (t) => {

@@ -1,0 +1,46 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { workerSandboxArgs } from "../src/shared/worker-sandbox.ts";
+
+test(
+  "worker sandbox protects orchestrator state and ticket, while task reports stay writable (#308)",
+  { skip: process.platform !== "linux" },
+  () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "orch-sandbox-"));
+    const taskDir = join(stateDir, "tasks", "t-test");
+    mkdirSync(taskDir, { recursive: true });
+    const state = join(stateDir, "state.json");
+    const ticket = join(taskDir, "ticket.json");
+    const report = join(taskDir, "report.json");
+    writeFileSync(state, "state-original");
+    writeFileSync(ticket, "ticket-original");
+    try {
+      const source = `
+      const fs = require("node:fs");
+      for (const path of [${JSON.stringify(state)}, ${JSON.stringify(ticket)}]) {
+        let blocked = false;
+        try { fs.writeFileSync(path, "forged"); }
+        catch (error) { blocked = error.code === "EROFS" || error.code === "EACCES"; }
+        if (!blocked) process.exit(9);
+        fs.readFileSync(path);
+      }
+      fs.writeFileSync(${JSON.stringify(report)}, "worker-report");
+    `;
+      const args = workerSandboxArgs(stateDir, taskDir, [process.execPath, "-e", source]);
+      execFileSync(args[0], args.slice(1), { stdio: "pipe", timeout: 10_000 });
+      assert.equal(readFileSync(state, "utf8"), "state-original");
+      assert.equal(readFileSync(ticket, "utf8"), "ticket-original");
+      assert.equal(readFileSync(report, "utf8"), "worker-report");
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("worker sandbox refuses a task directory outside orchestrator state", () => {
+  assert.throws(() => workerSandboxArgs("/tmp/state", "/tmp/task", ["true"]), /dentro do estado/);
+});
