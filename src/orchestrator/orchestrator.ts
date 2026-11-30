@@ -14,6 +14,7 @@ import {
   repoFromRemote,
 } from "../shared/delegation-gate.ts";
 import { TICKET_FILE } from "../shared/plan.ts";
+import { workerSandboxArgs } from "../shared/worker-sandbox.ts";
 import { latestAsk } from "../shared/ask.ts";
 import {
   DIALOGUE_BUDGET_DEFAULT,
@@ -104,7 +105,8 @@ function ticketForDelegate(
   model: string | null,
   ids: { taskId: string; reportPath: string },
 ): ExecutionTicket | null {
-  if (!input.acceptance || input.acceptance.length === 0) return null;
+  // keep: mesmo sem critérios de aceite, publish:false precisa de ticket para manter o gate de publicação ativo (issue #308).
+  if ((!input.acceptance || input.acceptance.length === 0) && input.publish !== false) return null;
   const head = (() => {
     try {
       return execFileSync("git", ["rev-parse", "HEAD"], { cwd: input.project_path, encoding: "utf8" }).trim();
@@ -196,16 +198,18 @@ function launchCommand(p: LaunchParts): string[] {
   if (p.model) piArgs.push("--model", p.model);
   piArgs.push(launchMessage(join(p.taskDir, "brief.md"), p.forkSession !== undefined, p.mode, p.briefRevised === true));
   const launch = ["pi", ...piArgs];
-  if (!p.projected) return launch;
+  const stateDir = dirname(dirname(p.taskDir));
+  if (!p.projected) return workerSandboxArgs(stateDir, p.taskDir, launch);
   // keep: o token do webhook fica fora do pane; qualquer leitura do pane o exporia.
-  return [
+  return workerSandboxArgs(stateDir, p.taskDir, [
     "env",
     "PI_ORCH_ROLE=worker",
     `PI_ORCH_TASK_ID=${p.taskId}`,
     `PI_ORCH_TASK_DIR=${p.taskDir}`,
+    `PI_ORCH_STATE_DIR=${stateDir}`,
     `PI_ORCH_TOOL_POLICY=${p.toolPolicy}`,
     ...launch,
-  ];
+  ]);
 }
 
 export class Orchestrator {
@@ -478,6 +482,7 @@ export class Orchestrator {
         PI_ORCH_ROLE: "worker",
         PI_ORCH_TASK_ID: taskId,
         PI_ORCH_TASK_DIR: taskDir,
+        PI_ORCH_STATE_DIR: dirname(this.d.tasksDir),
         PI_ORCH_TOOL_POLICY: toolPolicy,
         ...(this.d.hookUrl && this.d.hookToken
           ? { PI_ORCH_HOOK_URL: this.d.hookUrl, PI_ORCH_HOOK_TOKEN: this.d.hookToken }
@@ -555,6 +560,9 @@ export class Orchestrator {
       notified: true,
       error: null,
       dialogue: newDialogue(dialogueBudget),
+      // keep: autorização vem do orquestrador (state.json), nunca de ticket.json, que o worker pode editar (issue #308).
+      ...(input.auto_merge === undefined ? {} : { auto_merge: input.auto_merge }),
+      ...(input.max_risk === undefined ? {} : { max_risk: input.max_risk }),
     };
     this.d.store.mutate((state) => {
       state.tasks[taskId] = record;

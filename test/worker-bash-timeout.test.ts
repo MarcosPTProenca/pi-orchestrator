@@ -78,3 +78,62 @@ test("ferramenta que não é bash não recebe timeout", () => {
     assert.equal(input.timeout, undefined);
   });
 });
+
+test("worker não edita ticket.json pelas ferramentas write e edit (issue #308)", () => {
+  withWorkerEnv((dir) => {
+    const handlers: Record<string, Handler[]> = {};
+    workerExtension(fakePi(handlers));
+    for (const toolName of ["write", "edit"]) {
+      const result = toolCallHandler(handlers)({ toolName, input: { path: join(dir, "ticket.json") } }) as
+        { block?: boolean } | undefined;
+      assert.equal(result?.block, true, `${toolName} em ticket.json deve ser bloqueado`);
+    }
+  });
+});
+
+test("worker pode editar ticket.json de arquivo do projeto, não o da própria tarefa (issue #308)", () => {
+  withWorkerEnv((dir) => {
+    const handlers: Record<string, Handler[]> = {};
+    workerExtension(fakePi(handlers));
+    const projectTicket = join(tmpdir(), "outro-projeto", "fixtures", "ticket.json");
+    const result = toolCallHandler(handlers)({ toolName: "write", input: { path: projectTicket } }) as
+      { block?: boolean } | undefined;
+    assert.notEqual(result?.block, true, "ticket.json fora da pasta da tarefa não é bloqueado");
+    const own = toolCallHandler(handlers)({ toolName: "edit", input: { path: join(dir, "ticket.json") } }) as
+      { block?: boolean } | undefined;
+    assert.equal(own?.block, true, "ticket.json da própria tarefa continua bloqueado");
+  });
+});
+
+function workerGate(): Handler {
+  const handlers: Record<string, Handler[]> = {};
+  workerExtension(fakePi(handlers));
+  return toolCallHandler(handlers);
+}
+
+// keep: o estado do orquestrador (state.json, ticket.json) não é alterado pelo worker, nem por bash nem por write/edit (issue #308).
+function withStateDir(fn: (stateDir: string) => void): void {
+  const stateDir = mkdtempSync(join(tmpdir(), "orch-state-guard-"));
+  const prev = process.env.PI_ORCH_STATE_DIR;
+  try {
+    process.env.PI_ORCH_STATE_DIR = stateDir;
+    fn(stateDir);
+  } finally {
+    if (prev === undefined) delete process.env.PI_ORCH_STATE_DIR;
+    else process.env.PI_ORCH_STATE_DIR = prev;
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+test("worker não edita arquivos dentro do diretório de estado pelo write (issue #308)", () => {
+  withStateDir((stateDir) => {
+    withWorkerEnv(() => {
+      const gate = workerGate();
+      for (const toolName of ["write", "edit"]) {
+        const result = gate({ toolName, input: { path: join(stateDir, "plans", "p1.json") } }) as
+          { block?: boolean } | undefined;
+        assert.equal(result?.block, true, `${toolName} no diretório de estado deve ser bloqueado`);
+      }
+    });
+  });
+});

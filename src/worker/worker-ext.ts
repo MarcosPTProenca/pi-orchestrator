@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import type {
   AgentBeforeSettleEvent,
   AgentBeforeSettleEventResult,
@@ -26,6 +26,7 @@ import { postToHook } from "../shared/hook.ts";
 import { addCacheWarmUsage, addNewUsage, newUsage, turnsFromState, type UsageState } from "../shared/usage.ts";
 import { maskSecrets } from "../shared/logs.ts";
 import { SESSION_POINTER } from "../shared/session-file.ts";
+import { defaultStateDir } from "../shared/store.ts";
 import { git } from "../shared/git.ts";
 import { parseExecutionTicket, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
@@ -179,6 +180,23 @@ const REVIEW_BLOCK_REASON =
 const REVIEW_STORE_RE = /orchestrator\/reviews\b|PI_ORCH_STATE_DIR\}?\/reviews\b|pr\d+\/[0-9a-f]{40}\.json/;
 const REVIEW_STORE_BLOCK_REASON =
   "O veredito de review fica fora do alcance do worker: o diretório reviews do orquestrador não é acessível por bash.";
+// keep: a autorização de integração vem do orquestrador; ticket.json editado pelo worker não concede nada (issue #308).
+const TICKET_WRITE_BLOCK_REASON =
+  "O ticket.json é gravado pelo orquestrador e fica fora do alcance do worker: não edite esse arquivo.";
+// keep: só o ticket.json da própria pasta da tarefa é protegido; ticket.json de arquivos do projeto segue editável.
+// keep: o estado do orquestrador (state.json, ticket.json, planos) é de escrita exclusiva do orquestrador; o worker só lê (issue #308).
+const STATE_WRITE_BLOCK_REASON =
+  "O estado do orquestrador (state.json, ticket.json, planos) é gravado só pelo orquestrador: o worker não altera esses arquivos.";
+const isInStateDir = (path: unknown): boolean => {
+  if (typeof path !== "string") return false;
+  const root = resolve(defaultStateDir());
+  const target = resolve(path);
+  return target === root || target.startsWith(`${root}/`);
+};
+const isTicketPath = (path: unknown): boolean => {
+  const taskDir = process.env.PI_ORCH_TASK_DIR;
+  return typeof path === "string" && !!taskDir && resolve(path) === resolve(taskDir, TICKET_FILE);
+};
 const TDD_NOTE =
   "Para cada test seam do plano: rode o teste antes da correção e chame orch_mark_tdd com phase red; depois da correção, rode de novo e marque green. O exit code vem da ferramenta.";
 
@@ -314,6 +332,33 @@ export default function workerExtension(pi: ExtensionAPI): void {
   new WorkerRuntime(pi).wire();
 }
 
+// keep: o ticket da própria tarefa e o estado do orquestrador não podem ser alterados pelo worker.
+function protectedFileWriteBlock(event: ToolCallEvent) {
+  if (event.toolName !== "write" && event.toolName !== "edit") return undefined;
+  const path = (event as { input?: { path?: unknown } }).input?.path;
+  if (!isTicketPath(path) && !isInStateDir(path)) return undefined;
+  return {
+    block: true,
+    reason: isInStateDir(path) ? STATE_WRITE_BLOCK_REASON : TICKET_WRITE_BLOCK_REASON,
+  };
+}
+
+function bashPolicyBlock(event: ToolCallEvent) {
+  const input = (event as { input?: { command?: unknown; timeout?: unknown } }).input;
+  const command = input?.command;
+  if (typeof command === "string" && REVIEW_STORE_RE.test(command))
+    return { block: true, reason: REVIEW_STORE_BLOCK_REASON };
+  // keep: sem limite, um comando que espera entrada (ex.: poll interativo) prende o worker para sempre.
+  if (input && input.timeout === undefined) input.timeout = WORKER_BASH_TIMEOUT_S;
+  const reason = publishGateReason(process.env.PI_ORCH_TASK_DIR, typeof command === "string" ? command : "");
+  return reason ? { block: true, reason } : undefined;
+}
+
+function planEditBlock() {
+  const reason = planGateReason(process.env.PI_ORCH_TASK_DIR);
+  return reason ? { block: true, reason } : undefined;
+}
+
 class WorkerRuntime {
   private readonly pi: ExtensionAPI;
   private reminded = false;
@@ -370,25 +415,14 @@ class WorkerRuntime {
   private onToolCall(event: ToolCallEvent) {
     // keep: motivos específicos vêm antes do gate genérico de ferramentas, que daria só a lista de permitidas.
     if (event.toolName === "AskUserQuestion") return { block: true, reason: ASK_BLOCK_REASON };
+    const protectedWrite = protectedFileWriteBlock(event);
+    if (protectedWrite) return protectedWrite;
     if (event.toolName === "subagent" && (event as { input?: { agent?: unknown } }).input?.agent === "pr-reviewer")
       return { block: true, reason: REVIEW_BLOCK_REASON };
     const toolReason = toolGateReason(event.toolName);
     if (toolReason) return { block: true, reason: toolReason };
-    if (event.toolName === "bash") {
-      const cmd = (event as { input?: { command?: unknown } }).input?.command;
-      if (typeof cmd === "string" && REVIEW_STORE_RE.test(cmd))
-        return { block: true, reason: REVIEW_STORE_BLOCK_REASON };
-      // keep: sem limite, um comando que espera entrada (ex.: poll interativo) prende o worker para sempre.
-      const input = (event as { input?: { command?: unknown; timeout?: unknown } }).input;
-      if (input && input.timeout === undefined) input.timeout = WORKER_BASH_TIMEOUT_S;
-      const raw = input?.command;
-      const reason = publishGateReason(process.env.PI_ORCH_TASK_DIR, typeof raw === "string" ? raw : "");
-      return reason ? { block: true, reason } : undefined;
-    }
-    if (EDIT_TOOLS.includes(event.toolName)) {
-      const reason = planGateReason(process.env.PI_ORCH_TASK_DIR);
-      return reason ? { block: true, reason } : undefined;
-    }
+    if (event.toolName === "bash") return bashPolicyBlock(event);
+    if (EDIT_TOOLS.includes(event.toolName)) return planEditBlock();
     return undefined;
   }
   private onAgentBeforeSettle(event: AgentBeforeSettleEvent): Promise<AgentBeforeSettleEventResult | undefined> {

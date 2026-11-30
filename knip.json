@@ -1,5 +1,5 @@
 {
-  "ignoreBinaries": ["treehouse", "herdr", "quota-axi"],
+  "ignoreBinaries": ["treehouse", "herdr", "quota-axi", "bwrap"],
   "entry": [
     "evals/*.ts",
     "scripts/smoke-herdr.ts",

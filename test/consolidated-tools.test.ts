@@ -5,7 +5,13 @@ import { registerOrchestratorTools, type OrchestratorToolContext } from "../src/
 
 type Executable = {
   parameters: Record<string, unknown>;
-  execute: (id: string, params: Record<string, unknown>) => unknown;
+  execute: (
+    id: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    onUpdate?: unknown,
+    toolCtx?: { ui: { confirm: (title: string, message: string) => Promise<boolean> } },
+  ) => unknown;
 };
 function registeredTools(overrides: Partial<OrchestratorToolContext> = {}) {
   const tools = new Map<string, Executable>();
@@ -35,6 +41,130 @@ test("tools redundantes são consolidadas nos quatro contratos acordados", () =>
     "orch_release",
   ])
     assert.ok(!tools.has(name), `${name} deve ser removida`);
+});
+
+test("orch_plan exige identidade e confirmação humana antes de aprovar e grava os dados autorizados", async () => {
+  const previous = process.env.PI_ORCH_APPROVER_ID;
+  process.env.PI_ORCH_APPROVER_ID = "marcos";
+  const plan = { id: "p1", title: "Plano", items: [{ id: "1", title: "Item" }] };
+  const calls: unknown[][] = [];
+  const planStore = {
+    list: () => ["p1"],
+    show: () => plan,
+    act: (...args: unknown[]) => {
+      calls.push(args);
+      return plan;
+    },
+  };
+  let prompt = "";
+  let launches = 0;
+  const tool = registeredTools({
+    planStore: planStore as never,
+    assertWritable() {},
+    launchReady: () => {
+      launches++;
+      return Promise.resolve();
+    },
+  }).get("orch_plan");
+  try {
+    await tool?.execute(
+      "call",
+      {
+        action: "approve",
+        id: "p1",
+        auto_merge: true,
+        max_risk: "L1",
+        operations: { integration_platforms: ["github_pr"] },
+      },
+      undefined,
+      undefined,
+      {
+        ui: {
+          confirm: (_title, message) => {
+            prompt = message;
+            return Promise.resolve(true);
+          },
+        },
+      },
+    );
+    assert.match(prompt, /\"title\":\"Plano\"/);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0]?.[5], {
+      policy_version: 1,
+      approved_by: "marcos",
+      approved_at: (calls[0]?.[5] as { approved_at: string }).approved_at,
+      item_ids: ["1"],
+      close_ticket_on_verified_delivery: false,
+      cleanup_workers: false,
+      recovery_budget: 0,
+      integration_platforms: ["github_pr"],
+    });
+    assert.equal(launches, 1);
+  } finally {
+    if (previous === undefined) delete process.env.PI_ORCH_APPROVER_ID;
+    else process.env.PI_ORCH_APPROVER_ID = previous;
+  }
+});
+
+test("orch_plan falha fechado sem identidade e sem max_risk para integração", async () => {
+  const previous = process.env.PI_ORCH_APPROVER_ID;
+  delete process.env.PI_ORCH_APPROVER_ID;
+  let confirms = 0;
+  let acts = 0;
+  const tools = registeredTools({
+    planStore: {
+      list: () => [],
+      show: () => ({ id: "p1", title: "Plano", items: [{ id: "1", title: "Item" }] }),
+      act: () => {
+        acts++;
+        return {} as never;
+      },
+    } as never,
+    assertWritable() {},
+  });
+  const tool = tools.get("orch_plan");
+  const context = {
+    ui: {
+      confirm: () => {
+        confirms++;
+        return Promise.resolve(true);
+      },
+    },
+  };
+  try {
+    await assert.rejects(
+      async () => await tool?.execute("call", { action: "approve", id: "p1" }, undefined, undefined, context),
+      /PI_ORCH_APPROVER_ID/,
+    );
+    process.env.PI_ORCH_APPROVER_ID = "marcos";
+    await assert.rejects(
+      async () =>
+        await tool?.execute(
+          "call",
+          { action: "approve", id: "p1", operations: { integrate: true } },
+          undefined,
+          undefined,
+          context,
+        ),
+      /max_risk obrigatório/,
+    );
+    await assert.rejects(
+      async () =>
+        await tool?.execute(
+          "call",
+          { action: "approve", id: "p1", operations: { integrate: true }, max_risk: "L1" },
+          undefined,
+          undefined,
+          context,
+        ),
+      /integration_platforms obrigatório/,
+    );
+    assert.equal(confirms, 0);
+    assert.equal(acts, 0);
+  } finally {
+    if (previous === undefined) delete process.env.PI_ORCH_APPROVER_ID;
+    else process.env.PI_ORCH_APPROVER_ID = previous;
+  }
 });
 
 test("orch_plan expõe as seis ações e exige action", () => {

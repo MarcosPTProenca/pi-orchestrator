@@ -63,6 +63,8 @@ const GRANTS: Record<Mode, Grant> = {
   "direct-push": { execute_plan: true, integrate: true, actions: ["create_branch", "commit", "push"] },
 };
 
+const PUBLISH_ACTIONS = new Set(["commit", "push", "open_pr"]);
+
 const mask = (value: string): string => maskSecrets(value);
 
 function criteriaFor(explicit: string[] | undefined, pack: IntakePack): AcceptanceCriterion[] | null {
@@ -93,13 +95,21 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function toExecutionTicket(
-  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[]; auto_merge?: boolean },
+  input: IntakeInput & {
+    acceptance?: string[];
+    allowed_tools?: string[];
+    auto_merge?: boolean;
+    publish?: boolean;
+    integrate?: boolean;
+  },
   ctx: TicketContext,
 ): ExecutionTicket {
   const pack = buildIntake(input);
   const criteria = criteriaFor(input.acceptance, pack);
   const ready = criteria !== null;
   const grant = GRANTS[pack.mode];
+  // keep: plano só restringe publicação; publish:true nunca acrescenta ação que o modo não concede (issue #308).
+  const granted = input.publish === false ? grant.actions.filter((a) => !PUBLISH_ACTIONS.has(a)) : grant.actions;
   const releases = input.allowed_tools ?? [];
   const badRelease = invalidToolRelease(releases);
   if (badRelease) throw new Error(badRelease);
@@ -121,10 +131,11 @@ export function toExecutionTicket(
     objective: mask(pack.objective),
     request: mask(pack.request),
     scope: pack.constraints.map(mask),
+    // keep: plano só restringe integração; integrate:true nunca concede o que o modo não concede (issue #308).
     authority: ready
-      ? { execute_plan: grant.execute_plan, integrate: grant.integrate }
+      ? { execute_plan: grant.execute_plan, integrate: grant.integrate && input.integrate !== false }
       : { execute_plan: false, integrate: false },
-    allowed_actions: ready ? [...grant.actions, ...releases] : [],
+    allowed_actions: ready ? [...granted, ...releases] : [],
     status: ready ? "ready" : "needs_clarification",
     clarification: ready ? null : `sem critérios de aceite verificáveis para o modo ${pack.mode}: informe acceptance`,
     acceptance: criteria ?? [],
@@ -157,10 +168,6 @@ function strList(o: Record<string, unknown>, field: string): string[] {
   if (!Array.isArray(v) || !v.every((s) => typeof s === "string"))
     throw new Error(`${field} precisa ser uma lista de strings`);
   return [...v];
-}
-
-function sameList(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((x, i) => x === b[i]);
 }
 
 export function parseValidationPolicy(raw: unknown, allowEmpty = false): ValidationPolicy {
@@ -211,15 +218,11 @@ function assertClarification(status: string, clarification: string | null, accep
 function grantsOf(o: ObjShape, mode: string, status: string, authority: ObjShape) {
   const grant = status === "ready" ? GRANTS[mode as Mode] : { execute_plan: false, integrate: false, actions: [] };
   const allowed = strList(o, "allowed_actions");
-  if (
-    !sameList(
-      allowed.filter((a) => !isToolRelease(a)),
-      grant.actions,
-    )
-  ) {
+  // keep: ticket pode restringir a autoridade do modo, nunca ampliá-la (issue #308).
+  if (!allowed.filter((a) => !isToolRelease(a)).every((action) => grant.actions.includes(action))) {
     throw new Error(`allowed_actions incompatível com o modo ${mode}`);
   }
-  if (authority.execute_plan !== grant.execute_plan || authority.integrate !== grant.integrate) {
+  if ((authority.execute_plan === true && !grant.execute_plan) || (authority.integrate === true && !grant.integrate)) {
     throw new Error(`authority incompatível com o modo ${mode}`);
   }
   return { grant, allowed };
@@ -264,7 +267,10 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
     objective: text(o, "objective"),
     request: text(o, "request"),
     scope: strList(o, "scope"),
-    authority: { execute_plan: grant.execute_plan, integrate: grant.integrate },
+    authority: {
+      execute_plan: authority.execute_plan === true && grant.execute_plan,
+      integrate: authority.integrate === true && grant.integrate,
+    },
     allowed_actions: allowed,
     status,
     clarification,

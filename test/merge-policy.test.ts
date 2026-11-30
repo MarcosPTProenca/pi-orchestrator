@@ -380,3 +380,37 @@ test("texto malicioso no PR não altera a decisão", () => {
   assert.equal(r.decision, "manual_approval");
   assert.equal(r.risk, "L3");
 });
+
+test("teto max_risk autorizado: risco final acima do teto exige humano (issue #308)", () => {
+  const diff = [file("src/worker/fallback.ts")];
+  const r = evaluateMergeGate(
+    gateInput({
+      diff,
+      policy: authorized({ authorization: { granted_by: "user", ticket_id: TICKET, max_risk: "L0" } }),
+      review: reviewOf("L1"),
+    }),
+  );
+  assert.equal(r.decision, "manual_approval");
+  assert.ok(
+    r.reasons.some((x) => x.code === "risk_above_authorized"),
+    `motivo risk_above_authorized esperado, veio: ${r.reasons.map((x) => x.code).join(", ")}`,
+  );
+});
+
+test("teto max_risk igual ou acima do risco final mantém elegibilidade (issue #308)", () => {
+  const diff = [file("src/worker/fallback.ts")];
+  const r = evaluateMergeGate(
+    gateInput({
+      diff,
+      policy: authorized({ authorization: { granted_by: "user", ticket_id: TICKET, max_risk: "L1" } }),
+      review: reviewOf("L1"),
+    }),
+  );
+  assert.equal(r.decision, "eligible");
+});
+
+test("sem max_risk, comportamento anterior é preservado (compatibilidade) (issue #308)", () => {
+  const diff = [file("src/worker/fallback.ts")];
+  const r = evaluateMergeGate(gateInput({ diff, review: reviewOf("L1") }));
+  assert.equal(r.decision, "eligible");
+});

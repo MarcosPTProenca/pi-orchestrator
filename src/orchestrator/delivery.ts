@@ -52,6 +52,7 @@ export function repoPolicyFor(
   repo: string,
   taskId: string,
   autoMerge?: boolean,
+  maxRisk?: "L0" | "L1" | "L2" | "L3",
 ): MergePolicy | null {
   const base = store.load(repo, null) ?? store.save(defaultMergePolicy(repo));
   const ticket =
@@ -60,7 +61,11 @@ export function repoPolicyFor(
       : {
           ...defaultMergePolicy(repo, taskId),
           auto_merge: autoMerge,
-          authorization: { granted_by: autoMerge ? ("user" as const) : null, ticket_id: autoMerge ? taskId : null },
+          authorization: {
+            granted_by: autoMerge ? ("user" as const) : null,
+            ticket_id: autoMerge ? taskId : null,
+            ...(autoMerge && maxRisk !== undefined ? { max_risk: maxRisk } : {}),
+          },
         };
   return resolveMergePolicy(base, taskId, ticket);
 }
@@ -71,22 +76,6 @@ export function ticketFor(taskId: string): TicketFacts {
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
-}
-
-function ticketAutoMerge(t: TaskRecord): boolean | undefined {
-  try {
-    const raw: unknown = JSON.parse(readFileSync(join(t.task_dir, "ticket.json"), "utf8"));
-    if (
-      isObject(raw) &&
-      "task_id" in raw &&
-      raw.task_id === t.task_id &&
-      "auto_merge" in raw &&
-      typeof raw.auto_merge === "boolean"
-    ) {
-      return raw.auto_merge;
-    }
-  } catch {}
-  return undefined;
 }
 
 function safeRelativePath(file: unknown): string | null {
@@ -120,7 +109,8 @@ function allowedPathsOf(t: TaskRecord): string[] {
 
 export function ticketFacts(t: TaskRecord): TicketFacts {
   const state: TicketFacts["state"] = t.status === "cancelled" ? "cancelled" : t.status === "done" ? "done" : "running";
-  const auto_merge = ticketAutoMerge(t);
+  // keep: auto_merge vem do estado gravado pelo orquestrador, nunca de ticket.json editável pelo worker (issue #308).
+  const auto_merge = t.auto_merge;
   return {
     id: t.task_id,
     state,

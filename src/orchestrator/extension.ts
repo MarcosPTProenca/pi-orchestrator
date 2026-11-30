@@ -47,6 +47,7 @@ import { IntegrationStore, requestIntegration } from "../shared/merge-gate.ts";
 import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.ts";
 import {
   PlanStore,
+  delegateAuthority,
   findOwnedLaunch,
   itemOwnedBy,
   launchable,
@@ -430,7 +431,8 @@ class ExtensionRuntime {
           ...spec,
           role: spec.role ?? `plano-${planId}`,
           mode: spec.mode as DelegateInput["mode"],
-          auto_merge: plan.auto_merge,
+          ...delegateAuthority(plan, item.id),
+          ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
         });
         this.planStore.launched(planId, item.id, task.task_id);
         emitEvent(this.eventSink, EVENT_POLICY["plan-launched"], {
@@ -592,7 +594,7 @@ class ExtensionRuntime {
         repo: `${pr.owner}/${pr.name}`,
         number: pr.number,
         expected_head_sha: head,
-        policy: repoPolicyFor(this.mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge),
+        policy: repoPolicyFor(this.mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge, t.max_risk),
         ticket,
         review: { head_sha: head, approved: true, assessment },
       },
