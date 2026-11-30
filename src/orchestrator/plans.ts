@@ -62,6 +62,8 @@ export interface Plan {
   auto_merge: boolean;
   // keep: teto de risco concedido na aprovação; ausente = sem teto (planos anteriores) (issue #308).
   max_risk?: (typeof RISK_LEVELS)[number];
+  // keep: autorização por operação; ausente = planos antigos, sem restrição extra (issue #308).
+  operations?: { publish?: boolean };
   items: PlanItem[];
 }
 
@@ -296,10 +298,20 @@ export class PlanStore {
   ready(plan: Plan): PlanItem[] {
     return readyItems(plan);
   }
-  act(planId: string, action: PlanAction, autoMerge?: boolean, maxRisk?: string): Plan {
+  act(
+    planId: string,
+    action: PlanAction,
+    autoMerge?: boolean,
+    maxRisk?: string,
+    operations?: { publish?: boolean },
+  ): Plan {
     const plan = this.show(planId);
     plan.state = nextState(plan.state, action);
     if (action === "approve" && autoMerge !== undefined) plan.auto_merge = autoMerge;
+    if (action === "approve" && operations !== undefined) {
+      if (typeof operations.publish !== "boolean") throw new Error("operations.publish precisa ser booleano");
+      plan.operations = { publish: operations.publish };
+    }
     if (action === "approve" && maxRisk !== undefined) {
       if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
       plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];

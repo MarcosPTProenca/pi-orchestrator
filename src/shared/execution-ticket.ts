@@ -63,6 +63,8 @@ const GRANTS: Record<Mode, Grant> = {
   "direct-push": { execute_plan: true, integrate: true, actions: ["create_branch", "commit", "push"] },
 };
 
+const PUBLISH_ACTIONS = new Set(["commit", "push", "open_pr"]);
+
 const mask = (value: string): string => maskSecrets(value);
 
 function criteriaFor(explicit: string[] | undefined, pack: IntakePack): AcceptanceCriterion[] | null {
@@ -93,13 +95,15 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function toExecutionTicket(
-  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[]; auto_merge?: boolean },
+  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[]; auto_merge?: boolean; publish?: boolean },
   ctx: TicketContext,
 ): ExecutionTicket {
   const pack = buildIntake(input);
   const criteria = criteriaFor(input.acceptance, pack);
   const ready = criteria !== null;
   const grant = GRANTS[pack.mode];
+  // keep: plano só restringe publicação; publish:true nunca acrescenta ação que o modo não concede (issue #308).
+  const granted = input.publish === false ? grant.actions.filter((a) => !PUBLISH_ACTIONS.has(a)) : grant.actions;
   const releases = input.allowed_tools ?? [];
   const badRelease = invalidToolRelease(releases);
   if (badRelease) throw new Error(badRelease);
@@ -124,7 +128,7 @@ export function toExecutionTicket(
     authority: ready
       ? { execute_plan: grant.execute_plan, integrate: grant.integrate }
       : { execute_plan: false, integrate: false },
-    allowed_actions: ready ? [...grant.actions, ...releases] : [],
+    allowed_actions: ready ? [...granted, ...releases] : [],
     status: ready ? "ready" : "needs_clarification",
     clarification: ready ? null : `sem critérios de aceite verificáveis para o modo ${pack.mode}: informe acceptance`,
     acceptance: criteria ?? [],

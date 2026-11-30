@@ -8,6 +8,8 @@ export interface DelegateInput extends IntakeInput {
   acceptance?: string[];
   allowed_tools?: string[];
   auto_merge?: boolean;
+  // keep: operations.publish do plano; false restringe commit, push e PR, nunca amplia (issue #308).
+  publish?: boolean;
   max_risk?: "L0" | "L1" | "L2" | "L3";
 }
 

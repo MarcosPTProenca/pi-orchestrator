@@ -403,6 +403,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
           mode: spec.mode as DelegateInput["mode"],
           auto_merge: plan.auto_merge,
           ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
+          ...(plan.operations?.publish === undefined ? {} : { publish: plan.operations.publish }),
         });
         planStore.launched(planId, item.id, task.task_id);
         emitEvent(eventSink, EVENT_POLICY["plan-launched"], {

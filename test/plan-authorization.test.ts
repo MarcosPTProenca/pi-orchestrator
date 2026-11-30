@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ticketFacts } from "../src/orchestrator/delivery.ts";
+import { toExecutionTicket } from "../src/shared/execution-ticket.ts";
 import { makeHarness } from "./fakes.ts";
 import { PlanStore } from "../src/orchestrator/plans.ts";
 import { repoPolicyFor } from "../src/orchestrator/delivery.ts";
@@ -81,4 +82,62 @@ test("repoPolicyFor leva o teto max_risk da tarefa para a autorização do gate 
   assert.equal(policy?.authorization.max_risk, "L1");
   const none = repoPolicyFor(store, "o/r", "t-1", true);
   assert.equal(none?.authorization.max_risk, undefined);
+});
+
+// keep: fixture igual à de execution-ticket.test.ts; só o necessário para gerar o ticket.
+function ticketInput(overrides: Record<string, unknown> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "auth-ticket-"));
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  return {
+    project_path: dir,
+    role: "impl",
+    request: "Corrigir o bug X",
+    objective: "Bug X corrigido",
+    mode: "direct-pr" as const,
+    acceptance: ["Teste passa", "npm test verde"],
+    ...overrides,
+  };
+}
+const ticketCtx = {
+  task_id: "t-pub",
+  attempt_id: "a-pub",
+  report_path: "/tmp/r.json",
+  base_sha: "abc123",
+  head_sha: null,
+  validation: { schema_version: 1 as const, commands: ["npm test"], exceptions: [] },
+};
+
+test("plano que restringe publish tira commit, push e open_pr do ticket (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput({ publish: false }), ticketCtx);
+  assert.deepEqual(t.allowed_actions, ["create_branch"]);
+});
+
+test("publish restrito também vale para direct-push (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput({ mode: "direct-push", publish: false }), ticketCtx);
+  assert.deepEqual(t.allowed_actions, ["create_branch"]);
+});
+
+test("sem operations, o ticket mantém as ações do modo (planos antigos não mudam) (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput(), ticketCtx);
+  assert.deepEqual(t.allowed_actions, ["create_branch", "commit", "push", "open_pr"]);
+});
+
+test("publish:true nunca amplia: ações do modo continuam as mesmas (issue #308)", () => {
+  const t = toExecutionTicket(ticketInput({ mode: "direct-push", publish: true }), ticketCtx);
+  assert.deepEqual(t.allowed_actions, ["create_branch", "commit", "push"]);
+});
+
+test("approve grava operations no plano; sem operations o campo fica ausente (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-ops-"));
+  try {
+    const store = new PlanStore(dir, () => "2026-11-29T00:00:00.000Z");
+    store.create("p-ops", "Plano", ["item A"], false);
+    const restricted = store.act("p-ops", "approve", false, undefined, { publish: false });
+    assert.deepEqual(restricted.operations, { publish: false });
+    store.create("p-old", "Plano antigo", ["item B"], false);
+    const legacy = store.act("p-old", "approve", false);
+    assert.equal(legacy.operations, undefined);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

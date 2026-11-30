@@ -438,6 +438,10 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
         pr: { type: "string" },
         auto_merge: { type: "boolean" },
         max_risk: { type: "string", enum: ["L0", "L1", "L2", "L3"] },
+        operations: {
+          type: "object",
+          properties: { publish: { type: "boolean" } },
+        },
         title: { type: "string" },
         spec: { type: "string", description: "Markdown da spec aprovada que vincula os tickets ao plano." },
         tickets: {
@@ -556,6 +560,9 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
           action,
           action === "approve" && typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined,
           action === "approve" && typeof raw.max_risk === "string" ? raw.max_risk : undefined,
+          action === "approve" && typeof raw.operations === "object" && raw.operations !== null
+            ? raw.operations
+            : undefined,
         );
         return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
           asText({ id: plan.id, state: planStore.show(id).state }),
