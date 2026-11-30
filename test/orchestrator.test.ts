@@ -92,6 +92,24 @@ test("delegate cria workspace do projeto, tab da tarefa e inicia o worker na tab
   assert.equal(h.herdr.opsOf("prompt").length, 0, "brief vai como argumento inicial, não como prompt");
 });
 
+test("delegate grava ticket sem acceptance quando o plano restringe publicação (#308)", async () => {
+  const h = makeHarness();
+  const task = await h.orch.delegate({
+    project_path: h.project,
+    role: "report",
+    request: "Analise sem publicar",
+    objective: "Relate o resultado",
+    mode: "report",
+    publish: false,
+  });
+  const ticket = JSON.parse(readFileSync(join(task.task_dir, "ticket.json"), "utf8")) as {
+    status: string;
+    allowed_actions: string[];
+  };
+  assert.equal(ticket.status, "ready");
+  assert.deepEqual(ticket.allowed_actions, []);
+});
+
 test("delegate arrenda a worktree antes do pane e o worker inicia nela, não no checkout principal (#254)", async () => {
   const leased: string[] = [];
   const h = makeHarness({

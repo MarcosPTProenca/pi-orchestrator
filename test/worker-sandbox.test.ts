@@ -5,6 +5,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workerSandboxArgs } from "../src/shared/worker-sandbox.ts";
+import { readReview } from "../src/shared/review-verdict.ts";
+import { reviewVerdictJson } from "./review-fixtures.ts";
 
 test(
   "worker sandbox protects orchestrator state and ticket, while task reports stay writable (#308)",
@@ -16,13 +18,15 @@ test(
     const state = join(stateDir, "state.json");
     const ticket = join(taskDir, "ticket.json");
     const report = join(taskDir, "report.json");
-    const review = join(stateDir, "reviews", "owner", "repo", "pr1", `${"a".repeat(40)}.json`);
+    const reviewedSha = "a".repeat(40);
+    const pr = { owner: "owner", name: "repo", number: 1 };
     const hookLog = join(stateDir, "reviews", "hook.log");
     writeFileSync(state, "state-original");
     writeFileSync(ticket, "ticket-original");
     try {
       const source = `
-      const fs = require("node:fs");
+      import { recordReviewVerdict } from ${JSON.stringify(new URL("../src/shared/review-verdict.ts", import.meta.url).href)};
+      const fs = await import("node:fs");
       for (const path of [${JSON.stringify(state)}, ${JSON.stringify(ticket)}]) {
         let blocked = false;
         try { fs.writeFileSync(path, "forged"); }
@@ -31,16 +35,22 @@ test(
         fs.readFileSync(path);
       }
       fs.writeFileSync(${JSON.stringify(report)}, "worker-report");
-      fs.mkdirSync(require("node:path").dirname(${JSON.stringify(review)}), { recursive: true });
-      fs.writeFileSync(${JSON.stringify(review)}, "review-verdict");
+      recordReviewVerdict(${JSON.stringify(stateDir)}, ${JSON.stringify(pr)}, ${JSON.stringify(reviewVerdictJson(reviewedSha))}, ${JSON.stringify(reviewedSha)}, false);
       fs.appendFileSync(${JSON.stringify(hookLog)}, "hook-event\\n");
     `;
-      const args = workerSandboxArgs(stateDir, taskDir, [process.execPath, "-e", source]);
+      const args = workerSandboxArgs(stateDir, taskDir, [
+        process.execPath,
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        source,
+      ]);
       execFileSync(args[0], args.slice(1), { stdio: "pipe", timeout: 10_000 });
       assert.equal(readFileSync(state, "utf8"), "state-original");
       assert.equal(readFileSync(ticket, "utf8"), "ticket-original");
       assert.equal(readFileSync(report, "utf8"), "worker-report");
-      assert.equal(readFileSync(review, "utf8"), "review-verdict");
+      assert.equal(readReview(stateDir, pr, reviewedSha)?.verdict, "approve");
       assert.equal(readFileSync(hookLog, "utf8"), "hook-event\n");
     } finally {
       rmSync(stateDir, { recursive: true, force: true });

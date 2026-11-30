@@ -277,6 +277,40 @@ test("reinício: autorização gravada continua valendo depois de reabrir o stor
   }
 });
 
+test("plano antigo carregado do disco preserva permissões existentes sem política nova (issue #308)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "auth-legacy-file-"));
+  try {
+    writeFileSync(
+      join(dir, "p-legacy-file.json"),
+      JSON.stringify({
+        id: "p-legacy-file",
+        title: "Plano legado",
+        created_at: "2026-11-01T00:00:00.000Z",
+        state: "approved",
+        auto_merge: true,
+        items: [
+          {
+            id: "1",
+            title: "item antigo",
+            status: "pending",
+            task_id: null,
+            pr: null,
+            delegate: DELEG,
+            updated_at: "2026-11-01T00:00:00.000Z",
+          },
+        ],
+      }),
+    );
+    const reopened = new PlanStore(dir).show("p-legacy-file");
+    assert.equal(reopened.operations, undefined);
+    assert.equal(reopened.max_risk, undefined);
+    assert.equal(effectiveAutoMerge(reopened), true);
+    assert.deepEqual(delegateAuthority(reopened, "1"), { auto_merge: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("ticket restrito por plano passa no parser e preserva a restrição (issue #308)", () => {
   const restricted = toExecutionTicket(ticketInput({ integrate: false, publish: false }), ticketCtx);
   const parsed = parseExecutionTicket(JSON.parse(JSON.stringify(restricted)));

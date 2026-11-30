@@ -105,7 +105,8 @@ function ticketForDelegate(
   model: string | null,
   ids: { taskId: string; reportPath: string },
 ): ExecutionTicket | null {
-  if (!input.acceptance || input.acceptance.length === 0) return null;
+  // keep: mesmo sem critérios de aceite, publish:false precisa de ticket para manter o gate de publicação ativo (issue #308).
+  if ((!input.acceptance || input.acceptance.length === 0) && input.publish !== false) return null;
   const head = (() => {
     try {
       return execFileSync("git", ["rev-parse", "HEAD"], { cwd: input.project_path, encoding: "utf8" }).trim();
