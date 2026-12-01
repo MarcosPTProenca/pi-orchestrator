@@ -1,18 +1,10 @@
 import { execFile } from "node:child_process";
 import { toError } from "./text-value.ts";
 
-export const DEFAULT_PRIORITY = [
-  "claude-bridge/claude-haiku-5-5",
-  "openai-codex/gpt-6-luna",
-  "antigravity/gemini-4-hydrogen",
-  "kiro/auto",
-] as const;
+export const DEFAULT_PRIORITY = ["claude-bridge/claude-haiku-5-5", "openai-codex/gpt-6-luna", "kiro/auto"] as const;
 
-export function quotaProviderOf(
-  model: string,
-): "claude:all_models" | "codex:all_models" | "agy:gemini" | "kiro" | "other" {
+export function quotaProviderOf(model: string): "claude:all_models" | "codex:all_models" | "kiro" | "other" {
   const provider = model.split("/")[0];
-  if (provider === "antigravity" && model === "antigravity/gemini-4-hydrogen") return "agy:gemini";
   if (provider === "claude-bridge" || provider === "anthropic") return "claude:all_models";
   if (provider === "openai-codex") return "codex:all_models";
   if (provider === "kiro") return "kiro";
@@ -50,7 +42,7 @@ export function readQuota(): Promise<ProviderQuota[]> {
   return new Promise((resolve, reject) => {
     execFile(
       "quota-axi",
-      ["--json", "--provider", "agy,claude,codex", "--max-age", "5m"],
+      ["--json", "--provider", "claude,codex", "--max-age", "5m"],
       { timeout: 90_000, maxBuffer: 8 * 1024 * 1024 },
       (err, stdout, stderr) => {
         if (err) {
