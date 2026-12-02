@@ -53,7 +53,7 @@ const GH_AREAS: Record<string, readonly string[] | "any"> = {
 };
 const GLAB_AREAS: Record<string, readonly string[] | "any"> = { issue: "any", mr: ["view", "list", "diff"] };
 const AZ_BOARDS = ["work-item", "query"];
-const API_WRITE_FLAGS = /^(-X|--method|-f|-F|--field|--raw-field|--input)$/;
+const API_WRITE_FLAGS = /^(-[XfF].+|(-[XfF]|--method|--field|--raw-field|--input)(=.*)?)$/;
 
 type Words = string[];
 
@@ -89,7 +89,7 @@ class Tokenizer {
   }
 }
 
-const SAFE_REDIRECT = /^>&\d|^>\/dev\/null/;
+const SAFE_REDIRECT = /^(>&\d|>\/dev\/null)(?=$|[\s;&|])/;
 
 // keep: devolve o motivo da recusa, ou o novo índice quando o caractere foi tratado como operador.
 function operator(t: Tokenizer, cmd: string, i: number): { reason: string } | { next: number } | null {
@@ -180,7 +180,8 @@ const flag = (args: Words, re: RegExp) => args.some((a) => re.test(a));
 function gitReason(args: Words): string | null {
   const rest = args[0] === "-C" ? args.slice(2) : args;
   if (!rest[0] || !GIT_READ.has(rest[0])) return `git ${rest[0] ?? ""} não é leitura`;
-  if (flag(rest, /^--output/)) return "git --output grava arquivo";
+  if (flag(rest, /^--ou/)) return "git --output grava arquivo";
+  if (flag(rest, /^(-O|--open-files-in-pager|--upload-pack|--exec)/)) return "git executa programa externo";
   const remoteWrite = rest[0] === "remote" && rest.length > 1 && !["-v", "show", "get-url"].includes(rest[1]);
   return remoteWrite ? "git remote altera" : null;
 }
@@ -192,7 +193,7 @@ function ghReason(w: Words): string | null {
 
 const READ_CHECKS: Record<string, [RegExp, string]> = {
   find: [/^-(delete|exec|execdir|ok|okdir|fprint\w*|fls)$/, "find que executa ou grava"],
-  sort: [/^(-o|--output.*)$/, "sort -o grava arquivo"],
+  sort: [/^(-[a-zA-Z]*o|--o|--compress-program)/, "sort -o grava arquivo"],
   rg: [/^--pre/, "rg --pre executa comando"],
 };
 

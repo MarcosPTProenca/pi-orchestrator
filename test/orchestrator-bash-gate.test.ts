@@ -64,6 +64,19 @@ test("bash que altera código é recusado", () => {
     "FOO=1 rm a",
     "/bin/rm a",
     "ls\nrm a",
+    "sort -oa.ts b",
+    "sort -ro a b",
+    "sort --out=a b",
+    "sort --compress-program=sh a",
+    "echo x >&2a.ts",
+    "echo x >/dev/nullx",
+    "gh api -XPUT /repos/a/b/contents/x",
+    "gh api -fmessage=x /repos/a/b/issues",
+    "gh api --method=POST /x",
+    "gh api --field=a=b /x",
+    "git grep -O'rm a' x",
+    "git log --outp=a",
+    "git ls-remote --upload-pack=x .",
   ])
     assert.ok(bash(cmd), cmd);
 });
