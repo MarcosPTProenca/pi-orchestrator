@@ -81,6 +81,7 @@ import { guardPlanStep, PlanFailureWatch, writePlanFailure, type PlanFailure } f
 import { StallWatch, stallNoticeFor } from "./stall.ts";
 import {
   acquireOwnership,
+  hasLiveOwner,
   legacyAdopter,
   ownsByRepo,
   releaseOwnership,
@@ -186,6 +187,7 @@ class ExtensionRuntime {
   private readonly queue: { fix?: FixQueue<DelegateInput> } = {};
   private readonly orch = new Orchestrator({
     leaseWorktree: (projectPath, taskId) => leaseTreehouse(projectPath, taskId),
+    scopeHasLiveOwner: (key) => hasLiveOwner(scopeOwnerDir(this.stateDir, key)),
     releaseWorktree: (t) => releaseLease(treehouseOps, t.project_path, t.task_id).message,
     inspectWorktree: (t) => inspectLease(treehouseOps, t.project_path, t.task_id),
     herdr: new HerdrCli(),
