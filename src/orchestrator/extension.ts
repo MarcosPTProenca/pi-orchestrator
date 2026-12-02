@@ -57,6 +57,7 @@ import {
 } from "./plans.ts";
 import { missingVisionNotice, parseScopeVerdict, scopeReviewText, scopeStep } from "./scope.ts";
 import { readVision } from "../shared/intake.ts";
+import { orchestratorToolGate } from "./bash-gate.ts";
 import { oracleCallGate } from "./oracle-guard.ts";
 import { EVENT_POLICY, UI_ENTRY, emitEvent, statusKind, wakesLlm, type EventSink } from "../policy/event-policy.ts";
 import { orchestratorUsage } from "../shared/usage.ts";
@@ -843,6 +844,8 @@ class ExtensionRuntime {
     });
     this.pi.on("cache_warming_decision", () => cacheWarmingOverride());
     this.pi.on("tool_call", (event, ctx) => {
+      const toolReason = orchestratorToolGate(event.toolName, event.input as { command?: unknown });
+      if (toolReason) return { block: true, reason: toolReason };
       if (event.toolName !== "subagent") return undefined;
       const reason = oracleCallGate({ agent: event.input.agent, cwd: ctx.cwd });
       if (reason) return { block: true, reason };
