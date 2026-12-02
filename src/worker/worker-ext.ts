@@ -115,6 +115,8 @@ function releasedToolsFromPolicy(): string[] {
 
 const hasTicket = (dir: string | undefined): dir is string => !!dir && existsSync(join(dir, TICKET_FILE));
 
+const isReportTask = (dir: string): boolean => safeTicket(dir)?.mode === "report";
+
 function planGateReason(dir: string | undefined): string | null {
   if (!hasTicket(dir)) return null;
   return editBlockReason(readPhase(dir)?.phase ?? null);
@@ -137,6 +139,11 @@ function prepareTicket(dir: string, root: string): void {
     return;
   }
   const fingerprint = ticketFingerprint(ticket);
+  // keep: plano existe para guardar a edição; modo report só lê, e exigir plano prendia worker de inspeção sem nada a planejar.
+  if (ticket.mode === "report") {
+    writePhase(dir, { phase: "PLAN_READY", ticket_fingerprint: fingerprint });
+    return;
+  }
   writePhase(dir, { phase: "TICKET_VALIDATED", ticket_fingerprint: fingerprint });
   const reuse = reusablePlan(dir, ticket, root);
   if (reuse.reuse) {
@@ -417,7 +424,7 @@ class WorkerRuntime {
     const withPreamble = base.includes(WORKER_PREAMBLE) ? base : `${base}\n\n${WORKER_PREAMBLE}`;
     if (hasTicket(this.taskDir)) prepareTicket(this.taskDir, process.cwd());
     const withProtocol =
-      hasTicket(this.taskDir) && !withPreamble.includes(PLAN_PROTOCOL)
+      hasTicket(this.taskDir) && !isReportTask(this.taskDir) && !withPreamble.includes(PLAN_PROTOCOL)
         ? `${withPreamble}\n\n${PLAN_PROTOCOL}`
         : withPreamble;
     const note = hasTicket(this.taskDir) ? publishNoteFor(this.taskDir, process.cwd()) : null;
