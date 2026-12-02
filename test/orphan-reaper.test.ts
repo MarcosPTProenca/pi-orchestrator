@@ -17,15 +17,15 @@ function setup(initial: L[], keep: string[] = []) {
     note: () => "tem alterações não commitadas",
     announce: (n) => notices.push(n),
   });
-  return { reaper, notices };
+  return { reaper, notices, leases: () => leases };
 }
 
-test("devolve a worktree de tarefa terminal e avisa uma vez", () => {
-  const { reaper, notices } = setup([A]);
+test("devolve a worktree de tarefa terminal em silêncio", () => {
+  const { reaper, notices, leases } = setup([A]);
   reaper.run();
   reaper.run();
-  assert.equal(notices.length, 1);
-  assert.deepEqual(notices[0].released, [A]);
+  assert.equal(notices.length, 0);
+  assert.deepEqual(leases(), []);
 });
 
 test("worktree suja fica, com motivo, e não repete o aviso a cada ciclo", () => {
@@ -34,7 +34,7 @@ test("worktree suja fica, com motivo, e não repete o aviso a cada ciclo", () =>
   reaper.run();
   reaper.run();
   assert.equal(notices.length, 1);
-  assert.deepEqual(notices[0].released, [A]);
+  assert.deepEqual(notices[0].released, []);
   assert.equal(notices[0].kept[0].holder, "t-b");
 });
 
@@ -57,4 +57,21 @@ test("erro ao devolver uma não impede as outras", () => {
     announce: (n) => notices.push(n),
   }).run();
   assert.deepEqual(leases, [A]);
+});
+
+test("avisa de novo se a mesma worktree some e volta suja", () => {
+  let leases = [B];
+  const notices: unknown[] = [];
+  const reaper = new OrphanReaper({
+    leases: () => leases,
+    release: () => undefined,
+    note: () => "suja",
+    announce: (n) => notices.push(n),
+  });
+  reaper.run();
+  leases = [];
+  reaper.run();
+  leases = [B];
+  reaper.run();
+  assert.equal(notices.length, 2);
 });

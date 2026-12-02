@@ -16,25 +16,29 @@ export interface ReaperDeps {
   announce(notice: ReapNotice): void;
 }
 
-// keep: devolve as worktrees de tarefas terminais e avisa só quando algo muda; a worktree suja fica e não repete o aviso a cada ciclo.
+// keep: devolve em silêncio; só avisa de worktree que o treehouse recusou (suja ou sem push), uma vez por caminho, porque essa exige decisão do usuário.
 export class OrphanReaper {
   private readonly told = new Set<string>();
   constructor(private readonly d: ReaperDeps) {}
 
   run(): void {
     const orphans = this.d.leases();
+    if (orphans.length === 0) {
+      this.told.clear();
+      return;
+    }
     for (const o of orphans) {
       try {
         this.d.release(o.holder);
       } catch {}
     }
-    if (orphans.length === 0) return;
     const still = new Set(this.d.leases().map((l) => l.path));
-    const released = orphans.filter((o) => !still.has(o.path));
+    for (const path of this.told) if (!still.has(path)) this.told.delete(path);
     const kept = orphans
       .filter((o) => still.has(o.path) && !this.told.has(o.path))
       .map((o) => ({ ...o, note: this.d.note(o.holder) }));
+    if (kept.length === 0) return;
     for (const k of kept) this.told.add(k.path);
-    if (released.length > 0 || kept.length > 0) this.d.announce({ released, kept });
+    this.d.announce({ released: [], kept });
   }
 }
