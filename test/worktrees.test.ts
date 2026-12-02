@@ -100,3 +100,41 @@ test("leaseTreehouse propaga falha do treehouse e recusa saída sem caminho abso
   );
   assert.throws(() => leaseTreehouse("/repo", "t-1", () => "sem caminho\n"), /caminho absoluto/);
 });
+
+function asyncOps(dirty: string) {
+  const returned: string[] = [];
+  return {
+    returned,
+    ops: {
+      status: () => Promise.resolve(STATUS),
+      git: (_p: string, args: string[]) => Promise.resolve(args[0] === "status" ? dirty : "  origin/master"),
+      returnTree: (p: string) => Promise.resolve(void returned.push(p)),
+    },
+  };
+}
+
+test("releaseLeaseAsync devolve worktree limpa e publicada sem bloquear (ops assíncronas)", async () => {
+  const { releaseLeaseAsync } = await import("../src/shared/worktrees.ts");
+  const { ops, returned } = asyncOps("");
+  const note = await releaseLeaseAsync(ops, "/repo", "t-e19b2fae", "/home/u");
+  assert.equal(note.released, true);
+  assert.deepEqual(returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
+});
+
+test("releaseLeaseAsync mantém worktree suja e diz o caminho", async () => {
+  const { releaseLeaseAsync } = await import("../src/shared/worktrees.ts");
+  const { ops, returned } = asyncOps(" M a.ts");
+  const note = await releaseLeaseAsync(ops, "/repo", "t-e19b2fae", "/home/u");
+  assert.equal(note.released, false);
+  assert.match(note.message, /alterações não commitadas/);
+  assert.deepEqual(returned, []);
+});
+
+test("listLeases lê os arrendamentos de forma assíncrona", async () => {
+  const { listLeases } = await import("../src/shared/worktrees.ts");
+  const leases = await listLeases({ status: () => Promise.resolve(STATUS) }, "/repo", "/home/u");
+  assert.deepEqual(
+    leases.map((l) => l.holder),
+    ["t-e19b2fae", "implement-x"],
+  );
+});

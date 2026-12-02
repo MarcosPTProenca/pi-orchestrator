@@ -1409,6 +1409,23 @@ export class Orchestrator {
       });
   }
 
+  // keep: o ciclo periódico devolve pelo caminho assíncrono (sem bloquear o chat) e só grava a nota aqui.
+  async releaseAsync(taskId: string, release: (t: TaskRecord) => Promise<string>): Promise<TaskRecord> {
+    this.assertMine(taskId);
+    const t = this.get(taskId);
+    if (isActive(t.status)) return t;
+    let note: string;
+    try {
+      note = await release(t);
+    } catch (err) {
+      note = `falha ao devolver a worktree: ${String(err).slice(0, 160)}`;
+    }
+    this.update(taskId, (x) => {
+      x.worktree_note = note;
+    });
+    return this.get(taskId);
+  }
+
   release(taskId: string): TaskRecord {
     this.assertMine(taskId);
     const t = this.get(taskId);
