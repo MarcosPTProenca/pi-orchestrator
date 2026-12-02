@@ -58,6 +58,7 @@ import {
 import { missingVisionNotice, parseScopeVerdict, scopeReviewText, scopeStep } from "./scope.ts";
 import { readVision } from "../shared/intake.ts";
 import { orchestratorToolGate } from "./bash-gate.ts";
+import { OrphanReaper } from "./orphan-reaper.ts";
 import { oracleCallGate } from "./oracle-guard.ts";
 import { EVENT_POLICY, UI_ENTRY, emitEvent, statusKind, wakesLlm, type EventSink } from "../policy/event-policy.ts";
 import { orchestratorUsage } from "../shared/usage.ts";
@@ -85,7 +86,6 @@ import {
   askMessageFor,
   idleNoticeFor,
   modelMessageFor,
-  type OrphanLease,
   orphanReleaseNoticeFor,
   projectLabel,
   taskHeadline,
@@ -365,6 +365,37 @@ class ExtensionRuntime {
     }
   }
 
+  private reaper: OrphanReaper | undefined;
+  private reapTimer: ReturnType<typeof setInterval> | undefined;
+  // keep: o mesmo critério da inicialização (tarefa não ativa); o treehouse só devolve worktree limpa e já publicada.
+  private reapOrphans(): void {
+    this.reaper ??= new OrphanReaper({
+      leases: () => {
+        const owned = this.orch.owned();
+        const terminal = new Set(owned.filter((t) => !isActive(t.status)).map((t) => t.task_id));
+        const projects = [...new Set(owned.map((t) => t.project_path))];
+        return projects.flatMap((p) =>
+          orphanLeases(treehouseOps, p, terminal).map((l) => ({ ...l, project: basename(p) })),
+        );
+      },
+      release: (holder) => void this.orch.release(holder),
+      note: (holder) => this.orch.get(holder).worktree_note ?? "motivo não registrado",
+      announce: (notice) =>
+        emitEvent(this.eventSink, EVENT_POLICY["orphan-worktrees"], {
+          customType: "orch-event",
+          content: orphanReleaseNoticeFor(notice),
+          display: true,
+        }),
+    });
+    try {
+      this.reaper.run();
+    } catch {}
+  }
+  private startReaper(): void {
+    if (this.dryRun || this.reapTimer) return;
+    this.reapTimer = setInterval(() => this.reapOrphans(), Number(process.env.PI_ORCH_REAP_MS ?? 120_000));
+    this.reapTimer.unref();
+  }
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
   private sweeping = false;
   startSweep(): void {
@@ -786,39 +817,12 @@ class ExtensionRuntime {
       }
       this.orch.setScope(key, (projectPath) => ownsByRepo(projectPath, key, ctx.cwd));
       this.orch.adoptUnowned(legacyAdopter({ key, cwd: ctx.cwd, stateDir: this.stateDir }));
-      try {
-        const terminal = new Set(
-          this.orch
-            .owned()
-            .filter((t) => !isActive(t.status))
-            .map((t) => t.task_id),
-        );
-        const projects = [...new Set(this.orch.owned().map((t) => t.project_path))];
-        const leasesNow = (): OrphanLease[] =>
-          projects.flatMap((p) => orphanLeases(treehouseOps, p, terminal).map((l) => ({ ...l, project: basename(p) })));
-        const orphans = leasesNow();
-        if (orphans.length > 0) {
-          for (const o of orphans) {
-            try {
-              this.orch.release(o.holder);
-            } catch {}
-          }
-          const stillLeased = new Set(leasesNow().map((o) => o.path));
-          const released = orphans.filter((o) => !stillLeased.has(o.path));
-          const kept = orphans
-            .filter((o) => stillLeased.has(o.path))
-            .map((o) => ({ ...o, note: this.orch.get(o.holder).worktree_note ?? "motivo não registrado" }));
-          emitEvent(this.eventSink, EVENT_POLICY["orphan-worktrees"], {
-            customType: "orch-event",
-            content: orphanReleaseNoticeFor({ released, kept }),
-            display: true,
-          });
-        }
-      } catch {}
+      this.reapOrphans();
       await this.checkIdle();
       this.startIdleWatch();
       await this.startHook();
       this.startSweep();
+      this.startReaper();
       const pane = process.env.HERDR_PANE_ID;
       if (pane) {
         // keep: só o pane próprio da sessão; nunca renomeia pane de worker ou de terceiros.
@@ -861,6 +865,8 @@ class ExtensionRuntime {
       if (this.owner && !this.dryRun && this.ownerDir) releaseOwnership(this.ownerDir);
       this.hookHandle?.close();
       this.hookHandle = undefined;
+      if (this.reapTimer) clearInterval(this.reapTimer);
+      this.reapTimer = undefined;
       if (this.sweepTimer) clearInterval(this.sweepTimer);
       this.sweepTimer = undefined;
       if (this.idleTimer) clearInterval(this.idleTimer);
