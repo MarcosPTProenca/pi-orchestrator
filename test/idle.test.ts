@@ -273,3 +273,35 @@ test("tarefa de issue cuja PR está nos artefatos aguarda o merge, não vira can
   });
   assert.match(whyNotIdle(t, liveFor(t)) ?? "", /aguarda merge da PR/);
 });
+
+test("orch_close de tarefa terminal devolve a worktree ao pool junto com a aba", async () => {
+  const { makeHarness, writeReport } = await import("./fakes.ts");
+  const released: string[] = [];
+  const h = makeHarness({
+    extra: {
+      releaseWorktree: (t) => {
+        released.push(t.task_id);
+        return `devolvida: ${t.task_id}`;
+      },
+    },
+  });
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" });
+  await h.orch.refresh(t.task_id);
+  const out = await h.orch.closeOutcome(t.task_id);
+  assert.equal(out.closed, true);
+  assert.deepEqual(released, [t.task_id]);
+  assert.equal(h.orch.get(t.task_id).worktree_note, `devolvida: ${t.task_id}`);
+});
+
+test("orch_close com pane já ausente também devolve a worktree da tarefa terminal", async () => {
+  const { makeHarness, writeReport } = await import("./fakes.ts");
+  const released: string[] = [];
+  const h = makeHarness({ extra: { releaseWorktree: (t) => (released.push(t.task_id), "devolvida") } });
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" });
+  await h.orch.refresh(t.task_id);
+  h.herdr.panesList = [];
+  await h.orch.closeOutcome(t.task_id);
+  assert.deepEqual(released, [t.task_id]);
+});

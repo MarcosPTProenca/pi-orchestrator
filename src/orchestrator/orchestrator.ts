@@ -848,10 +848,12 @@ export class Orchestrator {
     let reason: string | null = null;
     if (owner === "owned") await this.closeSurface(t);
     else reason = "a pane da tarefa não existe mais no Herdr; nada foi fechado";
-    const task = this.update(taskId, (x) => {
+    this.update(taskId, (x) => {
       x.notified = true;
     });
-    return { task, closed: owner === "owned", reason };
+    // keep: fechar a aba de tarefa terminal encerra o trabalho; a worktree volta ao pool sem aviso (o treehouse recusa a suja). Tarefa ativa não é tocada.
+    if (!isActive(t.status)) this.noteWorktree(taskId);
+    return { task: this.get(taskId), closed: owner === "owned", reason };
   }
 
   setVerification(
