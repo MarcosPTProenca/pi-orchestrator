@@ -53,6 +53,8 @@ export interface OrchDeps {
   // keep: #254 o orquestrador arrenda a worktree; o worker só inicia nela. Lança erro se o treehouse falhar.
   leaseWorktree: (projectPath: string, taskId: string) => string;
   releaseWorktree?: (task: TaskRecord) => string;
+  // keep: dono do escopo sem processo vivo; só então outra sessão pode encerrar tarefas dele.
+  scopeHasLiveOwner?: (ownerKey: string) => boolean;
   inspectWorktree?: (task: TaskRecord) => LeaseFacts | null;
   herdr: HerdrPort;
   presentationSpaces?: boolean;
@@ -283,6 +285,14 @@ export class Orchestrator {
       }
       return n;
     });
+  }
+
+  // keep: encerrar (cancel, close, release) tarefa cuja sessão dona morreu; ficar com o painel e a worktree para sempre não ajuda ninguém. Tarefa de sessão viva e tarefa legada continuam protegidas, e enviar mensagem segue só para o dono.
+  private assertCanEnd(taskId: string): void {
+    const t = this.get(taskId);
+    if (this.mine(t)) return;
+    if (t.owner_key !== undefined && this.d.scopeHasLiveOwner?.(t.owner_key) === false) return;
+    this.assertMine(taskId);
   }
 
   private assertMine(taskId: string): void {
@@ -839,7 +849,7 @@ export class Orchestrator {
   private async closeOutcomeLocked(
     taskId: string,
   ): Promise<{ task: TaskRecord; closed: boolean; reason: string | null }> {
-    this.assertMine(taskId);
+    this.assertCanEnd(taskId);
     const t = this.get(taskId);
     const owner = await this.ownership(t);
     if (owner === "mismatch") {
@@ -1379,7 +1389,7 @@ export class Orchestrator {
   }
 
   private async cancelLocked(taskId: string): Promise<TaskRecord> {
-    this.assertMine(taskId);
+    this.assertCanEnd(taskId);
     const t = this.get(taskId);
     if (!isActive(t.status)) return t;
     const owner = await this.ownership(t);
@@ -1427,7 +1437,7 @@ export class Orchestrator {
   }
 
   release(taskId: string): TaskRecord {
-    this.assertMine(taskId);
+    this.assertCanEnd(taskId);
     const t = this.get(taskId);
     if (isActive(t.status))
       throw new Error(`tarefa ${taskId} ainda está ${t.status}; devolva a worktree só depois que terminar`);
