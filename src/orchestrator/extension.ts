@@ -67,7 +67,15 @@ import { notificationFor, notifyArgs, notifyEnabled } from "../policy/notify.ts"
 import { chainDepth, classifyFailure, failureHintFor, MAX_AUTO_RELAUNCH, nextModelFor } from "../policy/failure.ts";
 import { launchRoom, maxActiveFrom } from "../policy/cap.ts";
 import { isActive, type TaskRecord } from "../shared/contract.ts";
-import { inspectLease, leaseTreehouse, orphanLeases, releaseLease, treehouseOps } from "../shared/worktrees.ts";
+import {
+  inspectLease,
+  leaseTreehouse,
+  listLeases,
+  releaseLease,
+  releaseLeaseAsync,
+  treehouseOps,
+  treehouseOpsAsync,
+} from "../shared/worktrees.ts";
 import { deadTabTaskIds, IdleWatch, idleSurfaces } from "./idle.ts";
 import { guardPlanStep, PlanFailureWatch, writePlanFailure, type PlanFailure } from "./plan-failures.ts";
 import { StallWatch, stallNoticeFor } from "./stall.ts";
@@ -368,17 +376,27 @@ class ExtensionRuntime {
   private reaper: OrphanReaper | undefined;
   private reapTimer: ReturnType<typeof setInterval> | undefined;
   // keep: o mesmo critério da inicialização (tarefa não ativa); o treehouse só devolve worktree limpa e já publicada.
-  private reapOrphans(): void {
+  private async reapOrphans(): Promise<void> {
     this.reaper ??= new OrphanReaper({
-      leases: () => {
+      leases: async () => {
         const owned = this.orch.owned();
         const terminal = new Set(owned.filter((t) => !isActive(t.status)).map((t) => t.task_id));
         const projects = [...new Set(owned.map((t) => t.project_path))];
-        return projects.flatMap((p) =>
-          orphanLeases(treehouseOps, p, terminal).map((l) => ({ ...l, project: basename(p) })),
+        const perProject = await Promise.all(
+          projects.map(async (p) =>
+            (await listLeases(treehouseOpsAsync, p))
+              .filter((l) => terminal.has(l.holder))
+              .map((l) => ({ ...l, project: basename(p) })),
+          ),
+        );
+        return perProject.flat();
+      },
+      release: async (holder) => {
+        await this.orch.releaseAsync(
+          holder,
+          async (t) => (await releaseLeaseAsync(treehouseOpsAsync, t.project_path, t.task_id)).message,
         );
       },
-      release: (holder) => void this.orch.release(holder),
       note: (holder) => this.orch.get(holder).worktree_note ?? "motivo não registrado",
       announce: (notice) =>
         emitEvent(this.eventSink, EVENT_POLICY["orphan-worktrees"], {
@@ -388,12 +406,12 @@ class ExtensionRuntime {
         }),
     });
     try {
-      this.reaper.run();
+      await this.reaper.run();
     } catch {}
   }
   private startReaper(): void {
     if (this.dryRun || this.reapTimer) return;
-    this.reapTimer = setInterval(() => this.reapOrphans(), Number(process.env.PI_ORCH_REAP_MS ?? 120_000));
+    this.reapTimer = setInterval(() => void this.reapOrphans(), Number(process.env.PI_ORCH_REAP_MS ?? 120_000));
     this.reapTimer.unref();
   }
   private sweepTimer: ReturnType<typeof setInterval> | undefined;
@@ -817,7 +835,7 @@ class ExtensionRuntime {
       }
       this.orch.setScope(key, (projectPath) => ownsByRepo(projectPath, key, ctx.cwd));
       this.orch.adoptUnowned(legacyAdopter({ key, cwd: ctx.cwd, stateDir: this.stateDir }));
-      this.reapOrphans();
+      void this.reapOrphans();
       await this.checkIdle();
       this.startIdleWatch();
       await this.startHook();

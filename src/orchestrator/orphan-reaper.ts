@@ -10,8 +10,8 @@ interface ReapNotice {
 }
 
 export interface ReaperDeps {
-  leases(): ReapLease[];
-  release(holder: string): void;
+  leases(): Promise<ReapLease[]>;
+  release(holder: string): Promise<void>;
   note(holder: string): string;
   announce(notice: ReapNotice): void;
 }
@@ -21,18 +21,30 @@ export class OrphanReaper {
   private readonly told = new Set<string>();
   constructor(private readonly d: ReaperDeps) {}
 
-  run(): void {
-    const orphans = this.d.leases();
+  private running = false;
+
+  async run(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      await this.cycle();
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async cycle(): Promise<void> {
+    const orphans = await this.d.leases();
     if (orphans.length === 0) {
       this.told.clear();
       return;
     }
     for (const o of orphans) {
       try {
-        this.d.release(o.holder);
+        await this.d.release(o.holder);
       } catch {}
     }
-    const still = new Set(this.d.leases().map((l) => l.path));
+    const still = new Set((await this.d.leases()).map((l) => l.path));
     for (const path of this.told) if (!still.has(path)) this.told.delete(path);
     const kept = orphans
       .filter((o) => still.has(o.path) && !this.told.has(o.path))
