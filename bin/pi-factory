@@ -49,4 +49,26 @@ export PI_ORCH_WORKER_EXT="$HERE/src/worker-ext.ts"
 # Papel da sessão: as extensões globais (ex.: pr-review-hook) leem isto para não rodar no orquestrador. Workers definem o próprio papel no comando.
 export PI_ORCH_ROLE=orchestrator
 # Orquestrador = agente Pi normal, com todas as ferramentas (inclusive subagents de pesquisa). O agente worker do pi-subagents está desabilitado em settings.json.
-exec pi -e "$HERE/src/index.ts" "$@"
+runtime="${PI_ORCH_RUNTIME:-legacy}"
+case "$runtime" in
+  legacy)
+    exec pi -e "$HERE/src/index.ts" "$@"
+    ;;
+  durable)
+    has_model=0
+    for arg in "$@"; do
+      case "$arg" in
+        --model|--model=*) has_model=1 ;;
+      esac
+    done
+    model_args=()
+    if [ "$has_model" -eq 0 ]; then
+      model_args=(--model pi-orch-durable/orchestrator)
+    fi
+    exec pi -e "$HERE/src/index.ts" -e "$HERE/src/durable-ext.ts" "${model_args[@]}" "$@"
+    ;;
+  *)
+    echo "pi-factory: PI_ORCH_RUNTIME inválido '$runtime' (use legacy ou durable)" >&2
+    exit 2
+    ;;
+esac

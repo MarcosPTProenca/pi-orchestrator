@@ -1,7 +1,21 @@
 import { join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import type { TaskRecord } from "../src/shared/contract.ts";
 import { Store } from "../src/shared/store.ts";
+import type { WatchEvent } from "../src/shared/task.ts";
+
+export function fakeDoneWatchEvent(taskId: string): WatchEvent {
+  return {
+    task_id: taskId,
+    project_id: "p",
+    status: "done",
+    result: null,
+    question: null,
+    artifacts: [],
+    error: null,
+  };
+}
 
 export function createFauxDurableModels() {
   const faux = fauxProvider({ provider: "faux-orch", models: [{ id: "m1" }] });
@@ -10,15 +24,14 @@ export function createFauxDurableModels() {
   return { faux, models, modelRef: { provider: "faux-orch", modelId: "m1" } };
 }
 
-export function seedPendingAskOutbox(dir: string, taskDir: string): Store {
-  const store = new Store(join(dir, "state.json"));
+export function seedTaskRecord(store: Store, taskId: string, taskDir: string, patch: Partial<TaskRecord> = {}): void {
   store.mutate((s) => {
-    s.tasks["t-1"] = {
-      task_id: "t-1",
+    s.tasks[taskId] = {
+      task_id: taskId,
       project_id: "p",
       project_path: "/repo",
       role: "a",
-      worker_id: "w1",
+      worker_id: `w-${taskId}`,
       workspace_id: "ws",
       tab_id: "tab",
       pane_id: "pane",
@@ -36,8 +49,18 @@ export function seedPendingAskOutbox(dir: string, taskDir: string): Store {
       notified: true,
       error: null,
       model: null,
-      pending_ask: { id: "a1", question: "q", context: "", notified: true, delivered: true },
+      ...patch,
     };
+  });
+}
+
+export function seedPendingAskOutbox(dir: string, taskDir: string): Store {
+  const store = new Store(join(dir, "state.json"));
+  seedTaskRecord(store, "t-1", taskDir, {
+    worker_id: "w1",
+    pending_ask: { id: "a1", question: "q", context: "", notified: true, delivered: true },
+  });
+  store.mutate((s) => {
     s.outbox = {
       "send:t-1:ask:a1": {
         action_id: "send:t-1:ask:a1",

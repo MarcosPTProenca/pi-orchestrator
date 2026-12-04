@@ -20,6 +20,7 @@
     "usage:real-pi": "node --import tsx scripts/usage-real-pi.ts",
     "usage:report": "node --import tsx scripts/usage-report.ts",
     "bench:supervision": "node --import tsx scripts/bench-supervision.ts",
+    "bench:durable": "node --import tsx scripts/bench-durable.ts",
     "herdr:sidebar": "node --import tsx scripts/herdr-sidebar.ts",
     "cache:check": "node --import tsx scripts/cache-warming-check.ts",
     "lint": "eslint .",

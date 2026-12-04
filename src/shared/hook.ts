@@ -34,7 +34,14 @@ export function startHook(token: string, onPost: (taskId: string) => Promise<voi
     server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
       const { port: bound } = server.address() as AddressInfo;
-      resolve({ server, url: `http://127.0.0.1:${bound}/hook`, close: () => server.close() });
+      resolve({
+        server,
+        url: `http://127.0.0.1:${bound}/hook`,
+        close: () => {
+          server.close();
+          server.closeAllConnections();
+        },
+      });
     });
   });
 }

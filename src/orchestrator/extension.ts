@@ -4,7 +4,8 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { startHook as startHook0, type HookHandle } from "../shared/hook.ts";
+import { parseRuntimeMode } from "./runtime-mode.ts";
+import { OrchestratorSupervisor } from "./supervisor.ts";
 import { DEFAULT_PRIORITY, pickModel, checkRequestedQuota, readQuota, type ProviderQuota } from "../shared/quota.ts";
 import { HerdrCli } from "../shared/herdr.ts";
 import { availableModels, resolveModel } from "../shared/models.ts";
@@ -235,7 +236,28 @@ class ExtensionRuntime {
     },
   });
   private readonly hookToken = randomBytes(24).toString("hex");
-  private hookHandle: HookHandle | undefined;
+  private readonly supervisor = new OrchestratorSupervisor({
+    dryRun: this.dryRun,
+    hookToken: this.hookToken,
+    idleIntervalMs: IDLE_CHECK_MS,
+    sweep: () => this.orch.sweep(),
+    noticeFor: (taskId) => this.orch.noticeFor(taskId),
+    pendingNotices: () => this.orch.pendingNotices(),
+    onNotice: (event) => this.announce(event),
+    onCatchUp: (pending) => {
+      emitEvent(this.eventSink, EVENT_POLICY["pending-replay"], {
+        customType: "orch-event",
+        content: pending.map((e) => (e.kind === "ask" ? this.askTextFor(e) : modelMessageFor(e))).join("\n\n---\n\n"),
+        display: false,
+        details: { pending: pending.map((e) => e.task_id) },
+      });
+      for (const e of pending) this.orch.markEventDelivered(e);
+    },
+    setHook: (url, token) => this.orch.setHook(url, token),
+    reconcile: () => this.orch.reconcile(),
+    checkIdle: () => this.checkIdle(),
+    reapOrphans: () => this.reapOrphans(),
+  });
   private readonly notices = new NoticeBatcher<{ key: string; text: string; event: WatchEvent }>(
     Number(process.env.PI_ORCH_NOTICE_WINDOW_MS ?? 5000),
     (batch) => {
@@ -377,7 +399,6 @@ class ExtensionRuntime {
   }
 
   private reaper: OrphanReaper | undefined;
-  private reapTimer: ReturnType<typeof setInterval> | undefined;
   // keep: o mesmo critério da inicialização (tarefa não ativa); o treehouse só devolve worktree limpa e já publicada.
   private async reapOrphans(): Promise<void> {
     this.reaper ??= new OrphanReaper({
@@ -412,32 +433,7 @@ class ExtensionRuntime {
       await this.reaper.run();
     } catch {}
   }
-  private startReaper(): void {
-    if (this.dryRun || this.reapTimer) return;
-    this.reapTimer = setInterval(() => void this.reapOrphans(), Number(process.env.PI_ORCH_REAP_MS ?? 120_000));
-    this.reapTimer.unref();
-  }
-  private sweepTimer: ReturnType<typeof setInterval> | undefined;
-  private sweeping = false;
-  startSweep(): void {
-    if (this.dryRun || this.sweepTimer) return;
-    this.sweepTimer = setInterval(() => void this.runSweep(), Number(process.env.PI_ORCH_SWEEP_MS ?? 20_000));
-    this.sweepTimer.unref();
-  }
-  private async runSweep(): Promise<void> {
-    if (this.sweeping) return;
-    this.sweeping = true;
-    try {
-      for (const event of await this.orch.sweep()) await this.announce(event);
-    } catch {
-      return;
-    } finally {
-      this.sweeping = false;
-    }
-  }
-  private idleTimer: ReturnType<typeof setInterval> | undefined;
   private readonly idleWatch = new IdleWatch();
-  private idleChecking = false;
   private readonly stallWatch = new StallWatch();
   private readonly prWatch = new PrActionWatch();
   private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
@@ -768,32 +764,12 @@ class ExtensionRuntime {
   }
 
   async checkIdle(): Promise<void> {
-    if (this.dryRun || this.idleChecking) return;
-    this.idleChecking = true;
+    if (this.dryRun) return;
     try {
       await this.checkIdleSurfaces();
     } catch {
       this.reportIdleFailure();
-    } finally {
-      this.idleChecking = false;
     }
-  }
-  startIdleWatch(): void {
-    if (this.dryRun || this.idleTimer) return;
-    this.idleTimer = setInterval(() => void this.checkIdle(), IDLE_CHECK_MS);
-    this.idleTimer.unref();
-  }
-  async startHook(): Promise<void> {
-    if (this.dryRun || this.hookHandle) return;
-    this.hookHandle = await startHook0(
-      this.hookToken,
-      async (taskId) => {
-        const event = await this.orch.noticeFor(taskId);
-        if (event) await this.announce(event);
-      },
-      Number(process.env.PI_ORCH_HOOK_PORT ?? 0),
-    );
-    this.orch.setHook(this.hookHandle.url, this.hookToken);
   }
   async startTask(input: DelegateInput): Promise<string> {
     const task = await this.orch.delegate(input);
@@ -820,13 +796,15 @@ class ExtensionRuntime {
       if (this.dryRun) return;
       const key = scopeKey(ctx.cwd);
       this.ownerDir = scopeOwnerDir(this.stateDir, key);
-      const own = acquireOwnership(this.ownerDir);
+      const runtime = parseRuntimeMode(process.env);
+      const own = acquireOwnership(this.ownerDir, runtime);
       this.owner = own.owner;
       this.ownerPid = own.holder?.pid;
       if (!this.owner) {
+        const holderRuntime = own.holder?.runtime ? `, runtime ${own.holder.runtime}` : "";
         emitEvent(this.eventSink, EVENT_POLICY["readonly-session"], {
           customType: "orch-event",
-          content: `Outra sessão do orquestrador (pid ${this.ownerPid}) já cuida deste projeto (${ctx.cwd}). Esta sessão está em modo somente leitura: consulta sim; não lança, não responde, não cancela e não avisa.`,
+          content: `Outra sessão do orquestrador (pid ${this.ownerPid}${holderRuntime}) já cuida deste projeto (${ctx.cwd}). Esta sessão está em modo somente leitura: consulta sim; não lança, não responde, não cancela e não avisa.`,
           display: true,
         });
         return;
@@ -840,12 +818,7 @@ class ExtensionRuntime {
       }
       this.orch.setScope(key, (projectPath) => ownsByRepo(projectPath, key, ctx.cwd));
       this.orch.adoptUnowned(legacyAdopter({ key, cwd: ctx.cwd, stateDir: this.stateDir }));
-      void this.reapOrphans();
-      await this.checkIdle();
-      this.startIdleWatch();
-      await this.startHook();
-      this.startSweep();
-      this.startReaper();
+      await this.supervisor.start();
       const pane = process.env.HERDR_PANE_ID;
       if (pane) {
         // keep: só o pane próprio da sessão; nunca renomeia pane de worker ou de terceiros.
@@ -857,17 +830,7 @@ class ExtensionRuntime {
         );
         execFile("herdr", ["pane", "rename", pane, ORCHESTRATOR_PANE_LABEL], { timeout: 15_000 }, () => undefined);
       }
-      await this.orch.reconcile();
-      const pending = await this.orch.pendingNotices();
-      if (pending.length > 0) {
-        emitEvent(this.eventSink, EVENT_POLICY["pending-replay"], {
-          customType: "orch-event",
-          content: pending.map((e) => (e.kind === "ask" ? this.askTextFor(e) : modelMessageFor(e))).join("\n\n---\n\n"),
-          display: false,
-          details: { pending: pending.map((e) => e.task_id) },
-        });
-        for (const e of pending) this.orch.markEventDelivered(e);
-      }
+      await this.supervisor.catchUp();
     });
     this.pi.on("cache_warming_decision", () => cacheWarmingOverride());
     this.pi.on("tool_call", (event, ctx) => {
@@ -886,14 +849,7 @@ class ExtensionRuntime {
       this.lifecycle.dispose();
       for (const left of this.notices.drain()) this.orch.reopenNotice(left.event.task_id);
       if (this.owner && !this.dryRun && this.ownerDir) releaseOwnership(this.ownerDir);
-      this.hookHandle?.close();
-      this.hookHandle = undefined;
-      if (this.reapTimer) clearInterval(this.reapTimer);
-      this.reapTimer = undefined;
-      if (this.sweepTimer) clearInterval(this.sweepTimer);
-      this.sweepTimer = undefined;
-      if (this.idleTimer) clearInterval(this.idleTimer);
-      this.idleTimer = undefined;
+      this.supervisor.stop();
       this.idleWatch.reset();
     });
     registerOrchestratorTools(this.pi, {

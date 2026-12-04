@@ -38,6 +38,7 @@ function fakeProbe(f: Fixture = {}): Probe {
     [`${ROOT}/bin/pi-factory`]: "",
     [`${ROOT}/bin/pi-orch`]: "",
     [`${ROOT}/src/index.ts`]: "",
+    [`${ROOT}/src/durable-ext.ts`]: "",
     [`${ROOT}/src/worker-ext.ts`]: "",
     [`${HOME}/.pi/agent/skills/implement/SKILL.md`]: "",
     [`${HOME}/.pi/agent/skills/tdd/SKILL.md`]: "",

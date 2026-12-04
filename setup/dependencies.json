@@ -103,7 +103,10 @@
     {
       "id": "launchers",
       "label": "launchers bin/pi-factory e bin/pi-orch",
-      "check": { "type": "files", "paths": ["bin/pi-factory", "bin/pi-orch", "src/index.ts", "src/worker-ext.ts"] },
+      "check": {
+        "type": "files",
+        "paths": ["bin/pi-factory", "bin/pi-orch", "src/index.ts", "src/durable-ext.ts", "src/worker-ext.ts"]
+      },
       "requiredIn": ["minimal", "complete"],
       "origin": "este repo",
       "fix": "restaure os arquivos com git checkout origin/master -- bin src"
@@ -113,6 +116,7 @@
     { "name": "HERDR_ENV", "why": "definido pelo Herdr dentro do pane; o launcher exige 1" },
     { "name": "HERDR_PANE_ID", "why": "definido pelo Herdr dentro do pane; o launcher exige a variável" },
     { "name": "PI_ORCH_NOTIFY", "why": "0 desliga notificações do Herdr" },
-    { "name": "PI_ORCH_NO_SYNC", "why": "1 desliga o sync com master no launcher" }
+    { "name": "PI_ORCH_NO_SYNC", "why": "1 desliga o sync com master no launcher" },
+    { "name": "PI_ORCH_RUNTIME", "why": "legacy (padrão) ou durable (opt-in para runtime durável)" }
   ]
 }
