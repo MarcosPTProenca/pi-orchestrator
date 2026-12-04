@@ -26,7 +26,7 @@ interface Fixture {
 function fakeProbe(f: Fixture = {}): Probe {
   const versions: Record<string, string | null> = {
     git: "git version 2.43.0",
-    pi: "1.5.2",
+    pi: "1.7.0",
     herdr: "herdr 0.9.5",
     treehouse: "v3.1.8",
     gh: "gh version 2.98.0 (2026-08-20)",
@@ -132,7 +132,7 @@ test("pi em versão diferente da fixada: missing com versões no detalhe", () =>
   const report = runDoctor(manifest, fakeProbe({ versions: { pi: "1.6.0" } }), "minimal");
   const pi = byId(report, "pi");
   assert.equal(pi.status, "missing");
-  assert.match(pi.detail, /1\.6\.0.*1\.5\.2/);
+  assert.match(pi.detail, /1\.6\.0.*1\.7\.0/);
 });
 
 test("herdr abaixo do mínimo: missing; herdr ausente: missing", () => {
@@ -201,7 +201,7 @@ test("relatório: linha corrija aparece em tudo que não está pronto", () => {
   const report = runDoctor(manifest, fakeProbe({ versions: { pi: null } }), "minimal");
   const text = formatDoctor("minimal", report);
   assert.match(text, /\[missing\] Pi \(CLI\)/);
-  assert.match(text, /corrija: npm install -g @earendil-works\/pi-coding-agent@1\.5\.2/);
+  assert.match(text, /corrija: npm install -g @earendil-works\/pi-coding-agent@1\.7\.0/);
   assert.match(text, /resultado: 1 requisito/);
 });
 

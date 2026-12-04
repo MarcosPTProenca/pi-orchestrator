@@ -24,11 +24,11 @@
     {
       "id": "pi",
       "label": "Pi (CLI)",
-      "check": { "type": "binary", "command": "pi", "args": ["--version"], "exactVersion": "1.5.2" },
+      "check": { "type": "binary", "command": "pi", "args": ["--version"], "exactVersion": "1.7.0" },
       "requiredIn": ["minimal", "complete"],
-      "origin": "npm:@earendil-works/pi-coding-agent@1.5.2 (fixado em devDependencies)",
+      "origin": "npm:@earendil-works/pi-coding-agent@1.7.0 (fixado em devDependencies)",
       "license": "verificar no pacote antes de redistribuir; o repo não redistribui o Pi",
-      "fix": "npm install -g @earendil-works/pi-coding-agent@1.5.2"
+      "fix": "npm install -g @earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "herdr",
