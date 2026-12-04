@@ -20,6 +20,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { REPORT_STATUSES, validateReport } from "../shared/contract.ts";
 import { appendAsk, askRefusal, ASK_KINDS, readAsks } from "../shared/ask.ts";
+import { appendAck, parseIncomingAckMarkers } from "../shared/ack.ts";
 import { fallbackReportFor, lastModelError } from "./fallback.ts";
 import { STALL_IDLE_MS, STALL_MAX_RETRIES, StallWatchdog } from "./stall-watchdog.ts";
 import { postToHook } from "../shared/hook.ts";
@@ -412,7 +413,17 @@ class WorkerRuntime {
       };
     });
   }
+  private recordPromptAck(event: BeforeAgentStartEvent): void {
+    if (!this.taskDir) return;
+    if ("messageType" in event && event.messageType !== "user") return;
+    const prompt = "prompt" in event && typeof event.prompt === "string" ? event.prompt : null;
+    if (!prompt) return;
+    const markers = parseIncomingAckMarkers(prompt);
+    if (!markers.ask_id && !markers.action_id) return;
+    appendAck(this.taskDir, { ...markers, received_at: new Date().toISOString() });
+  }
   private onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
+    this.recordPromptAck(event);
     const briefPath = join(this.taskDir!, "brief.md");
     if (!existsSync(briefPath))
       throw new Error(`brief.md ausente na pasta da tarefa (${briefPath}); o worker não inicia sem o pedido original.`);

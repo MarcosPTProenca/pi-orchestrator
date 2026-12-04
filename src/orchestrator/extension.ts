@@ -471,8 +471,9 @@ class ExtensionRuntime {
       if (launchRoom(this.maxActive, this.orch.activeCount()) === 0) break;
       const spec = item.delegate;
       if (!spec) continue;
+      let reserved: PlanItem;
       try {
-        this.planStore.reserve(planId, item.id);
+        reserved = this.planStore.reserve(planId, item.id);
       } catch {
         continue;
       }
@@ -484,6 +485,7 @@ class ExtensionRuntime {
           role: spec.role ?? `plano-${planId}`,
           mode: spec.mode as DelegateInput["mode"],
           auto_merge: plan.auto_merge,
+          launch_key: reserved.launch_key ?? undefined,
         });
         this.planStore.launched(planId, item.id, task.task_id);
         emitEvent(this.eventSink, EVENT_POLICY["plan-launched"], {

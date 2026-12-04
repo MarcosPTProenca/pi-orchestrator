@@ -15,6 +15,8 @@ import {
 } from "../shared/delegation-gate.ts";
 import { TICKET_FILE } from "../shared/plan.ts";
 import { latestAsk } from "../shared/ask.ts";
+import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
+import { launchActionId, sendActionId, stableEventId, type OutboxEntry, type OutboxStatus } from "../shared/outbox.ts";
 import {
   DIALOGUE_BUDGET_DEFAULT,
   judgeAsk,
@@ -161,6 +163,34 @@ function sameWork(a: DelegateInput, b: DelegateInput): string | null {
 function shellQuote(arg: string): string {
   return /^[A-Za-z0-9_./:=@%+-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
+function isUncertainPromptError(err: unknown): boolean {
+  return /timeout|timed out|aborted/i.test(errorMessage(err));
+}
+
+function formatSendBody(text: string, askId?: string, actionId?: string): string {
+  if (askId !== undefined && actionId !== undefined)
+    return `[resposta à pergunta ${askId}] ${formatActionBody(text, actionId)}`;
+  if (askId !== undefined) return `[resposta à pergunta ${askId}] ${text}`;
+  if (actionId !== undefined) return formatActionBody(text, actionId);
+  return text;
+}
+
+function isDeadOpLock(dir: string): boolean {
+  const pidFile = join(dir, "pid");
+  if (existsSync(pidFile)) {
+    const pid = Number(readFileSync(pidFile, "utf8").trim());
+    if (Number.isInteger(pid) && pid > 0) {
+      try {
+        process.kill(pid, 0);
+        return false;
+      } catch (err) {
+        return (err as NodeJS.ErrnoException).code !== "EPERM";
+      }
+    }
+  }
+  return Date.now() - statSync(dir).mtimeMs > OP_LOCK_STALE_MS;
+}
+
 function isFallbackRaw(raw: string): boolean {
   try {
     return (JSON.parse(raw) as { source?: unknown }).source === "fallback";
@@ -246,11 +276,12 @@ export class Orchestrator {
     for (;;) {
       try {
         mkdirSync(dir);
+        writeFileSync(join(dir, "pid"), String(process.pid));
         break;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
         try {
-          if (Date.now() - statSync(dir).mtimeMs > OP_LOCK_STALE_MS) {
+          if (isDeadOpLock(dir)) {
             rmSync(dir, { recursive: true, force: true });
             continue;
           }
@@ -501,6 +532,10 @@ export class Orchestrator {
     rawInput: DelegateInput,
     opts: { forkSession?: string; briefRevised?: boolean } = {},
   ): Promise<TaskRecord> {
+    if (rawInput.launch_key) {
+      const recovered = this.reconcileDelegateLaunch(rawInput.launch_key);
+      if (recovered) return recovered;
+    }
     const input = this.d.enrichSource ? await this.d.enrichSource(rawInput) : rawInput;
     const badRelease = invalidToolRelease(input.allowed_tools ?? []);
     if (badRelease) throw new Error(badRelease);
@@ -523,8 +558,28 @@ export class Orchestrator {
     const taskDir = join(this.d.tasksDir, taskId);
     const briefPath = join(taskDir, "brief.md");
     const reportPath = join(taskDir, "report.json");
-    // keep: #254 arrenda antes de brief, registro e pane; falha aborta sem tarefa nem pane. Dry-run não toca o treehouse.
-    const worktree = this.d.dryRun ? DRY_RUN_WORKTREE : this.leaseOrAbort(input.project_path, taskId);
+    const launchAction = input.launch_key ? launchActionId(input.launch_key) : null;
+    if (launchAction && input.launch_key) {
+      this.setOutboxEntry({
+        action_id: launchAction,
+        kind: "delegate",
+        status: "in_flight",
+        launch_key: input.launch_key,
+        created_at: this.iso(),
+        updated_at: this.iso(),
+        reason: null,
+      });
+    }
+    let worktree: string;
+    try {
+      // keep: #254 arrenda antes de brief, registro e pane; falha aborta sem tarefa nem pane. Dry-run não toca o treehouse.
+      worktree = this.d.dryRun ? DRY_RUN_WORKTREE : this.leaseOrAbort(input.project_path, taskId);
+    } catch (err) {
+      if (launchAction && input.launch_key) {
+        this.updateOutboxStatus(launchAction, "pending", { reason: errorMessage(err) });
+      }
+      throw err;
+    }
     const ticket = ticketForDelegate(input, model ?? null, { taskId, reportPath });
     mkdirSync(taskDir, { recursive: true });
 
@@ -540,6 +595,7 @@ export class Orchestrator {
       project_id: projectId,
       project_path: input.project_path,
       worktree_path: worktree,
+      ...(input.launch_key ? { launch_key: input.launch_key } : {}),
       source: input.source?.trim() || null,
       branch: input.branch?.trim() || null,
       model: model ?? null,
@@ -569,6 +625,19 @@ export class Orchestrator {
     };
     this.d.store.mutate((state) => {
       state.tasks[taskId] = record;
+      if (launchAction) {
+        state.outbox ??= {};
+        state.outbox[launchAction] = {
+          action_id: launchAction,
+          kind: "delegate",
+          status: "acknowledged",
+          task_id: taskId,
+          launch_key: input.launch_key ?? null,
+          created_at: state.outbox[launchAction]?.created_at ?? now,
+          updated_at: now,
+          reason: null,
+        };
+      }
     });
     if (this.d.dryRun) return record;
 
@@ -692,6 +761,7 @@ export class Orchestrator {
 
   private toEvent(t: TaskRecord): WatchEvent {
     return {
+      event_id: stableEventId({ task_id: t.task_id, status: t.status }, t.last_report_key),
       task_id: t.task_id,
       project_id: t.project_id,
       status: t.status,
@@ -701,6 +771,18 @@ export class Orchestrator {
       error: t.error,
       correction: t.reopened_from ?? null,
     };
+  }
+
+  private toAskEvent(t: TaskRecord, p: NonNullable<TaskRecord["pending_ask"]>): WatchEvent {
+    const base: WatchEvent = {
+      ...this.toEvent(t),
+      kind: "ask",
+      ask_id: p.id,
+      question: p.question,
+      result: p.context || null,
+      hint: p.hint ?? null,
+    };
+    return { ...base, event_id: stableEventId(base) };
   }
 
   private setTerminal(taskId: string, status: TaskStatus, error: string | null, diagnosis?: LostDiagnosis): WatchEvent {
@@ -1121,14 +1203,7 @@ export class Orchestrator {
       return { ...t.pending_ask };
     });
     if (!pending) return null;
-    return {
-      ...this.toEvent(this.get(taskId)),
-      kind: "ask",
-      ask_id: pending.id,
-      question: pending.question,
-      result: pending.context || null,
-      hint: pending.hint ?? null,
-    };
+    return this.toAskEvent(this.get(taskId), pending);
   }
 
   async noticeFor(taskId: string): Promise<WatchEvent | null> {
@@ -1149,9 +1224,11 @@ export class Orchestrator {
   }
 
   async pendingNotices(): Promise<WatchEvent[]> {
+    this.reconcileOutbox();
     const out = await this.sweep();
     const seen = new Set(out.filter((e) => e.kind !== "ask").map((e) => e.task_id));
     const asked = new Set(out.filter((e) => e.kind === "ask").map((e) => e.task_id));
+    const outboxMap = this.d.store.load().outbox ?? {};
     // keep: pendente só volta se ainda é o estado atual; pergunta já respondida não é reenviada.
     for (const t of this.owned()) {
       if (t.delivery_pending !== t.status || seen.has(t.task_id)) continue;
@@ -1161,16 +1238,20 @@ export class Orchestrator {
     for (const t of this.owned()) {
       const p = t.pending_ask;
       if (!p || p.delivered || asked.has(t.task_id) || t.status !== "running") continue;
-      out.push({
-        ...this.toEvent(t),
-        kind: "ask",
-        ask_id: p.id,
-        question: p.question,
-        result: p.context || null,
-        hint: p.hint ?? null,
-      });
+      if (this.hasBlockedSendOutbox(outboxMap, t.task_id, p.id)) continue;
+      out.push(this.toAskEvent(t, p));
     }
     return out;
+  }
+
+  private hasBlockedSendOutbox(outboxMap: Record<string, OutboxEntry>, taskId: string, askId: string): boolean {
+    return Object.values(outboxMap).some(
+      (e) =>
+        e.kind === "send" &&
+        e.task_id === taskId &&
+        e.ask_id === askId &&
+        (e.status === "in_flight" || e.status === "needs_reconciliation"),
+    );
   }
 
   // keep: cronologia é leitura pura; mesma regra de dono das demais ações, e o texto sai compacto salvo detail.
@@ -1208,21 +1289,162 @@ export class Orchestrator {
     }
   }
 
-  // keep: askId liga a resposta à pergunta; a checagem roda sob a trava, então replay ou corrida não envia duas vezes.
-  async send(taskId: string, text: string, askId?: string): Promise<TaskRecord> {
-    return this.withTaskLock(taskId, () => this.sendLocked(taskId, text, askId));
+  private setOutboxEntry(entry: OutboxEntry): void {
+    this.d.store.mutate((s) => {
+      s.outbox ??= {};
+      s.outbox[entry.action_id] = entry;
+    });
   }
 
-  private async sendLocked(taskId: string, text: string, askId?: string): Promise<TaskRecord> {
+  private updateOutboxStatus(
+    actionId: string,
+    status: OutboxStatus,
+    patch: { task_id?: string | null; reason?: string | null } = {},
+  ): void {
+    this.d.store.mutate((s) => {
+      const prev = s.outbox?.[actionId];
+      if (!prev) return;
+      s.outbox![actionId] = {
+        ...prev,
+        status,
+        ...(patch.task_id !== undefined ? { task_id: patch.task_id } : {}),
+        ...(patch.reason !== undefined ? { reason: patch.reason } : {}),
+        updated_at: this.iso(),
+      };
+    });
+  }
+
+  private outboxLookup(actionId: string, taskId: string, askId?: string): OutboxEntry | null {
+    const map = this.d.store.load().outbox ?? {};
+    if (map[actionId]) return map[actionId];
+    if (askId === undefined) return null;
+    return (
+      Object.values(map).find(
+        (e) =>
+          e.kind === "send" &&
+          e.task_id === taskId &&
+          e.ask_id === askId &&
+          (e.status === "in_flight" || e.status === "needs_reconciliation"),
+      ) ?? null
+    );
+  }
+
+  private reconcileDelegateLaunch(launchKey: string): TaskRecord | null {
+    const existing = this.list().find((t) => t.launch_key === launchKey);
+    const actionId = launchActionId(launchKey);
+    if (existing) {
+      const entry = this.d.store.load().outbox?.[actionId];
+      if (entry && entry.status !== "acknowledged") {
+        this.updateOutboxStatus(actionId, "acknowledged", { task_id: existing.task_id, reason: null });
+      }
+      return existing;
+    }
+    const entry = this.d.store.load().outbox?.[actionId];
+    if (entry && (entry.status === "in_flight" || entry.status === "needs_reconciliation")) {
+      if (entry.status === "in_flight") {
+        this.updateOutboxStatus(actionId, "needs_reconciliation", {
+          reason: "lançamento interrompido sem tarefa persistida; não relançar sem reconciliar",
+        });
+      }
+      throw new Error(
+        `reconciliação necessária (${actionId}): lançamento anterior com launch_key ${launchKey} interrompido; não relanço para evitar duplicata`,
+      );
+    }
+    return null;
+  }
+
+  private reconcileSendEntry(t: TaskRecord, entry: OutboxEntry): "acknowledged" | "needs_reconciliation" {
+    const acked = hasDurableAck(t.task_dir, { action_id: entry.action_id, ask_id: entry.ask_id });
+    const status: OutboxStatus = acked ? "acknowledged" : "needs_reconciliation";
+    const reason = acked ? null : "sem ack durável em acks.json após interrupção; entrega incerta";
+    this.d.store.mutate((s) => {
+      s.outbox ??= {};
+      s.outbox[entry.action_id] = { ...entry, status, updated_at: this.iso(), reason };
+      const task = s.tasks[t.task_id];
+      if (acked && task && entry.ask_id && task.pending_ask?.id === entry.ask_id) {
+        task.pending_ask = null;
+        task.last_answered_ask_id = entry.ask_id;
+        task.updated_at = this.iso();
+      }
+    });
+    return status;
+  }
+
+  private reconcileSingleOutbox(entry: OutboxEntry, tasks: Record<string, TaskRecord>): OutboxEntry | null {
+    if (entry.status !== "in_flight" && entry.status !== "needs_reconciliation") return null;
+    if (entry.kind === "send" && entry.task_id) {
+      const task = tasks[entry.task_id];
+      if (!task || !this.mine(task)) return null;
+      this.reconcileSendEntry(task, entry);
+      return this.d.store.load().outbox?.[entry.action_id] ?? null;
+    }
+    if (entry.kind === "delegate" && entry.launch_key) {
+      const hit = Object.values(tasks).find((t) => t.launch_key === entry.launch_key);
+      if (hit && this.mine(hit)) {
+        this.updateOutboxStatus(entry.action_id, "acknowledged", { task_id: hit.task_id, reason: null });
+      } else if (entry.status === "in_flight") {
+        this.updateOutboxStatus(entry.action_id, "needs_reconciliation", {
+          reason: "lançamento interrompido antes de persistir tarefa",
+        });
+      }
+      return this.d.store.load().outbox?.[entry.action_id] ?? null;
+    }
+    return null;
+  }
+
+  reconcileOutbox(): { acknowledged: OutboxEntry[]; needsReconciliation: OutboxEntry[] } {
+    const acknowledged: OutboxEntry[] = [];
+    const needsReconciliation: OutboxEntry[] = [];
+    const state = this.d.store.load();
+    for (const entry of Object.values(state.outbox ?? {})) {
+      const res = this.reconcileSingleOutbox(entry, state.tasks);
+      if (!res) continue;
+      if (res.status === "acknowledged") acknowledged.push(res);
+      else if (res.status === "needs_reconciliation") needsReconciliation.push(res);
+    }
+    return { acknowledged, needsReconciliation };
+  }
+
+  // keep: askId liga a resposta à pergunta; a checagem roda sob a trava, então replay ou corrida não envia duas vezes.
+  async send(taskId: string, text: string, askId?: string, actionId?: string): Promise<TaskRecord> {
+    return this.withTaskLock(taskId, () => this.sendLocked(taskId, text, askId, actionId));
+  }
+
+  private handleExistingSendOutbox(t: TaskRecord, existing: OutboxEntry, askId?: string): TaskRecord | null {
+    if (existing.status === "acknowledged") {
+      throw new Error(
+        askId !== undefined
+          ? `pergunta ${askId} já foi respondida; nada foi enviado`
+          : `ação ${existing.action_id} já confirmada; nada foi enviado`,
+      );
+    }
+    if (existing.status === "in_flight" || existing.status === "needs_reconciliation") {
+      if (this.reconcileSendEntry(t, existing) === "acknowledged") return this.get(t.task_id);
+      throw this.sendError(
+        t,
+        `reconciliação necessária (${existing.action_id}): entrega anterior sem ack durável em acks.json; não reenvio automaticamente`,
+        "confira com orch_logs antes de decidir o próximo passo.",
+      );
+    }
+    return null;
+  }
+
+  private async sendLocked(taskId: string, text: string, askId?: string, actionId?: string): Promise<TaskRecord> {
     this.assertMine(taskId);
     const t = this.get(taskId);
+    const resolvedActionId = actionId ?? sendActionId(taskId, askId, this.d.newHex());
+    const existing = this.outboxLookup(resolvedActionId, taskId, askId);
+    if (existing) {
+      const recovered = this.handleExistingSendOutbox(t, existing, askId);
+      if (recovered) return recovered;
+    }
     this.assertAcceptsMessage(t, text, askId);
     // keep: a orientação sai do orquestrador, que já a validou contra a spec, a VISION ou o pedido (#256).
-    const body = askId === undefined ? text : `[resposta à pergunta ${askId}] ${text}`;
+    const body = formatSendBody(text, askId, actionId);
     await this.assertPaneOwner(t);
-    if (t.status === "blocked") return this.answerLocked(taskId, body);
-    if (t.status === "done") return this.sendToDone(t, taskId, body);
-    return this.sendToPendingAsk(t, body);
+    if (t.status === "blocked") return this.answerLocked(taskId, body, resolvedActionId);
+    if (t.status === "done") return this.sendToDone(t, taskId, body, resolvedActionId);
+    return this.sendToPendingAsk(t, body, resolvedActionId);
   }
 
   private assertAcceptsMessage(t: TaskRecord, text: string, askId?: string): void {
@@ -1260,7 +1482,50 @@ export class Orchestrator {
       );
   }
 
-  private async sendToDone(t: TaskRecord, taskId: string, body: string): Promise<TaskRecord> {
+  private startSendOutbox(taskId: string, actionId: string, askId: string | undefined): void {
+    const now = this.iso();
+    this.setOutboxEntry({
+      action_id: actionId,
+      kind: "send",
+      status: "in_flight",
+      task_id: taskId,
+      ask_id: askId ?? null,
+      created_at: now,
+      updated_at: now,
+      reason: null,
+    });
+  }
+
+  private settleSendPromptFailure(
+    t: TaskRecord,
+    actionId: string,
+    askId: string | undefined,
+    err: unknown,
+    revert?: () => void,
+  ): boolean {
+    if (hasDurableAck(t.task_dir, { action_id: actionId, ask_id: askId ?? null })) {
+      this.reconcileSendEntry(t, {
+        action_id: actionId,
+        kind: "send",
+        status: "in_flight",
+        task_id: t.task_id,
+        ask_id: askId ?? null,
+        created_at: this.iso(),
+        updated_at: this.iso(),
+      });
+      return true;
+    }
+    const detail = errorMessage(err);
+    if (isUncertainPromptError(err)) {
+      this.updateOutboxStatus(actionId, "needs_reconciliation", { reason: detail });
+    } else {
+      revert?.();
+      this.updateOutboxStatus(actionId, "pending", { reason: detail });
+    }
+    return false;
+  }
+
+  private async sendToDone(t: TaskRecord, taskId: string, body: string, actionId: string): Promise<TaskRecord> {
     const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
     // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
     const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
@@ -1277,31 +1542,38 @@ export class Orchestrator {
       x.notified = true;
       x.question = null;
     });
+    this.startSendOutbox(taskId, actionId, undefined);
     try {
       await this.d.herdr.prompt(t.pane_id, body);
     } catch (err) {
-      this.recordSend(t, body, "mensagem", null, "falhou");
-      if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
-      this.update(taskId, (x) => {
-        x.status = "done";
-        x.notified = t.notified;
+      const recovered = this.settleSendPromptFailure(t, actionId, undefined, err, () => {
+        if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
+        this.update(taskId, (x) => {
+          x.status = "done";
+          x.notified = t.notified;
+        });
       });
+      if (recovered) return this.get(taskId);
+      this.recordSend(t, body, "mensagem", null, "falhou");
       throw err;
     }
+    this.updateOutboxStatus(actionId, "acknowledged", { reason: null });
     this.recordSend(t, body, "mensagem", null, "enviada");
     return this.get(taskId);
   }
 
-  private async sendToPendingAsk(t: TaskRecord, body: string): Promise<TaskRecord> {
+  private async sendToPendingAsk(t: TaskRecord, body: string, actionId: string): Promise<TaskRecord> {
     const taskId = t.task_id;
     // keep: a pergunta só sai do pendente depois do envio; falha no painel deixa a retentativa possível.
     const answered = t.pending_ask?.id;
+    this.startSendOutbox(taskId, actionId, answered);
     try {
       await this.d.herdr.prompt(t.pane_id, body);
     } catch (err) {
+      if (this.settleSendPromptFailure(t, actionId, answered, err)) return this.get(taskId);
       this.recordSend(t, body, answered === undefined ? "mensagem" : "resposta", answered ?? null, "falhou");
       if (answered === undefined) throw err;
-      const detail = err instanceof Error ? err.message : String(err);
+      const detail = errorMessage(err);
       throw this.sendError(
         t,
         `falha ao enviar ao painel: ${detail}; nada foi confirmado`,
@@ -1309,14 +1581,18 @@ export class Orchestrator {
       );
     }
     this.recordSend(t, body, answered === undefined ? "mensagem" : "resposta", answered ?? null, "enviada");
-    if (answered !== undefined) {
-      // keep: só limpa se a pergunta ainda é a respondida; uma nova coletada durante o envio fica pendente.
-      this.update(taskId, (x) => {
+    this.d.store.mutate((s) => {
+      const now = this.iso();
+      if (s.outbox?.[actionId]) s.outbox[actionId] = { ...s.outbox[actionId], status: "acknowledged", updated_at: now };
+      const x = s.tasks[taskId];
+      if (x && answered !== undefined) {
+        // keep: só limpa se a pergunta ainda é a respondida; uma nova coletada durante o envio fica pendente.
         if (x.pending_ask?.id === answered) x.pending_ask = null;
         x.last_answered_ask_id = answered;
-      });
-    }
-    return t;
+        x.updated_at = now;
+      }
+    });
+    return this.get(taskId);
   }
 
   // keep: com pergunta pendente, a falha grava o motivo e mantém a pergunta para retentativa; sem pergunta, a mensagem é a de sempre.
@@ -1329,22 +1605,26 @@ export class Orchestrator {
     return new Error(`${motivo}. A pergunta ${pending.id} segue pendente: ${proximo}`);
   }
 
-  async answer(taskId: string, text: string): Promise<TaskRecord> {
-    return this.withTaskLock(taskId, () => this.answerLocked(taskId, text));
+  async answer(taskId: string, text: string, actionId?: string): Promise<TaskRecord> {
+    return this.withTaskLock(taskId, () => this.answerLocked(taskId, text, actionId));
   }
 
-  private async answerLocked(taskId: string, text: string): Promise<TaskRecord> {
+  private async answerLocked(taskId: string, text: string, actionId?: string): Promise<TaskRecord> {
     this.assertMine(taskId);
     const t = this.get(taskId);
     if (t.status !== "blocked")
       throw new Error(`tarefa ${taskId} não está bloqueada (status: ${t.status}); ${proximoPasso(t.status)}`);
     if (text.trim() === "") throw new Error("resposta vazia");
+    const resolvedAction = actionId ?? sendActionId(taskId, undefined, this.d.newHex());
+    this.startSendOutbox(taskId, resolvedAction, undefined);
     try {
       await this.d.herdr.prompt(t.pane_id, text);
     } catch (err) {
+      if (this.settleSendPromptFailure(t, resolvedAction, undefined, err)) return this.get(taskId);
       this.recordSend(t, text, "resposta", null, "falhou");
       throw err;
     }
+    this.updateOutboxStatus(resolvedAction, "acknowledged", { reason: null });
     this.recordSend(t, text, "resposta", null, "enviada");
     return this.update(taskId, (x) => {
       x.status = "running";
@@ -1447,6 +1727,7 @@ export class Orchestrator {
   }
 
   async reconcile(): Promise<void> {
+    this.reconcileOutbox();
     await this.refreshAll();
     for (const t of this.owned()) this.present(t);
   }

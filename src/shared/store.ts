@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { TaskRecord } from "./contract.ts";
+import type { OutboxEntry } from "./outbox.ts";
 
 export interface WorkspaceRecord {
   workspace_id: string;
@@ -13,6 +14,7 @@ export interface State {
   version: 1;
   tasks: Record<string, TaskRecord>;
   workspaces: Record<string, WorkspaceRecord>;
+  outbox?: Record<string, OutboxEntry>;
 }
 
 const ARCHIVE_AGE_MS = 14 * 24 * 60 * 60 * 1000;
