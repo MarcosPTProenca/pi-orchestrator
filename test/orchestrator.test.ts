@@ -7,7 +7,7 @@ import { validateReport, reportKey } from "../src/shared/contract.ts";
 import { parsePanes, parseTabCreate, parseWorkspaceCreate, parseWorkspaceIds } from "../src/shared/herdr.ts";
 import { Orchestrator } from "../src/orchestrator/orchestrator.ts";
 import { Store } from "../src/shared/store.ts";
-import { makeHarness, orchestratorIn, writeManifest, writeReport, readJson } from "./fakes.ts";
+import { makeHarness, orchestratorIn, reopenHarness, writeManifest, writeReport, readJson } from "./fakes.ts";
 
 test("validateReport: blocked exige question e id de tarefa correto", () => {
   assert.throws(() => validateReport({ task_id: "t1", status: "blocked", result: "" }, "t1"), /exige question/);
@@ -103,6 +103,9 @@ test("delegate arrenda a worktree antes do pane e o worker inicia nela, não no 
   });
   const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "x", mode: "report" });
   assert.deepEqual(leased, [`${h.project}|${t.task_id}`]);
+  assert.equal(t.worktree_path, `/wt/${t.task_id}`);
+  const persisted = reopenHarness(h).get(t.task_id);
+  assert.equal(persisted.worktree_path, `/wt/${t.task_id}`, "a raiz da worktree persiste após reinício");
   const tabArgs = h.herdr.opsOf("createTab")[0].args as { cwd: string };
   assert.equal(tabArgs.cwd, `/wt/${t.task_id}`, "o pane abre na worktree, não no checkout principal");
   const brief = readFileSync(t.brief_path, "utf8");

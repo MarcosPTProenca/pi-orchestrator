@@ -247,7 +247,7 @@ class ExtensionRuntime {
           display: false,
           details: batch.map((b) => b.event),
         },
-        { triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))) },
+        { triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))), deliverAs: "followUp" },
       );
       // keep: confirma só após o envio; se sendMessage lançar, o batcher tenta de novo e o pendente persiste.
       for (const b of batch) this.orch.markEventDelivered(b.event);
@@ -298,6 +298,7 @@ class ExtensionRuntime {
       prCheck: (url) => this.checkVerificationPr(task, url),
       remoteBranchCheck: (branch, sha) => this.checkVerificationBranch(task, branch, sha),
       pathExists: (path) => existsSync(path),
+      artifactRoot: task.worktree_path ?? task.project_path,
     };
   }
   private async checkVerificationPr(task: TaskRecord, url: string): Promise<{ ok: boolean; line: string }> {

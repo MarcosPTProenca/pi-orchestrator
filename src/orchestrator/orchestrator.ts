@@ -539,6 +539,7 @@ export class Orchestrator {
       ...(this.scope !== undefined ? { owner_key: this.scope } : {}),
       project_id: projectId,
       project_path: input.project_path,
+      worktree_path: worktree,
       source: input.source?.trim() || null,
       branch: input.branch?.trim() || null,
       model: model ?? null,
