@@ -75,13 +75,17 @@ test("veredito unverified também bloqueia, com a razão, para o usuário decidi
   if (step.action === "block") assert.match(step.reason, /não conseguiu conferir: revisor sem acesso/);
 });
 
-test("sem verificação ainda, espera; verificação rejeitada ou não conferida segue como antes, sem revisão", () => {
+test("#343 verificação rejeitada ou não conferida bloqueia o avanço sem PR (nunca advance)", () => {
   assert.equal(scopeStep(null, undefined).action, "wait");
   assert.equal(scopeStep(null, null).action, "wait");
   assert.equal(scopeStep(null, { verdict: "not_applicable", reason: "" }).action, "request");
   assert.equal(scopeStep(null, { verdict: "approved", reason: "" }).action, "request");
-  assert.equal(scopeStep(null, { verdict: "rejected", reason: "" }).action, "advance");
-  assert.equal(scopeStep(null, { verdict: "unverified", reason: "" }).action, "advance");
+  const rejected = scopeStep(null, { verdict: "rejected", reason: "artefato ausente" });
+  assert.equal(rejected.action, "block");
+  if (rejected.action === "block") assert.match(rejected.reason, /rejected.*artefato ausente/);
+  const unverified = scopeStep(null, { verdict: "unverified", reason: "sem raiz" });
+  assert.equal(unverified.action, "block");
+  if (unverified.action === "block") assert.match(unverified.reason, /unverified.*sem raiz/);
 });
 
 test("recordScope só grava em item que aguarda revisão e não mexe em item de outra tarefa", () => {
