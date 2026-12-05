@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 interface Owner {
   pid: number;
   started_at: string;
+  proc_start_ticks?: string | null;
+  runtime?: "legacy" | "durable";
 }
 
 export interface Ownership {
@@ -24,14 +26,36 @@ function readOwner(file: string): Owner | null {
   }
 }
 
+function procStartTicks(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const close = stat.lastIndexOf(")");
+    if (close < 0) return null;
+    const fields = stat
+      .slice(close + 2)
+      .trim()
+      .split(/\s+/);
+    return fields[19] && /^\d+$/.test(fields[19]) ? fields[19] : null;
+  } catch {
+    return null;
+  }
+}
+
 function alive(pid: number): boolean {
   try {
-    // shortcut: pid reaproveitado por outro processo parece vivo até a posse ser solta ou o arquivo removido à mão; trocar por identidade do processo (início) quando houver dor real.
     process.kill(pid, 0);
     return true;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+function isHolderAlive(holder: Owner): boolean {
+  if (!alive(holder.pid)) return false;
+  if (!holder.proc_start_ticks) return true;
+  const currentTicks = procStartTicks(holder.pid);
+  if (!currentTicks) return true;
+  return holder.proc_start_ticks === currentTicks;
 }
 
 export function scopeKey(cwd: string): string {
@@ -56,7 +80,7 @@ export function scopeOwnerDir(stateDir: string, key: string): string {
 
 export function hasLiveOwner(dir: string): boolean {
   const holder = readOwner(join(dir, FILE));
-  return holder !== null && alive(holder.pid);
+  return holder !== null && isHolderAlive(holder);
 }
 
 function within(child: string, parent: string): boolean {
@@ -81,22 +105,35 @@ export function legacyAdopter(scope: { key: string; cwd: string; stateDir: strin
   };
 }
 
-export function acquireOwnership(dir: string): Ownership {
+function tryWriteOwner(file: string, runtime: "legacy" | "durable", myTicks: string | null): boolean {
+  try {
+    // keep: "wx" falha se o arquivo já existe; é o que impede duas sessões de tomarem a posse ao mesmo tempo.
+    const fd = openSync(file, "wx");
+    const payload: Owner = {
+      pid: process.pid,
+      started_at: new Date().toISOString(),
+      runtime,
+      ...(myTicks ? { proc_start_ticks: myTicks } : {}),
+    };
+    writeSync(fd, JSON.stringify(payload));
+    closeSync(fd);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    return false;
+  }
+}
+
+export function acquireOwnership(dir: string, runtime: "legacy" | "durable" = "legacy"): Ownership {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, FILE);
+  const myTicks = procStartTicks(process.pid);
   for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      // keep: "wx" falha se o arquivo já existe; é o que impede duas sessões de tomarem a posse ao mesmo tempo.
-      const fd = openSync(file, "wx");
-      writeSync(fd, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
-      closeSync(fd);
-      return { owner: true };
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    }
+    if (tryWriteOwner(file, runtime, myTicks)) return { owner: true };
     const holder = readOwner(file);
-    if (holder?.pid === process.pid) return { owner: true };
-    if (holder && alive(holder.pid)) return { owner: false, holder };
+    if (holder && isHolderAlive(holder)) {
+      return holder.pid === process.pid ? { owner: true } : { owner: false, holder };
+    }
     if (existsSync(file)) unlinkSync(file);
   }
   return { owner: false };
@@ -104,7 +141,8 @@ export function acquireOwnership(dir: string): Ownership {
 
 export function releaseOwnership(dir: string): void {
   const file = join(dir, FILE);
-  if (readOwner(file)?.pid === process.pid) unlinkSync(file);
+  const holder = readOwner(file);
+  if (holder?.pid === process.pid && isHolderAlive(holder)) unlinkSync(file);
 }
 
 const keyCache = new Map<string, string>();

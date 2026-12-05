@@ -7,7 +7,7 @@ type Verification = { verdict: "approved" | "rejected" | "not_applicable" | "unv
 export type ScopeStep =
   { action: "request" } | { action: "wait" } | { action: "advance" } | { action: "block"; reason: string };
 
-// keep: o worker só entra na revisão depois de verificação aprovada ou não aplicável; rejeitada ou não conferida segue como antes (sem revisão nova).
+// keep: item sem PR só entra em revisão de escopo após verificação approved/not_applicable; rejected ou unverified bloqueia com motivo auditável.
 export function scopeStep(scope: ScopeReview | null, verification: Verification | undefined): ScopeStep {
   if (scope) {
     if (scope.verdict === "pending") return { action: "wait" };
@@ -18,7 +18,9 @@ export function scopeStep(scope: ScopeReview | null, verification: Verification 
   }
   if (verification === undefined || verification === null) return { action: "wait" };
   if (verification.verdict === "approved" || verification.verdict === "not_applicable") return { action: "request" };
-  return { action: "advance" };
+  const label =
+    verification.verdict === "rejected" ? "verificação reprovada (rejected)" : "verificação não concluída (unverified)";
+  return { action: "block", reason: `${label}: ${verification.reason || "sem razão"}` };
 }
 
 const VERDICTS: readonly ScopeVerdict[] = ["aligned", "out_of_scope", "unverified"];

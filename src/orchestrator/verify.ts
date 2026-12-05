@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { prFromUrl } from "../shared/prs.ts";
 import { readPublishState } from "../shared/publish.ts";
 
@@ -12,7 +12,9 @@ export interface Verification {
 export interface VerifyEnv {
   prCheck(url: string): Promise<{ ok: boolean; line: string }>;
   remoteBranchCheck?(branch: string, sha: string): Promise<{ ok: boolean; line: string }>;
+  worktreeHead?(): { branch: string; sha: string } | null;
   pathExists(path: string): boolean;
+  artifactRoot?: string;
   taskDir?: string;
 }
 
@@ -141,26 +143,62 @@ async function judgeDirectPr(artifacts: string[], env: VerifyEnv): Promise<Verif
   return { verdict: rejected ? "rejected" : "approved", reason: lines.join(" ") };
 }
 
+function pushTargetFrom(env: VerifyEnv): { branch: string; sha: string } | null {
+  if (env.taskDir) {
+    const published = readPublishState(env.taskDir);
+    if (published?.branch && published.pushed_sha) return { branch: published.branch, sha: published.pushed_sha };
+    if (published || existsSync(join(env.taskDir, "ticket.json"))) return null;
+  }
+  return env.worktreeHead?.() ?? null;
+}
+
 async function judgeDirectPush(env: VerifyEnv): Promise<Verification> {
   const rejectedEvidence = evidenceRejection(env.taskDir);
   if (rejectedEvidence) return rejectedEvidence;
   if (!env.taskDir)
     return { verdict: "rejected", reason: "diretório da tarefa indisponível para verificar publicação" };
-  const published = readPublishState(env.taskDir);
-  if (published?.branch === "HEAD")
+  if (readPublishState(env.taskDir)?.branch === "HEAD")
     return { verdict: "rejected", reason: "direct-push com branch inválida (HEAD); use uma branch nomeada" };
-  if (!published?.branch || !published.pushed_sha) {
+  const target = pushTargetFrom(env);
+  if (!target) {
     return { verdict: "rejected", reason: "direct-push sem branch e commit publicados registrados" };
   }
   if (!env.remoteBranchCheck) return { verdict: "unverified", reason: "verificação da branch remota indisponível" };
-  const remote = await env.remoteBranchCheck(published.branch, published.pushed_sha);
+  const remote = await env.remoteBranchCheck(target.branch, target.sha);
   return { verdict: remote.ok ? "approved" : "rejected", reason: remote.line };
 }
 
+function resolveArtifactPath(artifact: string, root: string | undefined): { path: string } | { error: Verification } {
+  if (isAbsolute(artifact)) return { path: artifact };
+  if (!root || !isAbsolute(root)) {
+    return {
+      error: {
+        verdict: "unverified",
+        reason: `raiz da worktree indisponível para verificar artefato relativo: ${artifact}`,
+      },
+    };
+  }
+  const path = resolve(root, artifact);
+  const fromRoot = relative(root, path);
+  if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    return { error: { verdict: "rejected", reason: `artefato fora da worktree: ${artifact}` } };
+  }
+  return { path };
+}
+
+const URL_RE = /^https?:\/\//i;
+
 function judgeReport(artifacts: string[], env: VerifyEnv): Verification {
-  const files = artifacts.filter((a) => a.startsWith("/"));
-  if (files.length === 0) return { verdict: "not_applicable", reason: "sem arquivo de artefato para conferir" };
-  const gone = files.filter((f) => !env.pathExists(f));
+  const localArtifacts = artifacts.filter((a) => !URL_RE.test(a.trim()));
+  if (localArtifacts.length === 0)
+    return { verdict: "not_applicable", reason: "sem arquivo de artefato para conferir" };
+  const files: { artifact: string; path: string }[] = [];
+  for (const artifact of localArtifacts) {
+    const resolved = resolveArtifactPath(artifact, env.artifactRoot);
+    if ("error" in resolved) return resolved.error;
+    files.push({ artifact, path: resolved.path });
+  }
+  const gone = files.filter((file) => !env.pathExists(file.path)).map((file) => file.artifact);
   if (gone.length > 0) return { verdict: "rejected", reason: `artefato inexistente: ${gone.join(", ")}` };
   return { verdict: "approved", reason: "artefatos existem" };
 }

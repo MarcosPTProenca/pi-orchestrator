@@ -49,6 +49,8 @@ export interface TaskRecord {
   task_id: string;
   project_id: string;
   project_path: string;
+  worktree_path?: string | null;
+  launch_key?: string | null;
   role: string;
   worker_id: string;
   workspace_id: string;
@@ -87,6 +89,18 @@ export interface TaskRecord {
     delivered?: boolean;
     send_error?: string | null;
     hint?: string | null;
+  } | null;
+  // keep: hand-back PLAN_REVIEW (orch_request_replan); re-trava edição até decisão do orquestrador ou humano.
+  last_replan_id?: string | null;
+  pending_replan?: {
+    id: string;
+    condition: string;
+    evidence: string[];
+    proposal: string;
+    scope_impact: boolean;
+    notified: boolean;
+    delivered?: boolean;
+    send_error?: string | null;
   } | null;
   // keep: orçamento do diálogo autônomo vive no registro da tarefa, não em ask.json (que o worker escreve); relançar herda o gasto.
   dialogue?: DialogueRecord | null;

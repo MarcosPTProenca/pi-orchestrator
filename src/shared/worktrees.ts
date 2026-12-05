@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { isAbsolute } from "node:path";
 import { homedir } from "node:os";
 
@@ -43,25 +44,36 @@ function safety(ops: WorktreeOps, path: string): { ok: true } | { ok: false; rea
   return { ok: true };
 }
 
+const listFailed = (err: unknown): ReleaseNote => ({
+  released: false,
+  message: `não consegui listar o treehouse (${String(err).slice(0, 120)}); worktree não tocada`,
+});
+const returnOk = (path: string): ReleaseNote => ({ released: true, message: `worktree devolvida ao pool: ${path}` });
+const returnFailed = (path: string, err: unknown): ReleaseNote => ({
+  released: false,
+  message: `treehouse recusou devolver ${path}: ${String(err).slice(0, 160)}`,
+});
+const kept = (path: string, reason: string): ReleaseNote => ({
+  released: false,
+  message: `worktree mantida em ${path}: ${reason}. Nada foi apagado.`,
+});
+const NO_LEASE: ReleaseNote = { released: false, message: "nenhuma worktree arrendada por esta tarefa" };
+
 export function releaseLease(ops: WorktreeOps, repo: string, holder: string, home: string = homedir()): ReleaseNote {
   let lease: Lease | undefined;
   try {
     lease = parseLeases(ops.status(repo), home).find((l) => l.holder === holder);
   } catch (err) {
-    return {
-      released: false,
-      message: `não consegui listar o treehouse (${String(err).slice(0, 120)}); worktree não tocada`,
-    };
+    return listFailed(err);
   }
-  if (!lease) return { released: false, message: "nenhuma worktree arrendada por esta tarefa" };
+  if (!lease) return NO_LEASE;
   const safe = safety(ops, lease.path);
-  if (!safe.ok)
-    return { released: false, message: `worktree mantida em ${lease.path}: ${safe.reason}. Nada foi apagado.` };
+  if (!safe.ok) return kept(lease.path, safe.reason);
   try {
     ops.returnTree(lease.path);
-    return { released: true, message: `worktree devolvida ao pool: ${lease.path}` };
+    return returnOk(lease.path);
   } catch (err) {
-    return { released: false, message: `treehouse recusou devolver ${lease.path}: ${String(err).slice(0, 160)}` };
+    return returnFailed(lease.path, err);
   }
 }
 
@@ -88,19 +100,6 @@ export function inspectLease(
   const pushed = head !== null && ops.git(lease.path, ["branch", "-r", "--contains", "HEAD"]).trim() !== "";
   const unpushed = Number(ops.git(lease.path, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim());
   return { path: lease.path, head, dirty, pushed, unpushed };
-}
-
-export function orphanLeases(
-  ops: WorktreeOps,
-  repo: string,
-  terminalHolders: Set<string>,
-  home: string = homedir(),
-): Lease[] {
-  try {
-    return parseLeases(ops.status(repo), home).filter((l) => terminalHolders.has(l.holder));
-  } catch {
-    return [];
-  }
 }
 
 export type TreehouseRun = (repo: string, args: string[]) => string;
@@ -134,3 +133,70 @@ export const treehouseOps: WorktreeOps = {
     execFileSync("treehouse", ["return", path], { encoding: "utf8", timeout: 60_000 });
   },
 };
+
+const execFileAsync = promisify(execFile);
+
+// keep: versão que não bloqueia o event loop do orquestrador; o ciclo periódico roda a cada poucos minutos e usa esta, a síncrona fica para o fluxo de comando.
+export interface WorktreeOpsAsync {
+  status(repo: string): Promise<string>;
+  git(path: string, args: string[]): Promise<string>;
+  returnTree(path: string): Promise<void>;
+}
+
+export const treehouseOpsAsync: WorktreeOpsAsync = {
+  status: async (repo) =>
+    (await execFileAsync("treehouse", ["status"], { cwd: repo, encoding: "utf8", timeout: 30_000 })).stdout,
+  git: async (path, args) =>
+    (await execFileAsync("git", ["-C", path, ...args], { encoding: "utf8", timeout: 30_000 })).stdout,
+  returnTree: async (path) => {
+    await execFileAsync("treehouse", ["return", path], { encoding: "utf8", timeout: 60_000 });
+  },
+};
+
+export async function listLeases(
+  ops: Pick<WorktreeOpsAsync, "status">,
+  repo: string,
+  home: string = homedir(),
+): Promise<Lease[]> {
+  try {
+    return parseLeases(await ops.status(repo), home);
+  } catch {
+    return [];
+  }
+}
+
+async function safetyAsync(ops: WorktreeOpsAsync, path: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  let dirty = "";
+  try {
+    dirty = (await ops.git(path, ["status", "--porcelain"])).trim();
+    if (dirty !== "") return { ok: false, reason: "tem alterações não commitadas" };
+    const remotes = (await ops.git(path, ["branch", "-r", "--contains", "HEAD"])).trim();
+    if (remotes === "") return { ok: false, reason: "tem commit sem push (o HEAD não existe em nenhum remoto)" };
+  } catch (err) {
+    return { ok: false, reason: `não consegui ler o estado do git (${String(err).slice(0, 120)})` };
+  }
+  return { ok: true };
+}
+
+export async function releaseLeaseAsync(
+  ops: WorktreeOpsAsync,
+  repo: string,
+  holder: string,
+  home: string = homedir(),
+): Promise<ReleaseNote> {
+  let lease: Lease | undefined;
+  try {
+    lease = parseLeases(await ops.status(repo), home).find((l) => l.holder === holder);
+  } catch (err) {
+    return listFailed(err);
+  }
+  if (!lease) return NO_LEASE;
+  const safe = await safetyAsync(ops, lease.path);
+  if (!safe.ok) return kept(lease.path, safe.reason);
+  try {
+    await ops.returnTree(lease.path);
+    return returnOk(lease.path);
+  } catch (err) {
+    return returnFailed(lease.path, err);
+  }
+}

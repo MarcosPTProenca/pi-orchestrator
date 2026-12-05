@@ -4,7 +4,8 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { startHook as startHook0, type HookHandle } from "../shared/hook.ts";
+import { parseRuntimeMode } from "./runtime-mode.ts";
+import { OrchestratorSupervisor } from "./supervisor.ts";
 import { DEFAULT_PRIORITY, pickModel, checkRequestedQuota, readQuota, type ProviderQuota } from "../shared/quota.ts";
 import { HerdrCli } from "../shared/herdr.ts";
 import { availableModels, resolveModel } from "../shared/models.ts";
@@ -41,37 +42,41 @@ import { Store, defaultStateDir } from "../shared/store.ts";
 import { deliveryFromFix, integrationRoute, repoPolicyFor, ticketFacts } from "./delivery.ts";
 import { findingsText, integrationFixText, reviewAssessment, reviewEvent } from "./review-verdict.ts";
 import { readReview } from "../shared/review-verdict.ts";
+import { ReviewDispatcher } from "../pr-review/dispatcher.ts";
 import type { ReviewResult } from "../shared/review.ts";
 import { ghMergeGithub } from "../shared/merge-gate-github.ts";
 import { IntegrationStore, requestIntegration } from "../shared/merge-gate.ts";
 import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.ts";
-import {
-  PlanStore,
-  delegateAuthority,
-  findOwnedLaunch,
-  itemOwnedBy,
-  launchable,
-  orphanLaunches,
-  planOwnedBy,
-  trackedItems,
-  type PlanItem,
-} from "./plans.ts";
-import { missingVisionNotice, parseScopeVerdict, scopeReviewText, scopeStep } from "./scope.ts";
+import { PlanStore, type PlanItem } from "./plans.ts";
+import { PlanDagRunner } from "./plan-dag-runner.ts";
+import { missingVisionNotice, parseScopeVerdict, scopeReviewText } from "./scope.ts";
+import { git } from "../shared/git.ts";
 import { readVision } from "../shared/intake.ts";
+import { orchestratorToolGate } from "./bash-gate.ts";
+import { OrphanReaper } from "./orphan-reaper.ts";
 import { oracleCallGate } from "./oracle-guard.ts";
 import { EVENT_POLICY, UI_ENTRY, emitEvent, statusKind, wakesLlm, type EventSink } from "../policy/event-policy.ts";
 import { orchestratorUsage } from "../shared/usage.ts";
 import { NoticeBatcher } from "./notices.ts";
 import { notificationFor, notifyArgs, notifyEnabled } from "../policy/notify.ts";
 import { chainDepth, classifyFailure, failureHintFor, MAX_AUTO_RELAUNCH, nextModelFor } from "../policy/failure.ts";
-import { launchRoom, maxActiveFrom } from "../policy/cap.ts";
+import { maxActiveFrom } from "../policy/cap.ts";
 import { isActive, type TaskRecord } from "../shared/contract.ts";
-import { inspectLease, leaseTreehouse, orphanLeases, releaseLease, treehouseOps } from "../shared/worktrees.ts";
+import {
+  inspectLease,
+  leaseTreehouse,
+  listLeases,
+  releaseLease,
+  releaseLeaseAsync,
+  treehouseOps,
+  treehouseOpsAsync,
+} from "../shared/worktrees.ts";
 import { deadTabTaskIds, IdleWatch, idleSurfaces } from "./idle.ts";
-import { guardPlanStep, PlanFailureWatch, writePlanFailure, type PlanFailure } from "./plan-failures.ts";
+import { PlanFailureWatch, writePlanFailure, type PlanFailure } from "./plan-failures.ts";
 import { StallWatch, stallNoticeFor } from "./stall.ts";
 import {
   acquireOwnership,
+  hasLiveOwner,
   legacyAdopter,
   ownsByRepo,
   releaseOwnership,
@@ -85,9 +90,9 @@ import {
   askMessageFor,
   idleNoticeFor,
   modelMessageFor,
-  type OrphanLease,
   orphanReleaseNoticeFor,
   projectLabel,
+  replanMessageFor,
   taskHeadline,
 } from "./messages.ts";
 
@@ -178,6 +183,7 @@ class ExtensionRuntime {
   private readonly queue: { fix?: FixQueue<DelegateInput> } = {};
   private readonly orch = new Orchestrator({
     leaseWorktree: (projectPath, taskId) => leaseTreehouse(projectPath, taskId),
+    scopeHasLiveOwner: (key) => hasLiveOwner(scopeOwnerDir(this.stateDir, key)),
     releaseWorktree: (t) => releaseLease(treehouseOps, t.project_path, t.task_id).message,
     inspectWorktree: (t) => inspectLease(treehouseOps, t.project_path, t.task_id),
     herdr: new HerdrCli(),
@@ -225,7 +231,28 @@ class ExtensionRuntime {
     },
   });
   private readonly hookToken = randomBytes(24).toString("hex");
-  private hookHandle: HookHandle | undefined;
+  private readonly supervisor = new OrchestratorSupervisor({
+    dryRun: this.dryRun,
+    hookToken: this.hookToken,
+    idleIntervalMs: IDLE_CHECK_MS,
+    sweep: () => this.orch.sweep(),
+    noticeFor: (taskId) => this.orch.noticeFor(taskId),
+    pendingNotices: () => this.orch.pendingNotices(),
+    onNotice: (event) => this.announce(event),
+    onCatchUp: (pending) => {
+      emitEvent(this.eventSink, EVENT_POLICY["pending-replay"], {
+        customType: "orch-event",
+        content: pending.map((e) => this.eventTextFor(e)).join("\n\n---\n\n"),
+        display: false,
+        details: { pending: pending.map((e) => e.task_id) },
+      });
+      for (const e of pending) this.orch.markEventDelivered(e);
+    },
+    setHook: (url, token) => this.orch.setHook(url, token),
+    reconcile: () => this.orch.reconcile(),
+    checkIdle: () => this.checkIdle(),
+    reapOrphans: () => this.reapOrphans(),
+  });
   private readonly notices = new NoticeBatcher<{ key: string; text: string; event: WatchEvent }>(
     Number(process.env.PI_ORCH_NOTICE_WINDOW_MS ?? 5000),
     (batch) => {
@@ -237,7 +264,7 @@ class ExtensionRuntime {
           display: false,
           details: batch.map((b) => b.event),
         },
-        { triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))) },
+        { triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))), deliverAs: "followUp" },
       );
       // keep: confirma só após o envio; se sendMessage lançar, o batcher tenta de novo e o pendente persiste.
       for (const b of batch) this.orch.markEventDelivered(b.event);
@@ -249,7 +276,12 @@ class ExtensionRuntime {
     },
   );
   askTextFor(event: WatchEvent): string {
-    return askMessageFor(event);
+    return event.kind === "replan" ? replanMessageFor(event) : askMessageFor(event);
+  }
+  private eventTextFor(event: WatchEvent): string {
+    if (event.kind === "ask") return askMessageFor(event);
+    if (event.kind === "replan") return replanMessageFor(event);
+    return modelMessageFor(event);
   }
   async announce(event: WatchEvent): Promise<void> {
     if (this.askNotice(event)) return;
@@ -257,9 +289,10 @@ class ExtensionRuntime {
     this.notices.push({ key: `${event.task_id}:${event.status}`, text: modelMessageFor(event) + prLine, event });
   }
   askNotice(event: WatchEvent): boolean {
-    if (event.kind === "ask") {
+    if (event.kind === "ask" || event.kind === "replan") {
+      const id = event.ask_id ?? event.replan_id ?? event.question;
       this.notices.push({
-        key: `${event.task_id}:ask:${event.ask_id ?? event.question}`,
+        key: `${event.task_id}:${event.kind}:${id}`,
         text: this.askTextFor(event),
         event,
       });
@@ -287,8 +320,16 @@ class ExtensionRuntime {
       taskDir: task.task_dir,
       prCheck: (url) => this.checkVerificationPr(task, url),
       remoteBranchCheck: (branch, sha) => this.checkVerificationBranch(task, branch, sha),
+      worktreeHead: () => this.worktreeHeadOf(task),
       pathExists: (path) => existsSync(path),
+      artifactRoot: task.worktree_path ?? task.project_path,
     };
+  }
+  private worktreeHeadOf(task: TaskRecord): { branch: string; sha: string } | null {
+    const root = task.worktree_path ?? task.project_path;
+    const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const sha = git(root, ["rev-parse", "HEAD"]);
+    return branch && branch !== "HEAD" && sha ? { branch, sha } : null;
   }
   private async checkVerificationPr(task: TaskRecord, url: string): Promise<{ ok: boolean; line: string }> {
     const pr = prFromUrl(url);
@@ -365,27 +406,42 @@ class ExtensionRuntime {
     }
   }
 
-  private sweepTimer: ReturnType<typeof setInterval> | undefined;
-  private sweeping = false;
-  startSweep(): void {
-    if (this.dryRun || this.sweepTimer) return;
-    this.sweepTimer = setInterval(() => void this.runSweep(), Number(process.env.PI_ORCH_SWEEP_MS ?? 20_000));
-    this.sweepTimer.unref();
-  }
-  private async runSweep(): Promise<void> {
-    if (this.sweeping) return;
-    this.sweeping = true;
+  private reaper: OrphanReaper | undefined;
+  // keep: o mesmo critério da inicialização (tarefa não ativa); o treehouse só devolve worktree limpa e já publicada.
+  private async reapOrphans(): Promise<void> {
+    this.reaper ??= new OrphanReaper({
+      leases: async () => {
+        const owned = this.orch.owned();
+        const terminal = new Set(owned.filter((t) => !isActive(t.status)).map((t) => t.task_id));
+        const projects = [...new Set(owned.map((t) => t.project_path))];
+        const perProject = await Promise.all(
+          projects.map(async (p) =>
+            (await listLeases(treehouseOpsAsync, p))
+              .filter((l) => terminal.has(l.holder))
+              .map((l) => ({ ...l, project: basename(p) })),
+          ),
+        );
+        return perProject.flat();
+      },
+      release: async (holder) => {
+        await this.orch.releaseAsync(
+          holder,
+          async (t) => (await releaseLeaseAsync(treehouseOpsAsync, t.project_path, t.task_id)).message,
+        );
+      },
+      note: (holder) => this.orch.get(holder).worktree_note ?? "motivo não registrado",
+      announce: (notice) =>
+        emitEvent(this.eventSink, EVENT_POLICY["orphan-worktrees"], {
+          customType: "orch-event",
+          content: orphanReleaseNoticeFor(notice),
+          display: true,
+        }),
+    });
     try {
-      for (const event of await this.orch.sweep()) await this.announce(event);
-    } catch {
-      return;
-    } finally {
-      this.sweeping = false;
-    }
+      await this.reaper.run();
+    } catch {}
   }
-  private idleTimer: ReturnType<typeof setInterval> | undefined;
   private readonly idleWatch = new IdleWatch();
-  private idleChecking = false;
   private readonly stallWatch = new StallWatch();
   private readonly prWatch = new PrActionWatch();
   private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
@@ -395,10 +451,36 @@ class ExtensionRuntime {
   private readonly planStore = new PlanStore(join(defaultStateDir(), "plans"));
   private readonly mergePolicies = new MergePolicyStore(join(defaultStateDir(), "merge-policy"));
   private readonly integrations = new IntegrationStore(join(defaultStateDir(), "integration"));
+  private readonly reviewDispatcher = new ReviewDispatcher({ stateDir: this.stateDir });
   private readonly reviewNoticed = new Set<string>();
-  private readonly launching = new Set<string>();
-  private readonly ORPHAN_LAUNCH_MS = envPositive(process.env.PI_ORCH_ORPHAN_LAUNCH_MS, 120_000);
-  private readonly planFailures = new PlanFailureWatch();
+  private readonly planRunner = new PlanDagRunner({
+    planStore: this.planStore,
+    planFailures: new PlanFailureWatch(),
+    maxActive: this.maxActive,
+    orphanLaunchMs: envPositive(process.env.PI_ORCH_ORPHAN_LAUNCH_MS, 120_000),
+    ownsProject: (projectPath) => this.orch.ownsProject(projectPath),
+    ownsTask: (task) => this.orch.ownsTask(task),
+    activeCount: () => this.orch.activeCount(),
+    ownedTasks: () => this.orch.owned(),
+    getTask: (taskId) => this.orch.get(taskId),
+    delegate: (input) => this.orch.delegate(input),
+    prUrlOf: (task) => prUrlOf(task),
+    reconcilePrTarget: (url) => this.reconcilePrTarget(url),
+    isPrCheckFresh: (task) => this.prCheckIsFresh(task),
+    markPrChecked: (taskId) => {
+      this.prChecked.set(taskId, Date.now());
+    },
+    isPrMerged: async (task, pr) => prVerdict(await fetchPrStateAt(task.project_path, pr)) === "merged",
+    requestScopeReview: (task, planId, item) => this.requestScopeReview(task, planId, item),
+    visionNote: (projectPath) => this.visionNote(projectPath),
+    onEvent: (kind, content) =>
+      emitEvent(this.eventSink, EVENT_POLICY[kind], {
+        customType: "orch-event",
+        content,
+        display: true,
+      }),
+    onPlanFailure: (failure) => this.notifyPlanFailure(failure),
+  });
   private readonly planFailureLog = join(defaultStateDir(), "plan-failures.log");
   notifyPlanFailure(failure: PlanFailure): void {
     writePlanFailure(this.planFailureLog, failure);
@@ -412,166 +494,21 @@ class ExtensionRuntime {
     const vn = missingVisionNotice(projectPath, readVision(projectPath));
     return vn ? ` ${vn}` : "";
   }
-  async launchReadyItems(planId: string): Promise<void> {
-    const plan = this.planStore.show(planId);
-    for (const item of launchable(plan).filter((i) => itemOwnedBy(i, (p) => this.orch.ownsProject(p)))) {
-      // keep: o teto PI_ORCH_MAX_ACTIVE também vale para o avanço automático; sem vaga o item fica pendente e a próxima varredura tenta de novo.
-      if (launchRoom(this.maxActive, this.orch.activeCount()) === 0) break;
-      const spec = item.delegate;
-      if (!spec) continue;
-      try {
-        this.planStore.reserve(planId, item.id);
-      } catch {
-        continue;
-      }
-      const key = `${planId}/${item.id}`;
-      this.launching.add(key);
-      try {
-        const task = await this.orch.delegate({
-          ...spec,
-          role: spec.role ?? `plano-${planId}`,
-          mode: spec.mode as DelegateInput["mode"],
-          ...delegateAuthority(plan, item.id),
-          ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
-        });
-        this.planStore.launched(planId, item.id, task.task_id);
-        emitEvent(this.eventSink, EVENT_POLICY["plan-launched"], {
-          customType: "orch-event",
-          content: `Plano ${planId}, item ${item.id} (${item.title}): lancei a tarefa ${task.task_id} (${projectLabel(task.project_id)}).${this.visionNote(spec.project_path)}`,
-          display: true,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        this.planStore.blocked(planId, item.id, msg);
-        emitEvent(this.eventSink, EVENT_POLICY["launch-failed"], {
-          customType: "orch-event",
-          content: `Plano ${planId}, item ${item.id} (${item.title}) não foi lançado: ${msg}. Decida: corrigir a especificação ou seguir manualmente.`,
-          display: true,
-        });
-      } finally {
-        this.launching.delete(key);
-      }
-    }
-  }
   launchReady(planId: string): Promise<void> {
-    return guardPlanStep(
-      this.planFailures,
-      `launchReady:${planId}`,
-      "launchReady",
-      planId,
-      () => this.launchReadyItems(planId),
-      (...args) => this.notifyPlanFailure(...args),
-    );
-  }
-  recoverOrphanLaunches(): void {
-    for (const planId of this.planStore.list()) this.recoverOrphanLaunchesForPlan(planId);
-  }
-  private recoverOrphanLaunchesForPlan(planId: string): void {
-    const plan = this.planStore.show(planId);
-    if (!planOwnedBy(plan, (p) => this.orch.ownsProject(p))) return;
-    const inFlight = new Set(
-      [...this.launching].filter((k) => k.startsWith(`${planId}/`)).map((k) => k.slice(planId.length + 1)),
-    );
-    for (const item of orphanLaunches(plan, Date.now(), this.ORPHAN_LAUNCH_MS, inFlight)) {
-      // keep: tarefa já atribuída a outro item do plano (mesmo papel e projeto) não pode ser adotada de novo.
-      const taken = new Set(this.planStore.show(planId).items.flatMap((i) => (i.task_id ? [i.task_id] : [])));
-      const taskId = findOwnedLaunch(item, planId, this.orch.owned(), taken);
-      if (taskId) {
-        this.planStore.launched(planId, item.id, taskId);
-        emitEvent(this.eventSink, EVENT_POLICY["plan-launched"], {
-          customType: "orch-event",
-          content: `Plano ${planId}, item ${item.id} (${item.title}): reserva interrompida recuperada; tarefa ${taskId} já existia.`,
-          display: true,
-        });
-        continue;
-      }
-      const msg = "lançamento interrompido antes de criar a tarefa";
-      this.planStore.blocked(planId, item.id, msg);
-      emitEvent(this.eventSink, EVENT_POLICY["launch-failed"], {
-        customType: "orch-event",
-        content: `Plano ${planId}, item ${item.id} (${item.title}) não foi lançado: ${msg}. Não relancei para evitar duplicata. Decida: relançar ou seguir manualmente.`,
-        display: true,
-      });
-    }
+    return this.planRunner.launchReady(planId);
   }
   async advancePlans(): Promise<void> {
-    for (const planId of this.planStore.list()) {
-      await guardPlanStep(
-        this.planFailures,
-        `advancePlans:${planId}`,
-        "advancePlans",
-        planId,
-        async () => {
-          if (!planOwnedBy(this.planStore.show(planId), (p) => this.orch.ownsProject(p))) return;
-          await this.launchReady(planId);
-          // keep: aviso só na transição para concluído; o plano já concluído é varrido de novo a cada ciclo e não pode reemitir.
-          if (!this.planStore.completedNow(planId)) return;
-          const plan = this.planStore.show(planId);
-          emitEvent(this.eventSink, EVENT_POLICY["plan-completed"], {
-            customType: "orch-event",
-            content: `Plano ${planId} (${plan.title}) concluído: ${plan.items.map((i) => `${i.id} ${i.title}${i.pr ? ` (${i.pr})` : ""}`).join("; ")}.`,
-            display: true,
-          });
-        },
-        (...args) => this.notifyPlanFailure(...args),
-      );
-    }
+    await this.planRunner.advancePlans();
   }
   recordFix(taskId: string, action: FixAction): void {
     const ev = deliveryFromFix(action, taskId);
     if (ev) this.planStore.recordDelivery(ev);
   }
-  async reconcileItem(planId: string, item: PlanItem, taskId: string): Promise<void> {
-    const task = this.orch.get(taskId);
-    if (!this.orch.ownsTask(task)) return;
-    const url = prUrlOf(task);
-    if (await this.advanceDoneItem(task, planId, item, url)) return;
-    const target = this.reconcilePrTarget(url);
-    if (!target || this.prCheckIsFresh(task)) return;
-    this.prChecked.set(task.task_id, Date.now());
-    await this.reconcileMergedItem(task, planId, item, target);
-  }
   async reconcilePlans(): Promise<void> {
-    await guardPlanStep(
-      this.planFailures,
-      "recoverOrphanLaunches",
-      "recoverOrphanLaunches",
-      null,
-      () => this.recoverOrphanLaunches(),
-      (...args) => this.notifyPlanFailure(...args),
-    );
-    for (const planId of this.planStore.list()) {
-      await guardPlanStep(
-        this.planFailures,
-        `reconcilePlans:${planId}`,
-        "reconcilePlans",
-        planId,
-        async () => {
-          for (const item of trackedItems(this.planStore.show(planId))) {
-            const taskId = item.task_id;
-            if (!taskId) continue;
-            await guardPlanStep(
-              this.planFailures,
-              `reconcilePlans:${planId}/${item.id}`,
-              "reconcilePlans",
-              planId,
-              () => this.reconcileItem(planId, item, taskId),
-              (...args) => this.notifyPlanFailure(...args),
-            );
-          }
-        },
-        (...args) => this.notifyPlanFailure(...args),
-      );
-    }
-    // keep: item pendente por falta de vaga é lançado quando uma tarefa termina, sem turno de LLM.
-    await this.advancePlans();
+    await this.planRunner.reconcilePlans();
   }
   async gateDoneWithoutPr(task: TaskRecord, planId: string, item: PlanItem): Promise<void> {
-    const step = scopeStep(item.scope, task.verification);
-    if (step.action === "wait") return;
-    if (step.action === "request") return this.requestScopeReview(task, planId, item);
-    if (step.action === "block") return this.blockScopeReview(task, planId, item, step.reason);
-    await this.completeDoneWithoutPr(task, planId, item);
+    await this.planRunner.gateDoneWithoutPr(task, planId, item);
   }
   async recordScopeVerdict(taskId: string, raw: string): Promise<string> {
     const v = parseScopeVerdict(raw);
@@ -684,13 +621,43 @@ class ExtensionRuntime {
     await this.sendPrFix(t, source, pr, s, action.kind, action.red, label, fix);
   }
 
+  private dispatchMissingReview(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    remote: string,
+    headSha: string,
+    applyWhenDone: boolean,
+  ): void {
+    if (this.dryRun || !/^[0-9a-f]{40}$/.test(headSha)) return;
+    void this.reviewDispatcher
+      .ensureReviewed(
+        {
+          pr,
+          url: source,
+          cwd: t.worktree_path ?? t.project_path,
+          projectPath: t.project_path,
+          taskDir: t.task_dir,
+          headSha,
+        },
+        async (fresh) => {
+          if (applyWhenDone && !this.planStore.pausedFor(t.task_id)) {
+            await this.applyReview(t, source, pr, remote, headSha, fresh);
+          }
+        },
+      )
+      .catch(() => undefined);
+  }
+
   private async trackOpenPr(...args: OpenPrParams): Promise<boolean> {
     const [t, source, pr, remote, s, verdict] = args;
     this.planStore.recordDelivery({ name: "pr_open", task_id: t.task_id, pr: source, head_sha: s.headRefOid });
-    if (verdict === "pending" || this.planStore.pausedFor(t.task_id)) return false;
+    if (this.planStore.pausedFor(t.task_id)) return false;
+    const review = readReview(this.stateDir, pr, s.headRefOid);
+    if (!review) this.dispatchMissingReview(t, source, pr, remote, s.headRefOid, verdict !== "pending");
+    if (verdict === "pending") return false;
     const head = this.fixLoop.apply(t.task_id, { type: "head", head_sha: s.headRefOid });
     this.recordFix(t.task_id, head.action);
-    const review = readReview(this.stateDir, pr, s.headRefOid);
     if (review) await this.applyReview(t, source, pr, remote, s.headRefOid, review);
     return true;
   }
@@ -715,32 +682,12 @@ class ExtensionRuntime {
   }
 
   async checkIdle(): Promise<void> {
-    if (this.dryRun || this.idleChecking) return;
-    this.idleChecking = true;
+    if (this.dryRun) return;
     try {
       await this.checkIdleSurfaces();
     } catch {
       this.reportIdleFailure();
-    } finally {
-      this.idleChecking = false;
     }
-  }
-  startIdleWatch(): void {
-    if (this.dryRun || this.idleTimer) return;
-    this.idleTimer = setInterval(() => void this.checkIdle(), IDLE_CHECK_MS);
-    this.idleTimer.unref();
-  }
-  async startHook(): Promise<void> {
-    if (this.dryRun || this.hookHandle) return;
-    this.hookHandle = await startHook0(
-      this.hookToken,
-      async (taskId) => {
-        const event = await this.orch.noticeFor(taskId);
-        if (event) await this.announce(event);
-      },
-      Number(process.env.PI_ORCH_HOOK_PORT ?? 0),
-    );
-    this.orch.setHook(this.hookHandle.url, this.hookToken);
   }
   async startTask(input: DelegateInput): Promise<string> {
     const task = await this.orch.delegate(input);
@@ -767,13 +714,15 @@ class ExtensionRuntime {
       if (this.dryRun) return;
       const key = scopeKey(ctx.cwd);
       this.ownerDir = scopeOwnerDir(this.stateDir, key);
-      const own = acquireOwnership(this.ownerDir);
+      const runtime = parseRuntimeMode(process.env);
+      const own = acquireOwnership(this.ownerDir, runtime);
       this.owner = own.owner;
       this.ownerPid = own.holder?.pid;
       if (!this.owner) {
+        const holderRuntime = own.holder?.runtime ? `, runtime ${own.holder.runtime}` : "";
         emitEvent(this.eventSink, EVENT_POLICY["readonly-session"], {
           customType: "orch-event",
-          content: `Outra sessão do orquestrador (pid ${this.ownerPid}) já cuida deste projeto (${ctx.cwd}). Esta sessão está em modo somente leitura: consulta sim; não lança, não responde, não cancela e não avisa.`,
+          content: `Outra sessão do orquestrador (pid ${this.ownerPid}${holderRuntime}) já cuida deste projeto (${ctx.cwd}). Esta sessão está em modo somente leitura: consulta sim; não lança, não responde, não cancela e não avisa.`,
           display: true,
         });
         return;
@@ -787,39 +736,7 @@ class ExtensionRuntime {
       }
       this.orch.setScope(key, (projectPath) => ownsByRepo(projectPath, key, ctx.cwd));
       this.orch.adoptUnowned(legacyAdopter({ key, cwd: ctx.cwd, stateDir: this.stateDir }));
-      try {
-        const terminal = new Set(
-          this.orch
-            .owned()
-            .filter((t) => !isActive(t.status))
-            .map((t) => t.task_id),
-        );
-        const projects = [...new Set(this.orch.owned().map((t) => t.project_path))];
-        const leasesNow = (): OrphanLease[] =>
-          projects.flatMap((p) => orphanLeases(treehouseOps, p, terminal).map((l) => ({ ...l, project: basename(p) })));
-        const orphans = leasesNow();
-        if (orphans.length > 0) {
-          for (const o of orphans) {
-            try {
-              this.orch.release(o.holder);
-            } catch {}
-          }
-          const stillLeased = new Set(leasesNow().map((o) => o.path));
-          const released = orphans.filter((o) => !stillLeased.has(o.path));
-          const kept = orphans
-            .filter((o) => stillLeased.has(o.path))
-            .map((o) => ({ ...o, note: this.orch.get(o.holder).worktree_note ?? "motivo não registrado" }));
-          emitEvent(this.eventSink, EVENT_POLICY["orphan-worktrees"], {
-            customType: "orch-event",
-            content: orphanReleaseNoticeFor({ released, kept }),
-            display: true,
-          });
-        }
-      } catch {}
-      await this.checkIdle();
-      this.startIdleWatch();
-      await this.startHook();
-      this.startSweep();
+      await this.supervisor.start();
       const pane = process.env.HERDR_PANE_ID;
       if (pane) {
         // keep: só o pane próprio da sessão; nunca renomeia pane de worker ou de terceiros.
@@ -831,20 +748,12 @@ class ExtensionRuntime {
         );
         execFile("herdr", ["pane", "rename", pane, ORCHESTRATOR_PANE_LABEL], { timeout: 15_000 }, () => undefined);
       }
-      await this.orch.reconcile();
-      const pending = await this.orch.pendingNotices();
-      if (pending.length > 0) {
-        emitEvent(this.eventSink, EVENT_POLICY["pending-replay"], {
-          customType: "orch-event",
-          content: pending.map((e) => (e.kind === "ask" ? this.askTextFor(e) : modelMessageFor(e))).join("\n\n---\n\n"),
-          display: false,
-          details: { pending: pending.map((e) => e.task_id) },
-        });
-        for (const e of pending) this.orch.markEventDelivered(e);
-      }
+      await this.supervisor.catchUp();
     });
     this.pi.on("cache_warming_decision", () => cacheWarmingOverride());
     this.pi.on("tool_call", (event, ctx) => {
+      const toolReason = orchestratorToolGate(event.toolName, event.input as { command?: unknown });
+      if (toolReason) return { block: true, reason: toolReason };
       if (event.toolName !== "subagent") return undefined;
       const reason = oracleCallGate({ agent: event.input.agent, cwd: ctx.cwd });
       if (reason) return { block: true, reason };
@@ -858,12 +767,7 @@ class ExtensionRuntime {
       this.lifecycle.dispose();
       for (const left of this.notices.drain()) this.orch.reopenNotice(left.event.task_id);
       if (this.owner && !this.dryRun && this.ownerDir) releaseOwnership(this.ownerDir);
-      this.hookHandle?.close();
-      this.hookHandle = undefined;
-      if (this.sweepTimer) clearInterval(this.sweepTimer);
-      this.sweepTimer = undefined;
-      if (this.idleTimer) clearInterval(this.idleTimer);
-      this.idleTimer = undefined;
+      this.supervisor.stop();
       this.idleWatch.reset();
     });
     registerOrchestratorTools(this.pi, {
@@ -1057,54 +961,9 @@ class ExtensionRuntime {
   private scopeBranch(task: TaskRecord, item: PlanItem): string | null {
     return task.branch ?? item.delegate?.branch ?? null;
   }
-  private blockScopeReview(task: TaskRecord, planId: string, item: PlanItem, reason: string): void {
-    this.planStore.blocked(planId, item.id, reason);
-    emitEvent(this.eventSink, EVENT_POLICY["scope-blocked"], {
-      customType: "orch-event",
-      content: `Plano ${planId}, item ${item.id} (${item.title}): tarefa ${task.task_id} ${reason}. O plano não avança. Decida: corrigir, ajustar spec ou seguir manualmente.`,
-      display: true,
-    });
-  }
-  private async completeDoneWithoutPr(task: TaskRecord, planId: string, item: PlanItem): Promise<void> {
-    if (this.planStore.markTaskDone(task.task_id).length === 0) return;
-    const scopeLine = item.scope?.verdict === "aligned" ? ` Escopo conferido: ${item.scope.reason}.` : "";
-    emitEvent(this.eventSink, EVENT_POLICY["plan-transition"], {
-      customType: "orch-event",
-      content: `Plano ${planId}, item ${item.id}: tarefa ${task.task_id} concluída sem PR.${scopeLine} Lançando o próximo passo.`,
-      display: true,
-    });
-    await this.advancePlans();
-  }
-
   private reconcilePrTarget(url: string | null): NonNullable<ReturnType<typeof prFromUrl>> | null {
     if (!url) return null;
     return prFromUrl(url);
-  }
-  private async advanceDoneItem(
-    task: TaskRecord,
-    planId: string,
-    item: PlanItem,
-    url: string | null,
-  ): Promise<boolean> {
-    if (task.status !== "done" || url) return false;
-    await this.gateDoneWithoutPr(task, planId, item);
-    return true;
-  }
-  private async reconcileMergedItem(
-    task: TaskRecord,
-    planId: string,
-    item: PlanItem,
-    pr: NonNullable<ReturnType<typeof prFromUrl>>,
-  ): Promise<void> {
-    const state = await fetchPrStateAt(task.project_path, pr);
-    if (prVerdict(state) !== "merged") return;
-    if (this.planStore.markMerged(task.task_id).length === 0) return;
-    emitEvent(this.eventSink, EVENT_POLICY["plan-transition"], {
-      customType: "orch-event",
-      content: `Plano ${planId}, item ${item.id}: PR #${pr.number} mergeada (tarefa ${task.task_id}). Lançando o próximo passo.`,
-      display: true,
-    });
-    await this.advancePlans();
   }
 
   private async sendReviewFindings(

@@ -34,7 +34,11 @@ export function integrationFixText(prUrl: string, headSha: string, reasons: stri
 
 export function findingsText(prUrl: string, headSha: string, r: ReviewResult): string {
   const items = r.findings.map((f) => `- ${f.file}:${f.line} ${f.blocking ? "(bloqueante) " : ""}${f.cause}`);
-  const lines = items.length > 0 ? items : [`- ${r.reason ?? "o revisor reprovou o head sem achados detalhados"}`];
+  const unresolved = (r.prior_finding_resolutions ?? [])
+    .filter((p) => p.status !== "resolved")
+    .map((p) => `- [anterior ${p.status}] ${p.ref}: ${p.evidence}`);
+  const all = [...items, ...unresolved];
+  const lines = all.length > 0 ? all : [`- ${r.reason ?? "o revisor reprovou o head sem achados detalhados"}`];
   return [
     `O review reprovou o head ${headSha} da PR ${prUrl}. Corrija os achados abaixo, publique o novo head e encerre o turno.`,
     "O próximo review roda sozinho no novo head.",

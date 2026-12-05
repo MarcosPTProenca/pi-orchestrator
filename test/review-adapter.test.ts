@@ -100,6 +100,12 @@ test("aprovação válida com reviewed_sha igual ao head é aceita", () => {
   assert.equal(r.reason, null);
 });
 
+test("#344 saída com objetos {} antes e depois do veredito não corrompe parseReviewOutput", () => {
+  const raw = `Exemplo ignored({ x: 1 })\n${approveJson()}\nFim { y: 2 }`;
+  const r = parseReviewOutput(raw, { head_sha: HEAD, truncated: false }, "run-balanced");
+  assert.equal(r.verdict, "approve");
+});
+
 test("reviewed_sha diferente do head vira unverified, nunca approve", () => {
   const r = parseReviewOutput(approveJson(NEW_HEAD), { head_sha: HEAD, truncated: false }, "run-1");
   assert.equal(r.verdict, "unverified");

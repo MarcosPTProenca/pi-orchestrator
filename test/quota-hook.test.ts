@@ -6,21 +6,15 @@ import { fallbackReportFor, lastModelError } from "../src/worker/fallback.ts";
 import { startHook, postToHook } from "../src/shared/hook.ts";
 import { asPromise, makeHarness, orchestratorIn } from "./fakes.ts";
 
-const AVAIL = [
-  "claude-bridge/claude-haiku-5-5",
-  "openai-codex/gpt-6-luna",
-  "antigravity/gemini-4-hydrogen",
-  "kiro/auto",
-];
+const AVAIL = ["claude-bridge/claude-haiku-5-5", "openai-codex/gpt-6-luna", "kiro/auto"];
 const q = (provider: string, pct: number | null) => ({
   provider: provider === "claude" ? "claude:all_models" : provider === "codex" ? "codex:all_models" : provider,
   percentRemaining: pct,
   stale: false,
 });
 
-test("ordem padrão inclui Hydrogen; modelos mapeiam ao escopo de cota", () => {
-  assert.ok(DEFAULT_PRIORITY.includes("antigravity/gemini-4-hydrogen"));
-  assert.equal(quotaProviderOf("antigravity/gemini-4-hydrogen"), "agy:gemini");
+test("ordem padrão não inclui Antigravity; modelos mapeiam ao escopo de cota", () => {
+  assert.ok(!DEFAULT_PRIORITY.some((m) => m.startsWith("antigravity/")));
   assert.equal(quotaProviderOf("claude-bridge/claiku"), "claude:all_models");
   assert.equal(quotaProviderOf("openai-codex/gpt-6-luna"), "codex:all_models");
   assert.equal(quotaProviderOf("kiro/auto"), "kiro");
@@ -71,13 +65,6 @@ test("cota baixa de um provedor não impede usar outro provedor com folga", () =
     AVAIL,
   );
   assert.equal(r.model, "openai-codex/gpt-6-luna");
-});
-test("pedido explícito de Hydrogen respeita o mínimo de cota", () => {
-  assert.throws(
-    () => checkRequestedQuota("antigravity/gemini-4-hydrogen", [q("agy:gemini", 3)]),
-    /cota de agy:gemini esgotada/,
-  );
-  assert.doesNotThrow(() => checkRequestedQuota("antigravity/gemini-4-hydrogen", [q("agy:gemini", 40)]));
 });
 test("parseQuota usa escopos efetivos e marca stale", () => {
   const json = {

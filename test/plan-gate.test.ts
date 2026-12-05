@@ -10,7 +10,10 @@ import { loadWorker } from "./worker-harness.ts";
 
 type Block = { block?: boolean; reason?: string } | undefined;
 
-async function withWorkerTask(ticketJson: boolean, fn: (taskDir: string) => void | Promise<void>): Promise<void> {
+async function withWorkerTask(
+  ticketJson: boolean | "report",
+  fn: (taskDir: string) => void | Promise<void>,
+): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "gate-repo-"));
   mkdirSync(join(root, ".git"), { recursive: true });
   mkdirSync(join(root, "src"), { recursive: true });
@@ -31,7 +34,7 @@ async function withWorkerTask(ticketJson: boolean, fn: (taskDir: string) => void
           role: "impl",
           request: "Corrigir o bug X",
           objective: "Bug X corrigido",
-          mode: "direct-pr",
+          mode: ticketJson === "report" ? "report" : "direct-pr",
           acceptance: ["Teste de regressão do bug X passa", "npm test verde"],
         },
         {
@@ -87,6 +90,7 @@ function planFor(taskDir: string): ImplementationPlan {
     ],
     expected_tests: ["regressão no limite"],
     risks: [],
+    replan_if: ["Se src/a.ts exigir migração incompatível ou nova dependência externa"],
     deviations: [],
     blockers: [],
   };
@@ -152,4 +156,20 @@ test("ticket malformado vira BLOCKED e bloqueia a edição", () =>
     start(w);
     assert.equal(phaseOf(taskDir), "BLOCKED");
     assert.equal((w.handlers.tool_call(edit()) as Block)?.block, true);
+  }));
+
+test("tarefa em modo report não exige plano: sem protocolo de plano e sem bloqueio", () =>
+  withWorkerTask("report", (taskDir) => {
+    const w = loadWorker();
+    const out = start(w) as { systemPrompt: string };
+    assert.doesNotMatch(out.systemPrompt, /orch_submit_plan/, "o prompt não manda registrar plano");
+    assert.equal(phaseOf(taskDir), "PLAN_READY", "somente leitura já nasce liberada");
+    assert.equal(w.handlers.tool_call(edit("write")), undefined);
+  }));
+
+test("tarefa que edita continua exigindo plano (regressão)", () =>
+  withWorkerTask(true, () => {
+    const w = loadWorker();
+    const out = start(w) as { systemPrompt: string };
+    assert.match(out.systemPrompt, /orch_submit_plan/);
   }));

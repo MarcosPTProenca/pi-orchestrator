@@ -250,3 +250,18 @@ test("superfícies ociosas: cada sessão só vê as candidatas do próprio escop
     ["t-b"],
   );
 });
+
+test("tarefa de sessão morta pode ser cancelada, fechada e liberada; a de sessão viva continua protegida", async () => {
+  const live = new Set(["VIVA"]);
+  const h = makeHarness({ extra: { scopeHasLiveOwner: (key: string) => live.has(key) } });
+  new Store(join(h.stateDir, "state.json")).mutate((s) => {
+    s.tasks["t-morta"] = task({ task_id: "t-morta", owner_key: "MORTA", status: "blocked" });
+    s.tasks["t-viva"] = task({ task_id: "t-viva", owner_key: "VIVA", status: "blocked" });
+  });
+  h.orch.setScope("A");
+  await assert.rejects(h.orch.cancel("t-viva"), /outra sessão do orquestrador/);
+  assert.equal((await h.orch.cancel("t-morta")).status, "cancelled");
+  assert.equal((await h.orch.closeOutcome("t-morta")).task.task_id, "t-morta");
+  assert.equal(h.orch.release("t-morta").task_id, "t-morta");
+  await assert.rejects(h.orch.send("t-morta", "oi"), /outra sessão do orquestrador/);
+});

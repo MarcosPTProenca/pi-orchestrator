@@ -10,12 +10,16 @@ export const TICKET_FILE = "ticket.json";
 export const PLAN_FILE = "implementation-plan.json";
 const PLAN_MD_FILE = "implementation-plan.md";
 export const PHASE_FILE = "plan-phase.json";
+export const PLAN_REVISIONS_FILE = "plan-revisions.json";
 const PREFLIGHT_FILE = "preflight.json";
+const DEFAULT_MAX_REPLANS = 2;
 
 const KINDS = ["bug", "feature", "change"] as const;
-const PHASES = ["TICKET_VALIDATED", "PREFLIGHT", "PLAN_READY", "BLOCKED"] as const;
+const PHASES = ["TICKET_VALIDATED", "PREFLIGHT", "PLAN_READY", "PLAN_REVIEW", "BLOCKED"] as const;
 const MAX_STEPS = 12;
 const MAX_PLAN_CHARS = 20000;
+const VAGUE_REPLAN_RE =
+  /^(se\s+algo\s+der\s+errado|se\s+necess[aá]rio|se\s+precisar|if\s+needed|anything\s+fails|n\/?a)$/i;
 const VAGUE_CHECKS = new Set([
   "testar tudo",
   "test everything",
@@ -61,6 +65,7 @@ export interface ImplementationPlan {
   criteria: { id: string; covered_by: string[]; evidence: string }[];
   expected_tests: string[];
   risks: string[];
+  replan_if?: string[];
   deviations: string[];
   blockers: string[];
 }
@@ -100,6 +105,7 @@ export const IMPLEMENTATION_PLAN_SCHEMA = {
     criteria: objectArray({ id: { type: "string" }, covered_by: stringArray, evidence: { type: "string" } }),
     expected_tests: stringArray,
     risks: stringArray,
+    replan_if: stringArray,
     deviations: stringArray,
     blockers: stringArray,
   },
@@ -113,6 +119,7 @@ export const IMPLEMENTATION_PLAN_SCHEMA = {
     "test_seams",
     "steps",
     "criteria",
+    "replan_if",
   ],
   additionalProperties: false,
 } as const;
@@ -208,6 +215,7 @@ function shape(raw: unknown, errs: string[]): ImplementationPlan | null {
     })),
     expected_tests: strs("expected_tests"),
     risks: strs("risks"),
+    replan_if: strs("replan_if"),
     deviations: strs("deviations"),
     blockers: strs("blockers"),
   };
@@ -297,7 +305,21 @@ function criteriaErrors(p: ImplementationPlan, ticket: ExecutionTicket): string[
   return errors;
 }
 
-export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string): ValidationResult {
+function replanIfErrors(p: ImplementationPlan, allowLegacyV1: boolean): string[] {
+  if (allowLegacyV1) return [];
+  const clauses = p.replan_if ?? [];
+  if (clauses.length === 0) return ["replan_if vazio: informe 1–3 condições objetivas que invalidam o plano"];
+  return clauses
+    .filter((c) => c.length < 12 || VAGUE_REPLAN_RE.test(c))
+    .map((c) => `replan_if vago ("${c}"): informe sinal concreto com contrato, arquivo ou limite`);
+}
+
+export function validatePlan(
+  raw: unknown,
+  ticket: ExecutionTicket,
+  root: string,
+  opts: { allowLegacyV1?: boolean } = {},
+): ValidationResult {
   if (ticket.status !== "ready")
     return { ok: false, errors: ["ticket sem critérios verificáveis: plano não se aplica"] };
   const size = JSON.stringify(raw ?? null)?.length ?? 0;
@@ -317,6 +339,7 @@ export function validatePlan(raw: unknown, ticket: ExecutionTicket, root: string
     ...alternativeErrors(p),
     ...stepErrors(p, ticket),
     ...criteriaErrors(p, ticket),
+    ...replanIfErrors(p, opts.allowLegacyV1 === true),
   ];
   return errors.length > 0
     ? { ok: false, errors: errors.map((error) => `${error} — ajuste o campo indicado no plano e reenvie`) }
@@ -361,6 +384,9 @@ export function renderPlanMarkdown(p: ImplementationPlan): string {
     "",
     "## Riscos",
     bullets(p.risks),
+    "",
+    "## Re-plan If",
+    bullets(p.replan_if ?? []),
   ];
   return lines.join("\n");
 }
@@ -384,7 +410,7 @@ export function reusablePlan(taskDir: string, ticket: ExecutionTicket, root: str
   } catch {
     raw = undefined;
   }
-  const r = validatePlan(raw, ticket, root);
+  const r = validatePlan(raw, ticket, root, { allowLegacyV1: true });
   if (r.ok) return { reuse: true, plan: r.plan };
   renameSync(file, join(taskDir, `implementation-plan-invalid-${Date.now()}.json`));
   return { reuse: false, reason: r.errors.join("; ") };
@@ -405,7 +431,85 @@ export function writePhase(taskDir: string, state: PhaseState): void {
 
 export function editBlockReason(phase: Phase | null): string | null {
   if (phase === "PLAN_READY") return null;
+  if (phase === "PLAN_REVIEW")
+    return "Edição bloqueada na fase PLAN_REVIEW: aguardando decisão do orquestrador/usuário ou submissão de plano revisado com orch_submit_plan.";
   return `Edição bloqueada na fase ${phase ?? "sem fase"}: registre o plano com orch_submit_plan antes de editar (fase PLAN_READY).`;
+}
+
+export type RevisionStatus = "pending" | "approved" | "escalated";
+
+export interface PlanRevisionEntry {
+  id: string;
+  requested_at: string;
+  condition: string;
+  evidence: string[];
+  proposal: string;
+  scope_impact: boolean;
+  status: RevisionStatus;
+  resolved_at?: string | null;
+  decision_note?: string | null;
+}
+
+export function replanBudgetFrom(raw: string | undefined): number {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 0 ? n : DEFAULT_MAX_REPLANS;
+}
+
+export function validateReplanRequest(raw: Record<string, unknown>): {
+  condition: string;
+  evidence: string[];
+  proposal: string;
+  scope_impact: boolean;
+} {
+  const condition = txt(raw.condition);
+  if (condition.length < 8) throw new Error("condition inválida: descreva a condição de replan_if disparada");
+  const proposal = txt(raw.proposal);
+  if (proposal.length < 8) throw new Error("proposal inválida: descreva o ajuste proposto");
+  const ev = strsOf(raw.evidence);
+  if (ev.length === 0 || !ev.some((e) => /.+:\d+/.test(e)))
+    throw new Error("evidence exige ao menos uma referência arquivo:linha");
+  if (typeof raw.scope_impact !== "boolean") throw new Error("scope_impact precisa ser booleano");
+  return {
+    condition: maskSecrets(condition),
+    evidence: ev.map(maskSecrets),
+    proposal: maskSecrets(proposal),
+    scope_impact: raw.scope_impact,
+  };
+}
+
+export function readPlanRevisions(taskDir: string): PlanRevisionEntry[] {
+  const file = join(taskDir, PLAN_REVISIONS_FILE);
+  if (!existsSync(file)) return [];
+  try {
+    const data = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    return Array.isArray(data) ? (data as PlanRevisionEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function pendingPlanRevision(taskDir: string): PlanRevisionEntry | null {
+  return readPlanRevisions(taskDir).find((r) => r.status === "pending") ?? null;
+}
+
+export function appendPlanRevision(taskDir: string, entry: PlanRevisionEntry): PlanRevisionEntry[] {
+  const all = [...readPlanRevisions(taskDir), entry];
+  writeAtomic(join(taskDir, PLAN_REVISIONS_FILE), JSON.stringify(all, null, 2));
+  return all;
+}
+
+export function resolvePlanRevision(
+  taskDir: string,
+  revisionId: string,
+  status: Exclude<RevisionStatus, "pending">,
+  note: string,
+  at: string,
+): void {
+  const all = readPlanRevisions(taskDir);
+  const next = all.map((r) =>
+    r.id === revisionId ? { ...r, status, resolved_at: at, decision_note: maskSecrets(note) } : r,
+  );
+  writeAtomic(join(taskDir, PLAN_REVISIONS_FILE), JSON.stringify(next, null, 2));
 }
 
 export function writePreflight(taskDir: string, ticket: ExecutionTicket, root: string): void {

@@ -401,17 +401,21 @@ function toolOrchSend(ctx: OrchestratorToolContext) {
           description:
             "ID da pergunta operacional do aviso. Obrigatório quando há pergunta pendente do worker; a resposta sai do orquestrador, e repetir a mesma resposta é recusada.",
         },
+        action_id: {
+          type: "string",
+          description: "Chave opcional de idempotência para correlacionar ack durável no worker.",
+        },
       },
       required: ["task_id", "text"],
       additionalProperties: false,
     },
-    async execute(_id: string, params: { task_id: string; text: string; ask_id?: string }) {
+    async execute(_id: string, params: { task_id: string; text: string; ask_id?: string; action_id?: string }) {
       assertWritable();
       if (orch.get(params.task_id).status === "done") {
         const full = capError(orch.activeCount(), 1, maxActive);
         if (full) throw new Error(full);
       }
-      const task = await orch.send(params.task_id, params.text, params.ask_id);
+      const task = await orch.send(params.task_id, params.text, params.ask_id, params.action_id);
       return asText({ task_id: task.task_id, status: task.status, delivered_after: "turno atual do worker" });
     },
   };

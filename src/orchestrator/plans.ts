@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFile
 import { join, resolve } from "node:path";
 import { MAX_AUTO_RELAUNCH } from "../policy/failure.ts";
 import type { DeliveryEvent, DeliveryName } from "./delivery.ts";
+import { makeLaunchKey } from "../shared/outbox.ts";
 
 const RISK_LEVELS = ["L0", "L1", "L2", "L3"] as const;
 export interface PlanAuthorizationGrant {
@@ -20,8 +21,18 @@ interface PlanAuthorization extends PlanAuthorizationGrant {
   items_fingerprint: string;
 }
 
-export const ITEM_STATUSES = ["pending", "in_progress", "pr_open", "merged", "done", "blocked"] as const;
+export const ITEM_STATUSES = [
+  "pending",
+  "in_progress",
+  "pr_open",
+  "merged",
+  "done",
+  "blocked",
+  "blocked_by_dependency",
+] as const;
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
+type ItemStage =
+  "pending" | "reserved" | "in_progress" | "verified" | "reviewed" | "completed" | "blocked" | "blocked_by_dependency";
 
 const MODES = ["report", "direct-pr", "direct-push", "design"] as const;
 
@@ -57,9 +68,13 @@ export interface PlanItem {
   id: string;
   title: string;
   status: ItemStatus;
+  stage?: ItemStage;
   task_id: string | null;
+  launch_key?: string | null;
+  launch_attempt?: number;
   pr: string | null;
   depends_on: string[];
+  blocked_by?: string | null;
   delegate: PlanDelegate | null;
   error: string | null;
   delivery: ItemDelivery | null;
@@ -119,7 +134,7 @@ function itemsFingerprint(plan: Plan, authorization: PlanAuthorizationGrant): st
     .digest("hex");
 }
 
-function assertPlanAuthorization(plan: Plan): void {
+export function assertPlanAuthorization(plan: Plan): void {
   const auth = plan.authorization;
   if (!auth) return;
   if (auth.policy_version !== 1) throw new Error("authorization.policy_version não suportada");
@@ -175,9 +190,10 @@ export interface OwnedLaunch {
   role: string;
   project_path: string;
   created_at: string;
+  launch_key?: string | null;
 }
 
-// keep: só adota tarefa criada depois da reserva, com o mesmo papel e projeto; sem match, nada foi lançado (ou não há como provar) e o item não é relançado.
+// keep: com launch_key, reconcilia estritamente pela chave idempotente; legado sem launch_key usa heurística anterior.
 export function findOwnedLaunch(
   item: PlanItem,
   planId: string,
@@ -186,11 +202,16 @@ export function findOwnedLaunch(
 ): string | null {
   const spec = item.delegate;
   if (!spec) return null;
+  if (item.launch_key) {
+    const keyed = tasks.find((t) => !taken.has(t.task_id) && t.launch_key === item.launch_key);
+    return keyed?.task_id ?? null;
+  }
   const role = spec.role ?? `plano-${planId}`;
   const since = Date.parse(item.updated_at);
   const hit = tasks.find(
     (t) =>
       !taken.has(t.task_id) &&
+      !t.launch_key &&
       t.role === role &&
       resolve(t.project_path) === resolve(spec.project_path) &&
       Date.parse(t.created_at) >= since,
@@ -210,6 +231,28 @@ export function itemOwnedBy(item: PlanItem, owns: ProjectOwnership): boolean {
 
 export function planOwnedBy(plan: Plan, owns: ProjectOwnership): boolean {
   return plan.items.some((i) => itemOwnedBy(i, owns));
+}
+
+function inferStage(item: PlanItem): ItemStage {
+  if (item.status === "done" || item.status === "merged") return "completed";
+  if (item.status === "blocked") return "blocked";
+  if (item.status === "blocked_by_dependency") return "blocked_by_dependency";
+  if (item.scope?.verdict && item.scope.verdict !== "pending") return "reviewed";
+  if (item.scope?.verdict === "pending") return "verified";
+  if (item.status === "in_progress" || item.status === "pr_open") {
+    return item.task_id === null ? "reserved" : "in_progress";
+  }
+  return "pending";
+}
+
+function findRootBlocker(item: PlanItem, byId: ReadonlyMap<string, PlanItem>): string | null {
+  for (const depId of item.depends_on) {
+    const dep = byId.get(depId);
+    if (!dep) continue;
+    if (dep.status === "blocked") return dep.id;
+    if (dep.status === "blocked_by_dependency") return dep.blocked_by ?? dep.id;
+  }
+  return null;
 }
 
 function isComplete(plan: Plan): boolean {
@@ -397,9 +440,11 @@ export class PlanStore {
         id: ids[i],
         title: input.title,
         status: "pending",
+        stage: "pending",
         task_id: null,
         pr: null,
         depends_on: depends,
+        blocked_by: null,
         delegate: input.delegate ?? null,
         error: null,
         delivery: null,
@@ -418,6 +463,8 @@ export class PlanStore {
     const plan = JSON.parse(readFileSync(path, "utf8")) as Plan;
     for (const item of plan.items) {
       item.depends_on ??= [];
+      item.blocked_by ??= null;
+      item.stage ??= inferStage(item);
       item.delegate ??= null;
       item.error ??= null;
       item.delivery ??= null;
@@ -485,8 +532,14 @@ export class PlanStore {
       throw new Error(`task_id inválido: ${fields.task_id} (formato t-xxxxxxxx)`);
     if (fields.pr !== undefined && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(fields.pr))
       throw new Error(`pr inválida: ${fields.pr} (URL de PR do GitHub)`);
-    if (fields.status !== undefined) item.status = fields.status;
-    if (fields.task_id !== undefined) item.task_id = fields.task_id;
+    if (fields.status !== undefined) {
+      item.status = fields.status;
+      item.stage = inferStage(item);
+    }
+    if (fields.task_id !== undefined) {
+      item.task_id = fields.task_id;
+      if (item.status === "in_progress") item.stage = "in_progress";
+    }
     if (fields.pr !== undefined) item.pr = fields.pr;
     item.updated_at = this.now();
     this.write(plan);
@@ -499,7 +552,11 @@ export class PlanStore {
     if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
     if (item.status !== "pending" || item.delegate === null)
       throw new Error(`item ${itemId} não está disponível para reserva`);
+    const attempt = (item.launch_attempt ?? 0) + 1;
+    item.launch_attempt = attempt;
+    item.launch_key = makeLaunchKey(planId, itemId, attempt);
     item.status = "in_progress";
+    item.stage = "reserved";
     item.updated_at = this.now();
     this.write(plan);
     return item;
@@ -547,6 +604,7 @@ export class PlanStore {
     if (item.status !== "in_progress" || item.task_id === null)
       throw new Error(`item ${itemId} não está em execução com tarefa; não há o que revisar`);
     item.scope = { verdict: "pending", reason: null, requested_at: this.now() };
+    item.stage = "verified";
     item.updated_at = this.now();
     this.write(plan);
     return item;
@@ -570,6 +628,7 @@ export class PlanStore {
       const target = p.items.find((i) => i.id === item.id);
       if (!target) continue;
       target.scope = { verdict, reason, requested_at: item.scope.requested_at };
+      target.stage = "reviewed";
       target.updated_at = this.now();
       this.write(p);
       touched.push({ plan, item: item.id });
@@ -582,10 +641,39 @@ export class PlanStore {
     const item = plan.items.find((i) => i.id === itemId);
     if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
     item.status = "blocked";
+    item.stage = "blocked";
+    item.blocked_by = null;
     item.error = error;
     item.updated_at = this.now();
     this.write(plan);
     return item;
+  }
+
+  propagateBlocks(planId: string): { item: string; blocked_by: string | null }[] {
+    const plan = this.show(planId);
+    const byId = new Map(plan.items.map((i) => [i.id, i]));
+    const touched: { item: string; blocked_by: string | null }[] = [];
+    for (const item of plan.items) {
+      if (item.status !== "pending" && item.status !== "blocked_by_dependency") continue;
+      const blocker = findRootBlocker(item, byId);
+      if (blocker && (item.status !== "blocked_by_dependency" || item.blocked_by !== blocker)) {
+        item.status = "blocked_by_dependency";
+        item.stage = "blocked_by_dependency";
+        item.blocked_by = blocker;
+        item.error = `bloqueado por dependência ${blocker}`;
+        item.updated_at = this.now();
+        touched.push({ item: item.id, blocked_by: blocker });
+      } else if (!blocker && item.status === "blocked_by_dependency") {
+        item.status = "pending";
+        item.stage = "pending";
+        item.blocked_by = null;
+        item.error = null;
+        item.updated_at = this.now();
+        touched.push({ item: item.id, blocked_by: null });
+      }
+    }
+    if (touched.length > 0) this.write(plan);
+    return touched;
   }
 
   markTaskDone(taskId: string): { plan: string; item: string }[] {
@@ -606,6 +694,7 @@ export class PlanStore {
           const matches = item.task_id === taskId && (from === "*" ? item.status !== to : item.status === from);
           if (matches) {
             item.status = to;
+            item.stage = inferStage(item);
             item.updated_at = this.now();
             hit.push({ plan: planId, item: item.id });
           }

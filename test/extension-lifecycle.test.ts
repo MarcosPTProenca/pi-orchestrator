@@ -11,9 +11,9 @@ test("#300 após session_shutdown, callbacks em voo não chamam pi.sendMessage/a
     sendMessage: () => calls.push("send"),
     appendEntry: () => calls.push("append"),
   });
-  sink.sendMessage({ customType: "x", content: "a", display: true }, { triggerTurn: false });
+  sink.sendMessage({ customType: "x", content: "a", display: true }, { triggerTurn: false, deliverAs: "followUp" });
   lifecycle.dispose();
-  sink.sendMessage({ customType: "x", content: "b", display: true }, { triggerTurn: true });
+  sink.sendMessage({ customType: "x", content: "b", display: true }, { triggerTurn: true, deliverAs: "followUp" });
   sink.appendEntry("orch-ui", { content: "c" });
   assert.deepEqual(calls, ["send"]);
   assert.equal(lifecycle.isDisposed(), true);
@@ -29,7 +29,9 @@ test("#300 erro de contexto stale do pi é absorvido e não vira exceção não 
       throw STALE;
     },
   });
-  assert.doesNotThrow(() => sink.sendMessage({ customType: "x", content: "a", display: true }, { triggerTurn: true }));
+  assert.doesNotThrow(() =>
+    sink.sendMessage({ customType: "x", content: "a", display: true }, { triggerTurn: true, deliverAs: "followUp" }),
+  );
   assert.doesNotThrow(() => sink.appendEntry("orch-ui", { content: "a" }));
 });
 
@@ -42,7 +44,8 @@ test("#300 erros que não são de contexto stale continuam propagando", () => {
     appendEntry: () => undefined,
   });
   assert.throws(
-    () => sink.sendMessage({ customType: "x", content: "a", display: true }, { triggerTurn: false }),
+    () =>
+      sink.sendMessage({ customType: "x", content: "a", display: true }, { triggerTurn: false, deliverAs: "followUp" }),
     /falha real/,
   );
 });

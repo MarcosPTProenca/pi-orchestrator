@@ -4,7 +4,9 @@
     "evals/*.ts",
     "scripts/smoke-herdr.ts",
     "src/index.ts",
+    "src/durable-ext.ts",
     "src/worker-ext.ts",
+    "src/pr-review/reviewer-ext.ts",
     "scripts/check-staged-comments.mjs"
   ]
 }

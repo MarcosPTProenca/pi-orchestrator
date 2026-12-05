@@ -2,7 +2,7 @@ import { reviewVerdictJson } from "./review-fixtures.ts";
 import { asPromise } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import prReviewHook, { createReviewHook, prRefFromUrl, prUrlsFromCreate, reviewModels } from "../src/pr-review/hook.ts";
@@ -21,7 +21,7 @@ const CREATE = "gh pr create --title t --body b";
 const PUSH = "git push origin feat/x";
 
 // keep: fake do gh e do revisor; nenhum processo real e nenhuma rede.
-function setup(opts: { runner: (prompt: string) => string | Promise<string>; state?: string }) {
+function setup(opts: { runner: (prompt: string) => string | Promise<string>; state?: string; taskDir?: string }) {
   const state = { head: H1, state: opts.state ?? "OPEN" };
   const runs: string[] = [];
   const stateDir = mkdtempSync(join(tmpdir(), "prhook-"));
@@ -43,6 +43,7 @@ function setup(opts: { runner: (prompt: string) => string | Promise<string>; sta
       { toolName: "bash", input: { command }, content: [{ type: "text", text: output }], isError: false },
       {
         cwd: "/tmp",
+        taskDir: opts.taskDir,
       },
     );
   return { hook, stateDir, state, runs, fire };
@@ -116,4 +117,34 @@ test("PR fechada não é revisada", async () => {
   const s = setup({ runner: () => verdictJson(H1), state: "CLOSED" });
   await s.fire(CREATE);
   assert.equal(s.runs.length, 0);
+});
+
+test("#344 hook hidrata critérios do ticket e histórico da rodada anterior em push subsequente", async () => {
+  const taskDir = mkdtempSync(join(tmpdir(), "prhook-ticket-"));
+  try {
+    writeFileSync(
+      join(taskDir, "ticket.json"),
+      JSON.stringify({
+        origin: { source: `https://github.com/${REPO}/issues/344` },
+        acceptance: [{ id: "AC-1", text: "criterio real hidratado" }],
+      }),
+    );
+    const s = setup({
+      taskDir,
+      runner: (prompt) =>
+        prompt.includes(H1)
+          ? reviewVerdictJson(H1, "request_changes", {
+              findings: [{ file: "src/bug.ts", line: 7, cause: "achar bug real", blocking: true }],
+            })
+          : verdictJson(H2),
+    });
+    await s.fire(CREATE);
+    s.state.head = H2;
+    await s.fire(PUSH, "");
+    assert.equal(s.runs.length, 2);
+    assert.match(s.runs[0], /AC-1: criterio real hidratado/);
+    assert.match(s.runs[1], /achar bug real/);
+  } finally {
+    rmSync(taskDir, { recursive: true, force: true });
+  }
 });

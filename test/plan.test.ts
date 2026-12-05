@@ -84,6 +84,7 @@ function bugPlan(t: ExecutionTicket, overrides: Partial<ImplementationPlan> = {}
     ],
     expected_tests: ["regressão no limite"],
     risks: [],
+    replan_if: ["Contrato público de src/a.ts mudar ou faltarem chamadores esperados"],
     deviations: [],
     blockers: [],
     ...overrides,
