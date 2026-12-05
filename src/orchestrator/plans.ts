@@ -238,14 +238,15 @@ function normalize(input: string | ItemInput, index: number): ItemInput {
 const ISSUE_URL =
   /^https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+$|^https:\/\/[^/]+\/[^/]+\/projects\/[^/]+\/issues\/[^/]+$|^https:\/\/[^/]+\/[^/]+\/browse\/[A-Z][A-Z0-9]*-\d+$/i;
 
-// keep: triagem de conjunto de issues exige a origem canônica de cada delegação; sem ela o plano não diz de qual issue veio o trabalho.
+// keep: com link de origem informado, valida URL canônica e critérios verificáveis; sem link, a spec em texto é aceita (#331).
 export function requireIssueSources(items: (string | ItemInput)[]): void {
   items.forEach((raw, i) => {
     if (typeof raw === "string" || !raw.delegate) return;
-    const src = raw.delegate.source;
-    if (typeof src !== "string" || !ISSUE_URL.test(src))
+    const src = raw.delegate.source?.trim();
+    if (!src) return;
+    if (!ISSUE_URL.test(src))
       throw new Error(
-        `item ${i + 1}: delegate.source obrigatório: URL canônica de issue do GitHub (/issues/N) ou Plane (/projects/<id>/issues/<id> ou /browse/<KEY>-<N>)`,
+        `item ${i + 1}: delegate.source inválido (${src}): URL canônica de issue do GitHub (/issues/N) ou Plane (/projects/<id>/issues/<id> ou /browse/<KEY>-<N>)`,
       );
     // keep: direct-pr gera ticket.json e o gate de contrato exige critérios; report segue sem eles (#255).
     const criteria = raw.delegate.acceptance;

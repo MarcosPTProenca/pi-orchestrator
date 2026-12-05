@@ -89,13 +89,10 @@ test("source malformada continua entrando no gate mesmo sem menção a issue", (
   assert.match(checkIssueDelegation(task, "exemplo/herdr") ?? "", /não é URL canônica/);
 });
 
-test("pedido de seleção sem issue é recusado com o motivo de seleção não resolvida", () => {
-  const vague = implementation({ request: "Resolva as issues visuais.", source: undefined });
-  const msg = checkIssueDelegation(vague, "exemplo/herdr");
-  assert.ok(msg, "deve recusar");
-  assert.match(msg, /recusada antes do lançamento/);
-  assert.match(msg, /source ausente/);
-  assert.match(msg, /seleção não resolvido/);
+test("#331 sem source, a spec em texto é o escopo em direct-pr e direct-push", () => {
+  const noLink = implementation({ request: "Resolva as issues listadas na spec em texto.", source: undefined });
+  assert.equal(checkIssueDelegation(noLink, "exemplo/herdr"), null);
+  assert.equal(checkIssueDelegation({ ...noLink, mode: "direct-push", acceptance: undefined }, "exemplo/herdr"), null);
 });
 
 test("pedido 'identifique quais issues' com fonte #224 é recusado como seleção", () => {
