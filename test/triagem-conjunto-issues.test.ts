@@ -154,16 +154,21 @@ function plannedItems(n: number[], project: string) {
   }));
 }
 
-test("#239 integração: plano sem delegate.source de issue é recusado antes de gravar", async () => {
+test("#331 plano com spec em texto sem delegate.source é aceito; link malformado é recusado antes de gravar", async () => {
   const h = setup();
   try {
     const items = plannedItems([224], h.project);
     (items[0].delegate as { source?: string }).source = undefined;
+    await h.f.call("orch_plan", { action: "create", id: "sem-origem", title: "Sem origem", items });
+    assert.equal(existsSync(join(h.stateDir, "plans", "sem-origem.json")), true, "aceito sem link de issue");
+
+    const bad = plannedItems([224], h.project);
+    bad[0].delegate.source = "https://example.com/bad-issue";
     await assert.rejects(
-      h.f.call("orch_plan", { action: "create", id: "sem-origem", title: "Sem origem", items }),
-      /source/,
+      h.f.call("orch_plan", { action: "create", id: "origem-invalida", title: "Origem inválida", items: bad }),
+      /GitHub.*Plane/,
     );
-    assert.equal(existsSync(join(h.stateDir, "plans", "sem-origem.json")), false, "nada é gravado");
+    assert.equal(existsSync(join(h.stateDir, "plans", "origem-invalida.json")), false, "link inválido não é gravado");
   } finally {
     h.restore();
   }
@@ -293,22 +298,19 @@ test("orch_plan_create aceita spec + tickets + target e mantém origem e accepta
   }
 });
 
-test("orch_plan_create exige source da issue em ticket direct-pr", async () => {
+test("#331 orch_plan_create aceita ticket direct-pr sem source quando a spec está em texto", async () => {
   const h = setup();
   try {
     const ticketWithoutSource = { ...PLAN_TICKET, source: undefined };
-    await assert.rejects(
-      h.f.call("orch_plan", {
-        action: "create",
-        id: "sem-source",
-        title: "Plano ligado à spec",
-        spec: PLAN_SPEC,
-        tickets: [ticketWithoutSource],
-        target: PLAN_TARGET,
-      }),
-      /item 1: delegate.source obrigatório/,
-    );
-    assert.equal(existsSync(join(h.stateDir, "plans", "sem-source.json")), false);
+    await h.f.call("orch_plan", {
+      action: "create",
+      id: "sem-source",
+      title: "Plano ligado à spec",
+      spec: PLAN_SPEC,
+      tickets: [ticketWithoutSource],
+      target: PLAN_TARGET,
+    });
+    assert.equal(existsSync(join(h.stateDir, "plans", "sem-source.json")), true);
   } finally {
     h.restore();
   }
