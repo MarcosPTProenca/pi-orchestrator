@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { REVIEW_SCHEMA_VERSION, parseReviewOutput, type ReviewResult } from "./review.ts";
+import { SUPPORTED_REVIEW_SCHEMA_VERSIONS, parseReviewOutput, type ReviewResult } from "./review.ts";
 
 // keep: store fora do taskDir; limite aceito (VISION §1 e §3): mesmo usuário de SO, sem prova criptográfica; mitigado por ferramenta e gate de bash.
 export interface PrRef {
@@ -41,6 +41,16 @@ export function writeReviewResult(stateDir: string, pr: PrRef, result: ReviewRes
   renameSync(tmp, file);
 }
 
+function validStoredReview(file: string): ReviewResult | null {
+  try {
+    const r = JSON.parse(readFileSync(file, "utf8")) as ReviewResult;
+    if (!(SUPPORTED_REVIEW_SCHEMA_VERSIONS as readonly unknown[]).includes(r.schema_version)) return null;
+    return typeof r.reviewed_sha === "string" && SHA_RE.test(r.reviewed_sha) ? r : null;
+  } catch {
+    return null;
+  }
+}
+
 // keep: só devolve o veredito cujo head é exatamente o pedido; push novo invalida a aprovação anterior.
 export function readReview(stateDir: string, pr: PrRef, headSha: string): ReviewResult | null {
   let file: string;
@@ -50,11 +60,30 @@ export function readReview(stateDir: string, pr: PrRef, headSha: string): Review
     return null;
   }
   if (!existsSync(file)) return null;
+  const parsed = validStoredReview(file);
+  return parsed && parsed.reviewed_sha === headSha ? parsed : null;
+}
+
+export function listPriorReviews(stateDir: string, pr: PrRef, excludeHeadSha?: string, limit = 3): ReviewResult[] {
+  let dir: string;
   try {
-    const r = JSON.parse(readFileSync(file, "utf8")) as ReviewResult;
-    if (r.schema_version !== REVIEW_SCHEMA_VERSION) return null;
-    return r.reviewed_sha === headSha ? r : null;
+    dir = join(reviewFile(stateDir, pr, "0".repeat(40)), "..");
   } catch {
-    return null;
+    return [];
   }
+  if (!existsSync(dir)) return [];
+  const entries = readdirSync(dir)
+    .filter((name) => name.endsWith(".json") && name !== `${excludeHeadSha ?? ""}.json`)
+    .map((name) => {
+      const full = join(dir, name);
+      return { full, mtime: statSync(full).mtimeMs };
+    })
+    .sort((a, b) => b.mtime - a.mtime);
+  const out: ReviewResult[] = [];
+  for (const entry of entries) {
+    const r = validStoredReview(entry.full);
+    if (r) out.push(r);
+    if (out.length >= limit) break;
+  }
+  return out;
 }

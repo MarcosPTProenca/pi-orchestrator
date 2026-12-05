@@ -1,10 +1,13 @@
 import { execFile, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { READ_ONLY_TOOLS, ReviewCoordinator, type ReviewRequest, type ReviewRunInput } from "../shared/review.ts";
+import { READ_ONLY_TOOLS, ReviewCoordinator, type ReviewResult, type ReviewRunInput } from "../shared/review.ts";
 import { writeReviewResult, type PrRef } from "../shared/review-verdict.ts";
 import { defaultStateDir } from "../shared/store.ts";
+import { hydrateReviewRequest } from "./hydrate.ts";
 
 // keep: hook pr-review versionado, carregado por -e só no worker; dispara em PR aberta e atualizada, veredito fora do taskDir (limite em shared/review-verdict.ts).
 
@@ -49,44 +52,61 @@ export function prUrlsFromCreate(command: string, output: string): string[] {
   return [...new Set([...output.matchAll(PR_URL)].map((m) => m[0]))];
 }
 
+export interface ReviewTarget {
+  url: string;
+  cwd: string;
+  projectPath?: string;
+  taskDir?: string;
+}
+
+export async function executePrReview(
+  deps: ReviewHookDeps,
+  target: ReviewTarget,
+): Promise<{ headSha: string; result: ReviewResult } | null> {
+  const pr = prRefFromUrl(target.url);
+  const info = JSON.parse(
+    await deps.gh(["pr", "view", target.url, "--json", "state,headRefOid,baseRefOid,title,body"], target.cwd),
+  ) as { state: string; headRefOid: string; baseRefOid: string; title: string; body?: string };
+  if (info.state !== "OPEN") return null;
+  const diff = await deps.gh(["pr", "diff", target.url], target.cwd);
+  const req = hydrateReviewRequest({
+    pr,
+    prUrl: target.url,
+    prTitle: info.title,
+    prBody: info.body,
+    baseSha: info.baseRefOid,
+    headSha: info.headRefOid,
+    diff,
+    projectPath: target.projectPath ?? target.cwd,
+    taskDir: target.taskDir,
+    stateDir: deps.stateDir,
+  });
+  const models = reviewModels(process.env);
+  const coordinator = new ReviewCoordinator({
+    runner: (input) => deps.runner({ ...input, cwd: target.cwd, models }),
+    timeoutMs: REVIEW_TIMEOUT_MS,
+  });
+  const result = await coordinator.request(req);
+  writeReviewResult(deps.stateDir, pr, result);
+  deps.log?.("recorded", { url: target.url, head: info.headRefOid, verdict: result.verdict });
+  return { headSha: info.headRefOid, result };
+}
+
 export function createReviewHook(deps: ReviewHookDeps) {
   // keep: dedup por url@head; push novo tem SHA novo e reabre o review.
   const started = new Set<string>();
 
   async function reviewPr(url: string, cwd: string, taskDir: string | undefined): Promise<void> {
-    const pr = prRefFromUrl(url);
-    const info = JSON.parse(
-      await deps.gh(["pr", "view", url, "--json", "state,headRefOid,baseRefOid,title,body"], cwd),
-    ) as { state: string; headRefOid: string; baseRefOid: string; title: string };
+    const info = JSON.parse(await deps.gh(["pr", "view", url, "--json", "state,headRefOid"], cwd)) as {
+      state: string;
+      headRefOid: string;
+    };
     if (info.state !== "OPEN") return;
     const key = `${url}@${info.headRefOid}`;
     if (started.has(key)) return;
     started.add(key);
     try {
-      const diff = await deps.gh(["pr", "diff", url], cwd);
-      const brief =
-        taskDir && existsSync(join(taskDir, "brief.md")) ? readFileSync(join(taskDir, "brief.md"), "utf8") : "";
-      const req: ReviewRequest = {
-        repo: `${pr.owner}/${pr.name}`,
-        pr_url: url,
-        issue_url: "(não informado)",
-        implementation_plan: `Título da PR: ${info.title}\n\n${brief}`,
-        acceptance: [],
-        base_sha: info.baseRefOid,
-        head_sha: info.headRefOid,
-        diff,
-        ci_status: "(não consultado pelo hook)",
-        prior_reviews: [],
-        project_instructions: [],
-      };
-      const models = reviewModels(process.env);
-      const coordinator = new ReviewCoordinator({
-        runner: (input) => deps.runner({ ...input, cwd, models }),
-        timeoutMs: REVIEW_TIMEOUT_MS,
-      });
-      const result = await coordinator.request(req);
-      writeReviewResult(deps.stateDir, pr, result);
-      deps.log?.("recorded", { url, head: info.headRefOid, verdict: result.verdict });
+      await executePrReview(deps, { url, cwd, projectPath: cwd, taskDir });
     } catch (err) {
       started.delete(key);
       throw err;
@@ -117,31 +137,53 @@ export function createReviewHook(deps: ReviewHookDeps) {
   };
 }
 
-function ghRun(args: string[], cwd: string): Promise<string> {
-  return new Promise((resolve, reject) => {
+export function ghRun(args: string[], cwd: string): Promise<string> {
+  return new Promise((resolvePromise, reject) => {
     execFile("gh", args, { cwd, encoding: "utf8", timeout: GH_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 }, (err, out) =>
-      err ? reject(new Error(`gh ${args[0]} ${args[1] ?? ""} falhou: ${err.message}`)) : resolve(out),
+      err ? reject(new Error(`gh ${args[0]} ${args[1] ?? ""} falhou: ${err.message}`)) : resolvePromise(out),
     );
   });
+}
+
+const REVIEWER_EXT_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "reviewer-ext.ts");
+
+function headShaFromInput(input: ReviewRunInput): string {
+  if (input.head_sha) return input.head_sha;
+  return input.prompt.match(/^head_sha:\s*([0-9a-f]{40})$/m)?.[1] ?? "";
 }
 
 // keep: o prompt vai por stdin (pi -p lê stdin pipado) para não estourar o limite de argumento com diffs grandes.
 // keep: PI_ORCH_ROLE=reviewer e --no-extensions impedem que a sessão do revisor dispare outro review.
 function runPi(model: string, input: ReviewRunInput & { cwd: string }): Promise<string> {
-  return new Promise((resolve, reject) => {
+  const outDir = mkdtempSync(join(tmpdir(), "pi-review-out-"));
+  const outFile = join(outDir, "verdict.json");
+  return new Promise((resolvePromise, reject) => {
     const child = spawn(
       "pi",
       [
         "-p",
         "--no-session",
         "--no-extensions",
+        "--no-mcp",
         "--no-context-files",
+        "-e",
+        REVIEWER_EXT_PATH,
         "--tools",
-        READ_ONLY_TOOLS.join(","),
+        [...READ_ONLY_TOOLS, "orch_submit_review"].join(","),
         "--model",
         model,
       ],
-      { cwd: input.cwd, env: { ...process.env, PI_ORCH_ROLE: "reviewer" }, stdio: ["pipe", "pipe", "pipe"] },
+      {
+        cwd: input.cwd,
+        env: {
+          ...process.env,
+          PI_ORCH_ROLE: "reviewer",
+          PI_REVIEW_HEAD_SHA: headShaFromInput(input),
+          PI_REVIEW_DIFF_TRUNCATED: input.truncated ? "1" : "0",
+          PI_REVIEW_OUT_FILE: outFile,
+        },
+        stdio: ["pipe", "pipe", "pipe"],
+      },
     );
     let out = "";
     let errText = "";
@@ -150,18 +192,22 @@ function runPi(model: string, input: ReviewRunInput & { cwd: string }): Promise<
     child.stderr.on("data", (d: Buffer) => (errText += d.toString("utf8")));
     child.on("error", (err) => {
       clearTimeout(timer);
+      rmSync(outDir, { recursive: true, force: true });
       reject(err);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      if (code === 0 && out.trim() !== "") resolve(out);
+      const fromTool = existsSync(outFile) ? readFileSync(outFile, "utf8") : "";
+      rmSync(outDir, { recursive: true, force: true });
+      const payload = fromTool.trim() !== "" ? fromTool : out;
+      if (code === 0 && payload.trim() !== "") resolvePromise(payload);
       else reject(new Error(`${model} saiu com código ${code}: ${errText.slice(-300)}`));
     });
     child.stdin.end(input.prompt);
   });
 }
 
-async function runHeadlessReviewer(input: ReviewRunInput & { cwd: string; models: string[] }): Promise<string> {
+export async function runHeadlessReviewer(input: ReviewRunInput & { cwd: string; models: string[] }): Promise<string> {
   const failures: string[] = [];
   for (const model of input.models) {
     try {

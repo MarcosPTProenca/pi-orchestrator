@@ -42,6 +42,7 @@ import { Store, defaultStateDir } from "../shared/store.ts";
 import { deliveryFromFix, integrationRoute, repoPolicyFor, ticketFacts } from "./delivery.ts";
 import { findingsText, integrationFixText, reviewAssessment, reviewEvent } from "./review-verdict.ts";
 import { readReview } from "../shared/review-verdict.ts";
+import { ReviewDispatcher } from "../pr-review/dispatcher.ts";
 import type { ReviewResult } from "../shared/review.ts";
 import { ghMergeGithub } from "../shared/merge-gate-github.ts";
 import { IntegrationStore, requestIntegration } from "../shared/merge-gate.ts";
@@ -443,6 +444,7 @@ class ExtensionRuntime {
   private readonly planStore = new PlanStore(join(defaultStateDir(), "plans"));
   private readonly mergePolicies = new MergePolicyStore(join(defaultStateDir(), "merge-policy"));
   private readonly integrations = new IntegrationStore(join(defaultStateDir(), "integration"));
+  private readonly reviewDispatcher = new ReviewDispatcher({ stateDir: this.stateDir });
   private readonly reviewNoticed = new Set<string>();
   private readonly planRunner = new PlanDagRunner({
     planStore: this.planStore,
@@ -612,13 +614,43 @@ class ExtensionRuntime {
     await this.sendPrFix(t, source, pr, s, action.kind, action.red, label, fix);
   }
 
+  private dispatchMissingReview(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    remote: string,
+    headSha: string,
+    applyWhenDone: boolean,
+  ): void {
+    if (this.dryRun || !/^[0-9a-f]{40}$/.test(headSha)) return;
+    void this.reviewDispatcher
+      .ensureReviewed(
+        {
+          pr,
+          url: source,
+          cwd: t.worktree_path ?? t.project_path,
+          projectPath: t.project_path,
+          taskDir: t.task_dir,
+          headSha,
+        },
+        async (fresh) => {
+          if (applyWhenDone && !this.planStore.pausedFor(t.task_id)) {
+            await this.applyReview(t, source, pr, remote, headSha, fresh);
+          }
+        },
+      )
+      .catch(() => undefined);
+  }
+
   private async trackOpenPr(...args: OpenPrParams): Promise<boolean> {
     const [t, source, pr, remote, s, verdict] = args;
     this.planStore.recordDelivery({ name: "pr_open", task_id: t.task_id, pr: source, head_sha: s.headRefOid });
-    if (verdict === "pending" || this.planStore.pausedFor(t.task_id)) return false;
+    if (this.planStore.pausedFor(t.task_id)) return false;
+    const review = readReview(this.stateDir, pr, s.headRefOid);
+    if (!review) this.dispatchMissingReview(t, source, pr, remote, s.headRefOid, verdict !== "pending");
+    if (verdict === "pending") return false;
     const head = this.fixLoop.apply(t.task_id, { type: "head", head_sha: s.headRefOid });
     this.recordFix(t.task_id, head.action);
-    const review = readReview(this.stateDir, pr, s.headRefOid);
     if (review) await this.applyReview(t, source, pr, remote, s.headRefOid, review);
     return true;
   }
