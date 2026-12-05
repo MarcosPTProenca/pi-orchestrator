@@ -46,6 +46,7 @@ export interface ExecutionTicket {
   status: "ready" | "needs_clarification";
   clarification: string | null;
   acceptance: AcceptanceCriterion[];
+  replan_if?: string[];
   artifacts: { report_path: string };
   validation: ValidationPolicy;
 }
@@ -92,12 +93,28 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+function normalizeReplanIf(raw: unknown, applyMask = false): string[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) throw new Error("replan_if precisa ser lista de strings");
+  const out = raw.map((item, i) => {
+    if (typeof item !== "string" || item.trim() === "") throw new Error(`replan_if[${i}] vazio`);
+    return applyMask ? mask(item.trim()) : item.trim();
+  });
+  return out.length > 0 ? out : undefined;
+}
+
 export function toExecutionTicket(
-  input: IntakeInput & { acceptance?: string[]; allowed_tools?: string[]; auto_merge?: boolean },
+  input: IntakeInput & {
+    acceptance?: string[];
+    replan_if?: string[];
+    allowed_tools?: string[];
+    auto_merge?: boolean;
+  },
   ctx: TicketContext,
 ): ExecutionTicket {
   const pack = buildIntake(input);
   const criteria = criteriaFor(input.acceptance, pack);
+  const replanIf = normalizeReplanIf(input.replan_if, true);
   const ready = criteria !== null;
   const grant = GRANTS[pack.mode];
   const releases = input.allowed_tools ?? [];
@@ -128,6 +145,7 @@ export function toExecutionTicket(
     status: ready ? "ready" : "needs_clarification",
     clarification: ready ? null : `sem critérios de aceite verificáveis para o modo ${pack.mode}: informe acceptance`,
     acceptance: criteria ?? [],
+    ...(replanIf ? { replan_if: replanIf } : {}),
     artifacts: { report_path: ctx.report_path },
     validation: parseValidationPolicy(ctx.validation, pack.mode !== "direct-pr" && pack.mode !== "direct-push"),
   });
@@ -243,6 +261,7 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
     throw new Error("auto_merge precisa ser booleano");
   if (status !== "ready" && status !== "needs_clarification") throw new Error(`status inválido: ${status}`);
   const acceptance = parseAcceptance(o);
+  const replanIf = normalizeReplanIf(o.replan_if);
   const clarification = optText(o, "clarification");
   assertClarification(status, clarification, acceptance.length);
   const { grant, allowed } = grantsOf(o, mode, status, authority);
@@ -269,6 +288,7 @@ export function parseExecutionTicket(raw: unknown): ExecutionTicket {
     status,
     clarification,
     acceptance,
+    ...(replanIf ? { replan_if: replanIf } : {}),
     artifacts: { report_path: text(artifacts, "report_path") },
     validation: parseValidationPolicy(o.validation, mode !== "direct-pr" && mode !== "direct-push"),
   });

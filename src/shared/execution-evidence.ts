@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PublishState } from "./publish.ts";
+import type { PlanRevisionEntry } from "./plan.ts";
 
 export const EVIDENCE_FILE = "execution-evidence.json";
 const LOG_FILE = "evidence-log.json";
@@ -42,6 +43,7 @@ export interface EvidenceInput {
   seams: string[];
   steps: string[];
   deviations: string[];
+  plan_revisions?: PlanRevisionEntry[];
   base_sha: string | null;
   head_sha: string | null;
 }
@@ -59,6 +61,7 @@ export interface Evidence {
   tdd: { applicable: boolean; seams: TddRecord[] };
   commands: CommandRecord[];
   deviations: string[];
+  plan_revisions?: PlanRevisionEntry[];
   complete: boolean;
   missing: string[];
 }
@@ -140,6 +143,7 @@ export function buildEvidence(input: EvidenceInput): Evidence {
     tdd: { applicable: input.seams.length > 0, seams: tdd.seams },
     commands: input.log.commands,
     deviations: input.deviations,
+    ...(input.plan_revisions && input.plan_revisions.length > 0 ? { plan_revisions: input.plan_revisions } : {}),
     complete: missing.length === 0,
     missing,
   };

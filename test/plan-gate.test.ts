@@ -90,6 +90,7 @@ function planFor(taskDir: string): ImplementationPlan {
     ],
     expected_tests: ["regressão no limite"],
     risks: [],
+    replan_if: ["Se src/a.ts exigir migração incompatível ou nova dependência externa"],
     deviations: [],
     blockers: [],
   };

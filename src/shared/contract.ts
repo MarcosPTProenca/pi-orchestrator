@@ -88,6 +88,18 @@ export interface TaskRecord {
     send_error?: string | null;
     hint?: string | null;
   } | null;
+  // keep: hand-back PLAN_REVIEW (orch_request_replan); re-trava edição até decisão do orquestrador ou humano.
+  last_replan_id?: string | null;
+  pending_replan?: {
+    id: string;
+    condition: string;
+    evidence: string[];
+    proposal: string;
+    scope_impact: boolean;
+    notified: boolean;
+    delivered?: boolean;
+    send_error?: string | null;
+  } | null;
   // keep: orçamento do diálogo autônomo vive no registro da tarefa, não em ask.json (que o worker escreve); relançar herda o gasto.
   dialogue?: DialogueRecord | null;
   // keep: correlação pergunta–resposta; uma resposta com o mesmo ask_id não é enviada duas vezes.

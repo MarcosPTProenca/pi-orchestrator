@@ -6,6 +6,7 @@ export interface DelegateInput extends IntakeInput {
   // keep: perguntas operacionais que a tarefa pode gerar antes de o diálogo autônomo parar; omitido = PI_ORCH_DIALOGUE_BUDGET ou padrão.
   dialogue_budget?: number;
   acceptance?: string[];
+  replan_if?: string[];
   allowed_tools?: string[];
   auto_merge?: boolean;
   launch_key?: string;
@@ -22,8 +23,9 @@ export interface WatchEvent {
   artifacts: string[];
   error: string | null;
   correction?: string | null;
-  // keep: aviso de pergunta operacional do worker; a tarefa segue running e não entra no inbox de decisão.
-  kind?: "ask";
+  // keep: aviso de pergunta operacional ou hand-back PLAN_REVIEW do worker; não encerra a tarefa.
+  kind?: "ask" | "replan";
   ask_id?: string;
+  replan_id?: string;
   hint?: string | null;
 }

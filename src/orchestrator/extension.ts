@@ -92,6 +92,7 @@ import {
   modelMessageFor,
   orphanReleaseNoticeFor,
   projectLabel,
+  replanMessageFor,
   taskHeadline,
 } from "./messages.ts";
 
@@ -241,7 +242,7 @@ class ExtensionRuntime {
     onCatchUp: (pending) => {
       emitEvent(this.eventSink, EVENT_POLICY["pending-replay"], {
         customType: "orch-event",
-        content: pending.map((e) => (e.kind === "ask" ? this.askTextFor(e) : modelMessageFor(e))).join("\n\n---\n\n"),
+        content: pending.map((e) => this.eventTextFor(e)).join("\n\n---\n\n"),
         display: false,
         details: { pending: pending.map((e) => e.task_id) },
       });
@@ -275,7 +276,12 @@ class ExtensionRuntime {
     },
   );
   askTextFor(event: WatchEvent): string {
-    return askMessageFor(event);
+    return event.kind === "replan" ? replanMessageFor(event) : askMessageFor(event);
+  }
+  private eventTextFor(event: WatchEvent): string {
+    if (event.kind === "ask") return askMessageFor(event);
+    if (event.kind === "replan") return replanMessageFor(event);
+    return modelMessageFor(event);
   }
   async announce(event: WatchEvent): Promise<void> {
     if (this.askNotice(event)) return;
@@ -283,9 +289,10 @@ class ExtensionRuntime {
     this.notices.push({ key: `${event.task_id}:${event.status}`, text: modelMessageFor(event) + prLine, event });
   }
   askNotice(event: WatchEvent): boolean {
-    if (event.kind === "ask") {
+    if (event.kind === "ask" || event.kind === "replan") {
+      const id = event.ask_id ?? event.replan_id ?? event.question;
       this.notices.push({
-        key: `${event.task_id}:ask:${event.ask_id ?? event.question}`,
+        key: `${event.task_id}:${event.kind}:${id}`,
         text: this.askTextFor(event),
         event,
       });
