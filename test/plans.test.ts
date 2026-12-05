@@ -384,12 +384,24 @@ test("#118: órfã sem tarefa criada vira blocked e nunca volta a ser lançável
   assert.deepEqual(launchable(s.show("p")), []);
 });
 
-test("#118: órfã com tarefa do mesmo papel e projeto criada depois da reserva é adotada, e o plano segue", () => {
+test("#118/#340: órfã com mesma launch_key após reserva é adotada, e o plano segue", () => {
   const s = new PlanStore(mkdtempSync(join(tmpdir(), "plans-adota-")), () => at(T0));
   const plan = reservado(s);
   const owned = [
-    { task_id: "t-0a1b2c3d", role: "plano-p", project_path: "/repo/x", created_at: at(T0 + 5_000) },
-    { task_id: "t-11223344", role: "outro", project_path: "/repo/x", created_at: at(T0 + 6_000) },
+    {
+      task_id: "t-0a1b2c3d",
+      role: "plano-p",
+      project_path: "/repo/x",
+      created_at: at(T0 + 5_000),
+      launch_key: "p/1/1",
+    },
+    {
+      task_id: "t-11223344",
+      role: "outro",
+      project_path: "/repo/x",
+      created_at: at(T0 + 6_000),
+      launch_key: "p/2/1",
+    },
   ];
   const taskId = findOwnedLaunch(plan.items[0], "p", owned);
   assert.equal(taskId, "t-0a1b2c3d");
@@ -403,13 +415,19 @@ test("#118: órfã com tarefa do mesmo papel e projeto criada depois da reserva 
   assert.deepEqual(s.markMerged("t-0a1b2c3d"), [{ plan: "p", item: "1" }]);
 });
 
-test("#118: tarefa criada antes da reserva, ou de outro projeto, não é adotada", () => {
+test("#118 legado: item reservado sem launch_key usa papel, projeto e janela temporal", () => {
   const plan = reservado(fresh());
+  const legacyItem = { ...plan.items[0], launch_key: undefined };
   const antes = {
     task_id: "t-0a1b2c3d",
     role: "plano-p",
     project_path: "/repo/x",
     created_at: "2000-01-01T00:00:00.000Z",
+  };
+  const depois = {
+    ...antes,
+    task_id: "t-bbbbbbbb",
+    created_at: at(T0 + 5_000),
   };
   const outroProjeto = {
     ...antes,
@@ -417,12 +435,19 @@ test("#118: tarefa criada antes da reserva, ou de outro projeto, não é adotada
     project_path: "/repo/y",
     created_at: "2099-01-01T00:00:00.000Z",
   };
-  assert.equal(findOwnedLaunch(plan.items[0], "p", [antes, outroProjeto]), null);
+  assert.equal(findOwnedLaunch(legacyItem, "p", [antes, outroProjeto]), null);
+  assert.equal(findOwnedLaunch(legacyItem, "p", [antes, depois]), "t-bbbbbbbb");
 });
 
 test("#118: tarefa já atribuída a outro item do plano não é adotada pela órfã", () => {
   const plan = reservado(fresh());
-  const t = { task_id: "t-0a1b2c3d", role: "plano-p", project_path: "/repo/x", created_at: at(T0 + 5_000) };
+  const t = {
+    task_id: "t-0a1b2c3d",
+    role: "plano-p",
+    project_path: "/repo/x",
+    created_at: at(T0 + 5_000),
+    launch_key: "p/1/1",
+  };
   assert.equal(findOwnedLaunch(plan.items[0], "p", [t], new Set(["t-0a1b2c3d"])), null);
 });
 

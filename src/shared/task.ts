@@ -8,9 +8,12 @@ export interface DelegateInput extends IntakeInput {
   acceptance?: string[];
   allowed_tools?: string[];
   auto_merge?: boolean;
+  launch_key?: string;
+  action_id?: string;
 }
 
 export interface WatchEvent {
+  event_id?: string;
   task_id: string;
   project_id: string;
   status: TaskStatus;

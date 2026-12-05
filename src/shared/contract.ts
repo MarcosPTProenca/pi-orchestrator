@@ -49,6 +49,8 @@ export interface TaskRecord {
   task_id: string;
   project_id: string;
   project_path: string;
+  worktree_path?: string | null;
+  launch_key?: string | null;
   role: string;
   worker_id: string;
   workspace_id: string;

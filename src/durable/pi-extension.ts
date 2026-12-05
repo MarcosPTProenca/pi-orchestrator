@@ -1,0 +1,352 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import {
+  createRegistry,
+  defineExtension,
+  GenerationTask,
+  Harness,
+  hook,
+  ToolTask,
+  type HarnessSettings,
+  type SettledSubmissionRecord,
+  type Submission,
+} from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { Api, CacheRetention, Message, Model, Models, Tool } from "@earendil-works/pi-ai";
+import { defaultStateDir } from "../shared/store.ts";
+import { createNativeToolBridge, type BridgeRound } from "./native-tool-bridge.ts";
+import {
+  createNativeProviderStream,
+  nativeInputSubmission,
+  type NativeDurableRequest,
+  type NativeDurableResponse,
+} from "./native-provider.ts";
+import { createDurableReconciler } from "./reconcile.ts";
+
+const PROVIDER_ID = "pi-orch-durable";
+const MODEL_ID = "orchestrator";
+const DEFAULT_MODEL = "openai-codex/gpt-6-luna";
+const SQLITE_FILE = "conversation.sqlite";
+const CACHE_RETENTIONS = new Set<string>(["none", "short", "long"]);
+
+export function resolveCacheRetention(env: NodeJS.ProcessEnv, isTty: boolean): CacheRetention {
+  const configured = env.PI_ORCH_DURABLE_CACHE_RETENTION;
+  if (configured !== undefined) {
+    if (!CACHE_RETENTIONS.has(configured)) {
+      throw new Error(`PI_ORCH_DURABLE_CACHE_RETENTION inválido para cacheRetention: ${configured}`);
+    }
+    return configured as CacheRetention;
+  }
+  if (!isTty || env.PI_ORCH_DURABLE_PRINT === "1") return "none";
+  return "short";
+}
+
+export function resolveDurableStateDir(env: NodeJS.ProcessEnv): string {
+  const dir = env.PI_ORCH_DURABLE_STATE_DIR ?? join(defaultStateDir(), "durable");
+  if (!isAbsolute(dir)) throw new Error("PI_ORCH_DURABLE_STATE_DIR deve ser caminho absoluto");
+  const resolved = resolve(dir);
+  const piAgent = resolve(join(homedir(), ".pi", "agent"));
+  const rel = relative(piAgent, resolved);
+  if (rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`))) {
+    throw new Error("PI_ORCH_DURABLE_STATE_DIR não pode ficar dentro de ~/.pi/agent");
+  }
+  mkdirSync(resolved, { recursive: true, mode: 0o700 });
+  return resolved;
+}
+
+export interface DurableHostOptions {
+  dbPath: string;
+  models: Models;
+  modelRef: { provider: string; modelId: string };
+  cacheRetention: CacheRetention;
+  tools: readonly Tool[];
+  systemPrompt: string;
+  stateDir?: string;
+  retry?: HarnessSettings["retry"];
+}
+
+function configSignature(tools: readonly Tool[], systemPrompt: string): string {
+  const normalizedTools = tools.map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
+  return createHash("sha256")
+    .update(JSON.stringify({ tools: normalizedTools, systemPrompt }))
+    .digest("hex");
+}
+
+function toToolCallsResponse(round: BridgeRound): NativeDurableResponse {
+  return {
+    kind: "toolCalls",
+    toolCalls: round.toolCalls.map((call) => ({
+      type: "toolCall" as const,
+      id: call.id,
+      name: call.name,
+      arguments: call.arguments,
+    })),
+    ...(round.usage ? { usage: round.usage } : {}),
+  };
+}
+
+function extractAssistantAnswer(
+  messages: readonly Message[],
+  fallbackUsage: ReturnType<ReturnType<typeof createNativeToolBridge>["consumeLastUsage"]>,
+): NativeDurableResponse {
+  const answer = [...messages]
+    .reverse()
+    .find((m): m is Extract<Message, { role: "assistant" }> => m.role === "assistant");
+  const text = answer
+    ? answer.content
+        .filter((p) => p.type === "text")
+        .map((p) => p.text)
+        .join("")
+    : "";
+  const usage = fallbackUsage ?? answer?.usage;
+  return { kind: "text", text, ...(usage ? { usage } : {}) };
+}
+
+function settledError(settled: SettledSubmissionRecord): Error {
+  const rec = settled as { reason?: string; detail?: string };
+  const detail = [rec.reason, rec.detail].filter(Boolean).join(": ");
+  return new Error(`Durable submission ended ${settled.status}${detail ? `: ${detail}` : ""}`);
+}
+
+type TurnOutcome = { kind: "settled"; settled: SettledSubmissionRecord } | { kind: "round"; round: BridgeRound };
+
+async function raceSubmissionTurn(
+  sub: Submission,
+  bridge: ReturnType<typeof createNativeToolBridge>,
+  conversation: Awaited<ReturnType<Harness["root"]>>,
+  signal: AbortSignal | undefined,
+  onClearActive: () => void,
+): Promise<TurnOutcome> {
+  const raceAbort = new AbortController();
+  let abortInFlight: Promise<void> | undefined;
+  const settledPromise = sub.wait(BACKGROUND_CONTEXT);
+  const roundPromise = bridge.nextRound(raceAbort.signal);
+  settledPromise.catch(() => undefined);
+  roundPromise.catch(() => undefined);
+
+  const racers: Promise<TurnOutcome>[] = [
+    settledPromise.then(async (settled) => {
+      if (abortInFlight) await abortInFlight;
+      return { kind: "settled" as const, settled };
+    }),
+    roundPromise.then((round) => ({ kind: "round" as const, round })),
+  ];
+  let abortListener: (() => void) | undefined;
+  if (signal) {
+    racers.push(
+      new Promise<never>((_, reject) => {
+        abortListener = () => {
+          abortInFlight = Promise.all([
+            sub.abort(BACKGROUND_CONTEXT).catch(() => undefined),
+            conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined),
+          ]).then(() => {
+            bridge.cancelAll("Request aborted");
+            raceAbort.abort();
+            onClearActive();
+          });
+          void abortInFlight.finally(() => reject(new Error("Request aborted")));
+        };
+        signal.addEventListener("abort", abortListener, { once: true });
+      }),
+    );
+  }
+  try {
+    const winner = await Promise.race(racers);
+    if (winner.kind === "settled") raceAbort.abort();
+    return winner;
+  } finally {
+    if (signal && abortListener) signal.removeEventListener("abort", abortListener);
+  }
+}
+
+export async function openDurableHost(opts: DurableHostOptions) {
+  const storage = await openNodeSqliteStorage(opts.dbPath);
+  const registry = createRegistry();
+  const bridge = createNativeToolBridge(opts.tools, {
+    reconcileInterruptedUnsafe: createDurableReconciler(opts.stateDir),
+  });
+  const ext = defineExtension({
+    name: "pi-native-tools",
+    tools: bridge.tools,
+    hooks: [
+      hook(GenerationTask, {
+        afterResponse: (message) => {
+          bridge.onModelResponse(message);
+        },
+      }),
+      hook(ToolTask, {
+        afterTool: (call, result) => bridge.onAfterTool(call, result),
+      }),
+    ],
+  });
+  registry.install(ext);
+  const harness = await Harness.open(
+    storage,
+    {
+      models: opts.models,
+      registry,
+      settings: () => ({
+        stream: { cacheRetention: opts.cacheRetention },
+        ...(opts.retry ? { retry: opts.retry } : {}),
+      }),
+    },
+    BACKGROUND_CONTEXT,
+  );
+  const conversation = await harness.root(BACKGROUND_CONTEXT, {
+    agent: { model: opts.modelRef, instructions: opts.systemPrompt },
+  });
+
+  let configureCount = 1;
+  let lastSig = configSignature(opts.tools, opts.systemPrompt);
+  let lastPrompt = opts.systemPrompt;
+  let activeSubmission: Submission | undefined;
+  let recoveredAnswer: string | undefined;
+
+  const awaitTurn = async (sub: Submission, signal: AbortSignal | undefined): Promise<NativeDurableResponse> => {
+    if (signal?.aborted) {
+      bridge.cancelAll("Request aborted");
+      await sub.abort(BACKGROUND_CONTEXT).catch(() => undefined);
+      await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined);
+      activeSubmission = undefined;
+      throw new Error("Request aborted");
+    }
+    const winner = await raceSubmissionTurn(sub, bridge, conversation, signal, () => {
+      activeSubmission = undefined;
+    });
+    if (winner.kind === "round") {
+      activeSubmission = sub;
+      return toToolCallsResponse(winner.round);
+    }
+    activeSubmission = undefined;
+    if (winner.settled.status !== "done") throw settledError(winner.settled);
+    const view = await conversation.context(BACKGROUND_CONTEXT);
+    return extractAssistantAnswer(view.messages, bridge.consumeLastUsage());
+  };
+
+  const inspection = await harness.inspect(BACKGROUND_CONTEXT);
+  if (inspection.submissions.length > 0 || inspection.tasks.length > 0) {
+    const firstId = inspection.submissions[0]?.id;
+    const pendingSub = firstId !== undefined ? await harness.submission(firstId, BACKGROUND_CONTEXT) : undefined;
+    harness.resume();
+    if (pendingSub) {
+      try {
+        const res = await awaitTurn(pendingSub, undefined);
+        if (res.kind === "text") recoveredAnswer = res.text;
+      } catch {
+        activeSubmission = undefined;
+      }
+    } else {
+      await harness.waitForIdle(BACKGROUND_CONTEXT);
+    }
+  }
+
+  const ensureConfigured = async (tools: readonly Tool[], prompt: string): Promise<void> => {
+    const nextSig = configSignature(tools, prompt);
+    if (nextSig === lastSig) return;
+    bridge.setTools(tools);
+    if (prompt !== lastPrompt) {
+      await conversation.configure({ instructions: prompt }, BACKGROUND_CONTEXT);
+      lastPrompt = prompt;
+    }
+    lastSig = nextSig;
+    configureCount += 1;
+  };
+
+  return {
+    harness,
+    conversation,
+    bridge,
+    get configureCount(): number {
+      return configureCount;
+    },
+    get recoveredAnswer(): string | undefined {
+      return recoveredAnswer;
+    },
+    ensureConfigured,
+    runRequest: async (request: NativeDurableRequest): Promise<NativeDurableResponse> => {
+      await ensureConfigured(request.tools, request.systemPrompt);
+      if (request.kind === "toolResults") {
+        for (const tr of request.toolResults) {
+          if (!bridge.resolve(tr.toolCallId, tr.content, tr.isError)) {
+            bridge.cancelAll(`Missing bridge call for ${tr.toolCallId}`);
+            throw new Error(`Unexpected native toolResult for unknown durable call: ${tr.toolCallId}`);
+          }
+        }
+        if (!activeSubmission) throw new Error("No active durable submission for toolResults");
+        return awaitTurn(activeSubmission, request.signal);
+      }
+      if (request.signal?.aborted) throw new Error("Request aborted");
+      const sub = await conversation.submit(nativeInputSubmission(request), BACKGROUND_CONTEXT);
+      activeSubmission = sub;
+      return awaitTurn(sub, request.signal);
+    },
+    close: () => harness.close(BACKGROUND_CONTEXT),
+  };
+}
+
+function parseModelRef(selected: string): { provider: string; modelId: string } {
+  const slash = selected.indexOf("/");
+  if (slash <= 0 || slash === selected.length - 1) {
+    throw new Error(`PI_ORCH_DURABLE_MODEL inválido (esperado provider/modelId): ${selected}`);
+  }
+  return { provider: selected.slice(0, slash), modelId: selected.slice(slash + 1) };
+}
+
+export default function piDurableNativeChat(pi: ExtensionAPI): void {
+  let modelsPromise: Promise<ModelRuntime> | undefined;
+  const hosts = new Map<string, Promise<Awaited<ReturnType<typeof openDurableHost>>>>();
+  const run = createNativeProviderStream(async (request) => {
+    const dir = join(
+      resolveDurableStateDir(process.env),
+      createHash("sha256").update(request.sessionId).digest("hex").slice(0, 24),
+    );
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    modelsPromise ??= ModelRuntime.create({ refreshOnCreate: false });
+    const models = await modelsPromise;
+    const modelRef = parseModelRef(process.env.PI_ORCH_DURABLE_MODEL ?? DEFAULT_MODEL);
+    let hostPromise = hosts.get(request.sessionId);
+    if (!hostPromise) {
+      hostPromise = openDurableHost({
+        dbPath: join(dir, SQLITE_FILE),
+        models,
+        modelRef,
+        cacheRetention: resolveCacheRetention(process.env, Boolean(process.stdin.isTTY)),
+        tools: request.tools,
+        systemPrompt: request.systemPrompt,
+        stateDir: process.env.PI_ORCH_STATE_DIR,
+      });
+      hosts.set(request.sessionId, hostPromise);
+    }
+    const host = await hostPromise;
+    return host.runRequest(request);
+  });
+  const model: Model<Api> = {
+    id: MODEL_ID,
+    name: "Orchestrator via Pi Durable",
+    api: "openai-completions",
+    provider: PROVIDER_ID,
+    baseUrl: "http://127.0.0.1/durable-provider-unused",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: 16_384,
+    reasoning: false,
+  };
+  pi.registerProvider(PROVIDER_ID, {
+    api: "openai-completions",
+    baseUrl: model.baseUrl,
+    apiKey: "unused",
+    models: [model],
+    streamSimple: run,
+  });
+  pi.on("session_shutdown", async () => {
+    for (const h of hosts.values()) await (await h.catch(() => undefined))?.close();
+    hosts.clear();
+    await (await modelsPromise?.catch(() => undefined))?.settleCredentialWrites();
+  });
+}

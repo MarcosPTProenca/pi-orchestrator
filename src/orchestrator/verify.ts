@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { prFromUrl } from "../shared/prs.ts";
 import { readPublishState } from "../shared/publish.ts";
 
@@ -13,6 +13,7 @@ export interface VerifyEnv {
   prCheck(url: string): Promise<{ ok: boolean; line: string }>;
   remoteBranchCheck?(branch: string, sha: string): Promise<{ ok: boolean; line: string }>;
   pathExists(path: string): boolean;
+  artifactRoot?: string;
   taskDir?: string;
 }
 
@@ -155,10 +156,33 @@ async function judgeDirectPush(env: VerifyEnv): Promise<Verification> {
   return { verdict: remote.ok ? "approved" : "rejected", reason: remote.line };
 }
 
+function resolveArtifactPath(artifact: string, root: string | undefined): { path: string } | { error: Verification } {
+  if (isAbsolute(artifact)) return { path: artifact };
+  if (!root || !isAbsolute(root)) {
+    return {
+      error: {
+        verdict: "unverified",
+        reason: `raiz da worktree indisponível para verificar artefato relativo: ${artifact}`,
+      },
+    };
+  }
+  const path = resolve(root, artifact);
+  const fromRoot = relative(root, path);
+  if (fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
+    return { error: { verdict: "rejected", reason: `artefato fora da worktree: ${artifact}` } };
+  }
+  return { path };
+}
+
 function judgeReport(artifacts: string[], env: VerifyEnv): Verification {
-  const files = artifacts.filter((a) => a.startsWith("/"));
-  if (files.length === 0) return { verdict: "not_applicable", reason: "sem arquivo de artefato para conferir" };
-  const gone = files.filter((f) => !env.pathExists(f));
+  if (artifacts.length === 0) return { verdict: "not_applicable", reason: "sem arquivo de artefato para conferir" };
+  const files: { artifact: string; path: string }[] = [];
+  for (const artifact of artifacts) {
+    const resolved = resolveArtifactPath(artifact, env.artifactRoot);
+    if ("error" in resolved) return resolved.error;
+    files.push({ artifact, path: resolved.path });
+  }
+  const gone = files.filter((file) => !env.pathExists(file.path)).map((file) => file.artifact);
   if (gone.length > 0) return { verdict: "rejected", reason: `artefato inexistente: ${gone.join(", ")}` };
   return { verdict: "approved", reason: "artefatos existem" };
 }

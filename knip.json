@@ -4,6 +4,7 @@
     "evals/*.ts",
     "scripts/smoke-herdr.ts",
     "src/index.ts",
+    "src/durable-ext.ts",
     "src/worker-ext.ts",
     "scripts/check-staged-comments.mjs"
   ]

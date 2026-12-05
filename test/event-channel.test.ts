@@ -21,16 +21,16 @@ test("evento rotineiro sem ação possível fica só na tela: não entra no cont
   assert.deepEqual(calls, [{ method: "appendEntry", args: [UI_ENTRY, { content: "aviso" }] }]);
 });
 
-test("decisão entra no contexto e acorda a LLM", () => {
+test("decisão entra no contexto e é enfileirada após o turno atual", () => {
   const { sink, calls } = fakeSink();
   emitEvent(sink, EVENT_POLICY["worker-question"], msg);
-  assert.deepEqual(calls, [{ method: "sendMessage", args: [msg, { triggerTurn: true }] }]);
+  assert.deepEqual(calls, [{ method: "sendMessage", args: [msg, { triggerTurn: true, deliverAs: "followUp" }] }]);
 });
 
-test("conclusão entra no contexto e acorda a LLM para apresentar o resultado", () => {
+test("conclusão entra no contexto e é enfileirada após o turno atual", () => {
   const { sink, calls } = fakeSink();
   emitEvent(sink, EVENT_POLICY["worker-done"], msg);
-  assert.deepEqual(calls, [{ method: "sendMessage", args: [msg, { triggerTurn: true }] }]);
+  assert.deepEqual(calls, [{ method: "sendMessage", args: [msg, { triggerTurn: true, deliverAs: "followUp" }] }]);
 });
 
 test("30 ciclos de avisos sem ação possível: nenhum turno de LLM e nenhuma mensagem no contexto", () => {
@@ -75,7 +75,7 @@ test("tabela da política: todo tipo de evento tem canal explícito, e rotineiro
     const methods = calls.map((c) => c.method);
     if (expected === "tela") assert.deepEqual(methods, ["appendEntry"], kind);
     else assert.deepEqual(methods, ["sendMessage"], kind);
-    if (expected === "acorda") assert.deepEqual(calls[0]?.args[1], { triggerTurn: true }, kind);
+    if (expected === "acorda") assert.deepEqual(calls[0]?.args[1], { triggerTurn: true, deliverAs: "followUp" }, kind);
   }
 });
 

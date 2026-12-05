@@ -44,7 +44,7 @@ export const UI_ENTRY = "orch-ui";
 
 export type EventMessage = { customType: string; content: string; display: boolean; details?: unknown };
 export type EventSink = {
-  sendMessage(msg: EventMessage, opts: { triggerTurn: boolean }): void;
+  sendMessage(msg: EventMessage, opts: { triggerTurn: boolean; deliverAs: "followUp" }): void;
   appendEntry(customType: string, data: { content: string }): void;
 };
 
@@ -54,5 +54,5 @@ export function emitEvent(sink: EventSink, kind: EventKind, msg: EventMessage): 
     sink.appendEntry(UI_ENTRY, { content: msg.content });
     return;
   }
-  sink.sendMessage(msg, { triggerTurn: wakesLlm(kind) });
+  sink.sendMessage(msg, { triggerTurn: wakesLlm(kind), deliverAs: "followUp" });
 }
