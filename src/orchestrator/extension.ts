@@ -49,6 +49,7 @@ import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.
 import { PlanStore, type PlanItem } from "./plans.ts";
 import { PlanDagRunner } from "./plan-dag-runner.ts";
 import { missingVisionNotice, parseScopeVerdict, scopeReviewText } from "./scope.ts";
+import { git } from "../shared/git.ts";
 import { readVision } from "../shared/intake.ts";
 import { orchestratorToolGate } from "./bash-gate.ts";
 import { OrphanReaper } from "./orphan-reaper.ts";
@@ -311,9 +312,16 @@ class ExtensionRuntime {
       taskDir: task.task_dir,
       prCheck: (url) => this.checkVerificationPr(task, url),
       remoteBranchCheck: (branch, sha) => this.checkVerificationBranch(task, branch, sha),
+      worktreeHead: () => this.worktreeHeadOf(task),
       pathExists: (path) => existsSync(path),
       artifactRoot: task.worktree_path ?? task.project_path,
     };
+  }
+  private worktreeHeadOf(task: TaskRecord): { branch: string; sha: string } | null {
+    const root = task.worktree_path ?? task.project_path;
+    const branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    const sha = git(root, ["rev-parse", "HEAD"]);
+    return branch && branch !== "HEAD" && sha ? { branch, sha } : null;
   }
   private async checkVerificationPr(task: TaskRecord, url: string): Promise<{ ok: boolean; line: string }> {
     const pr = prFromUrl(url);

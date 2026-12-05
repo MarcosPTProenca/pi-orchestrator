@@ -246,3 +246,47 @@ test("report marca artefato relativo como não verificado sem raiz conhecida", a
 test("design não tem verificação determinística", async () => {
   assert.equal((await judgeDone("design", "done", [], env())).verdict, "not_applicable");
 });
+
+test("#343 direct-push sem ticket.json consulta worktreeHead e aprova branch já enviada sem exigir PR", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "verify-nopub-"));
+  try {
+    const okPush = await judgeDone("direct-push", "done", [], {
+      ...env({
+        worktreeHead: () => ({ branch: "feat/azure", sha: "deadbeef" }),
+        remoteBranchCheck: (branch, sha) =>
+          Promise.resolve({ ok: branch === "feat/azure" && sha === "deadbeef", line: "branch verificada" }),
+      }),
+      taskDir: dir,
+    });
+    assert.equal(okPush.verdict, "approved");
+
+    const badPush = await judgeDone("direct-push", "done", [], {
+      ...env({
+        worktreeHead: () => ({ branch: "feat/azure", sha: "deadbeef" }),
+        remoteBranchCheck: () => Promise.resolve({ ok: false, line: "não enviada ao remoto" }),
+      }),
+      taskDir: dir,
+    });
+    assert.equal(badPush.verdict, "rejected");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("#343 report ignora URLs externas em artifacts sem falso bloqueio", async () => {
+  const onlyUrl = await judgeDone(
+    "report",
+    "done",
+    ["https://dev.azure.com/org/proj/_workitems/edit/123"],
+    env({ pathExists: () => false }),
+  );
+  assert.equal(onlyUrl.verdict, "not_applicable");
+
+  const mixed = await judgeDone(
+    "report",
+    "done",
+    ["https://plane.example.com/p/1", "/tmp/report.md"],
+    env({ pathExists: () => true }),
+  );
+  assert.equal(mixed.verdict, "approved");
+});
