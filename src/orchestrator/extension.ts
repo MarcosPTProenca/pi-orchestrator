@@ -39,16 +39,17 @@ import { judgeDone, type VerifyEnv } from "./verify.ts";
 import { FixQueue } from "./queue.ts";
 import { ORCHESTRATOR_PANE_LABEL, orchestratorAgentName } from "../shared/label.ts";
 import { Store, defaultStateDir } from "../shared/store.ts";
-import { deliveryFromFix, integrationRoute, repoPolicyFor, ticketFacts } from "./delivery.ts";
+import { approvePrDelivery, deliveryFromFix, type IntegrationRoute } from "./delivery.ts";
 import { findingsText, integrationFixText, reviewAssessment, reviewEvent } from "./review-verdict.ts";
 import { readReview } from "../shared/review-verdict.ts";
 import { ReviewDispatcher } from "../pr-review/dispatcher.ts";
 import type { ReviewResult } from "../shared/review.ts";
 import { ghMergeGithub } from "../shared/merge-gate-github.ts";
-import { IntegrationStore, requestIntegration } from "../shared/merge-gate.ts";
+import { IntegrationStore } from "../shared/merge-gate.ts";
 import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.ts";
-import { PlanStore, type PlanItem } from "./plans.ts";
+import { PlanStore, type PlanItem, type ScopeBinding } from "./plans.ts";
 import { PlanDagRunner } from "./plan-dag-runner.ts";
+import type { DeliveryDocs, UiDeliveryResult } from "../shared/delivery-docs.ts";
 import { missingVisionNotice, parseScopeVerdict, scopeReviewText } from "./scope.ts";
 import { git } from "../shared/git.ts";
 import { readVision } from "../shared/intake.ts";
@@ -471,7 +472,8 @@ class ExtensionRuntime {
       this.prChecked.set(taskId, Date.now());
     },
     isPrMerged: async (task, pr) => prVerdict(await fetchPrStateAt(task.project_path, pr)) === "merged",
-    requestScopeReview: (task, planId, item) => this.requestScopeReview(task, planId, item),
+    requestScopeReview: (task, planId, item, binding, docs, uiGate) =>
+      this.requestScopeReview(task, planId, item, binding, docs, uiGate),
     visionNote: (projectPath) => this.visionNote(projectPath),
     onEvent: (kind, content) =>
       emitEvent(this.eventSink, EVENT_POLICY[kind], {
@@ -512,7 +514,7 @@ class ExtensionRuntime {
   }
   async recordScopeVerdict(taskId: string, raw: string): Promise<string> {
     const v = parseScopeVerdict(raw);
-    const touched = this.planStore.recordScope(taskId, v.verdict, v.reason);
+    const touched = this.planStore.recordScope(taskId, v.verdict, v.reason, v.remediation);
     if (touched.length === 0) throw new Error(`nenhum item aguarda revisão de escopo para a tarefa ${taskId}`);
     await this.reconcilePlans();
     return `Parecer de escopo registrado para ${taskId}: ${v.verdict}. ${v.reason}`;
@@ -525,28 +527,37 @@ class ExtensionRuntime {
     head: string,
     assessment: ReviewAssessment | null,
   ): Promise<void> {
-    const ticket = ticketFacts(t);
-    const result = await requestIntegration(
+    await approvePrDelivery(
       {
-        repo: `${pr.owner}/${pr.name}`,
-        number: pr.number,
-        expected_head_sha: head,
-        policy: repoPolicyFor(this.mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge, t.max_risk),
-        ticket,
-        review: { head_sha: head, approved: true, assessment },
+        task: t,
+        source,
+        pr,
+        head,
+        assessment,
+        policyStore: this.mergePolicies,
+        integrations: this.integrations,
+        planStore: this.planStore,
+        github: ghMergeGithub(remote, t.project_path),
+        reviewNoticed: this.reviewNoticed,
       },
-      { github: ghMergeGithub(remote, t.project_path), store: this.integrations },
+      {
+        requestScope: (planId, item, binding, docs, uiGate) =>
+          this.requestScopeReview(t, planId, item, binding, docs, uiGate),
+        onBlocked: (planId, item, reason) => {
+          this.planStore.blocked(planId, item.id, reason);
+          this.planStore.propagateBlocks(planId);
+          emitEvent(this.eventSink, EVENT_POLICY["scope-blocked"], {
+            customType: "orch-event",
+            content: `Plano ${planId}, item ${item.id} (${item.title}): entrega ${source} (${t.task_id}) ${reason}. O merge e o plano não avançam. Decida: corrigir, ajustar spec ou seguir manualmente.`,
+            display: true,
+          });
+        },
+        onMergeEligible: (taskId, headSha) =>
+          this.planStore.recordDelivery({ name: "merge_eligible", task_id: taskId, head_sha: headSha }),
+        askWorkerToFixMerge: (route) => this.askWorkerToFixMerge(t, source, pr, head, route),
+        emitReviewApproved: (route) => this.emitReviewApproved(t, source, pr, route),
+      },
     );
-    const route = integrationRoute(result);
-    if (route.kind === "merge_requested") {
-      this.planStore.recordDelivery({ name: "merge_eligible", task_id: t.task_id, head_sha: head });
-      return;
-    }
-    const key = `${t.task_id}@${head}`;
-    if (this.reviewNoticed.has(key)) return;
-    this.reviewNoticed.add(key);
-    if (await this.askWorkerToFixMerge(t, source, pr, head, route)) return;
-    if (route.kind === "ask_user") this.emitReviewApproved(t, source, pr, route);
   }
   async applyReview(
     t: TaskRecord,
@@ -928,8 +939,15 @@ class ExtensionRuntime {
     return Date.now() - (this.prChecked.get(task.task_id) ?? 0) < PR_CHECK_MS;
   }
 
-  private requestScopeReview(task: TaskRecord, planId: string, item: PlanItem): void {
-    this.planStore.requestScope(planId, item.id);
+  private requestScopeReview(
+    task: TaskRecord,
+    planId: string,
+    item: PlanItem,
+    binding?: ScopeBinding,
+    docs?: DeliveryDocs,
+    uiGate?: UiDeliveryResult,
+  ): void {
+    this.planStore.requestScope(planId, item.id, binding);
     emitEvent(this.eventSink, EVENT_POLICY["scope-review"], {
       customType: "orch-event",
       content: scopeReviewText({
@@ -944,7 +962,10 @@ class ExtensionRuntime {
         source: this.scopeSource(task, item),
         branch: this.scopeBranch(task, item),
         artifacts: task.artifacts,
-        vision: readVision(task.project_path),
+        vision: docs?.vision ?? readVision(task.project_path),
+        headSha: binding?.head_sha ?? null,
+        docs: docs ?? null,
+        uiGate: uiGate ?? null,
       }),
       display: true,
     });
@@ -1003,7 +1024,7 @@ class ExtensionRuntime {
     source: string,
     pr: { owner: string; name: string; number: number },
     head: string,
-    route: Exclude<ReturnType<typeof integrationRoute>, { kind: "merge_requested" }>,
+    route: Exclude<IntegrationRoute, { kind: "merge_requested" }>,
   ): Promise<boolean> {
     if (route.kind !== "ask_worker") return false;
     try {
@@ -1021,7 +1042,7 @@ class ExtensionRuntime {
     t: TaskRecord,
     source: string,
     pr: { owner: string; name: string; number: number },
-    route: Extract<ReturnType<typeof integrationRoute>, { kind: "ask_user" }>,
+    route: Extract<IntegrationRoute, { kind: "ask_user" }>,
   ): void {
     const why = route.reasons.join("; ");
     emitEvent(this.eventSink, EVENT_POLICY["review-approved"], {

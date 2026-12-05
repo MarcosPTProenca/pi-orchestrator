@@ -62,6 +62,18 @@ export interface ScopeReview {
   verdict: "pending" | ScopeVerdict;
   reason: string | null;
   requested_at: string;
+  task_id?: string | null;
+  artifact?: string | null;
+  head_sha?: string | null;
+  docs_fingerprint?: string | null;
+  remediation?: string | null;
+}
+
+export interface ScopeBinding {
+  task_id?: string | null;
+  artifact?: string | null;
+  head_sha?: string | null;
+  docs_fingerprint?: string | null;
 }
 
 export interface PlanItem {
@@ -596,38 +608,63 @@ export class PlanStore {
     return this.update(planId, itemId, { status: "in_progress", task_id: taskId });
   }
 
-  // keep: só item em execução com a tarefa dada entra na revisão; o avanço do plano depende do parecer gravado aqui.
-  requestScope(planId: string, itemId: string): PlanItem {
+  // keep: só item ativo (in_progress ou pr_open) com tarefa associada entra na revisão; o parecer vincula entrega e head (#309).
+  requestScope(planId: string, itemId: string, binding?: ScopeBinding): PlanItem {
     const plan = this.show(planId);
     const item = plan.items.find((i) => i.id === itemId);
     if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    if (item.status !== "in_progress" || item.task_id === null)
+    if ((item.status !== "in_progress" && item.status !== "pr_open") || item.task_id === null)
       throw new Error(`item ${itemId} não está em execução com tarefa; não há o que revisar`);
-    item.scope = { verdict: "pending", reason: null, requested_at: this.now() };
+    item.scope = {
+      verdict: "pending",
+      reason: null,
+      requested_at: this.now(),
+      ...(binding ? { task_id: binding.task_id ?? item.task_id } : {}),
+      ...(binding?.artifact !== undefined ? { artifact: binding.artifact } : {}),
+      ...(binding?.head_sha !== undefined ? { head_sha: binding.head_sha } : {}),
+      ...(binding?.docs_fingerprint !== undefined ? { docs_fingerprint: binding.docs_fingerprint } : {}),
+    };
     item.stage = "verified";
     item.updated_at = this.now();
     this.write(plan);
     return item;
   }
 
-  inProgressFor(taskId: string): { plan: string; item: PlanItem }[] {
+  planItemsForTask(taskId: string): { plan: string; item: PlanItem }[] {
     const hits: { plan: string; item: PlanItem }[] = [];
     for (const planId of this.list()) {
       for (const item of this.show(planId).items) {
-        if (item.task_id === taskId && item.status === "in_progress") hits.push({ plan: planId, item });
+        if (item.task_id === taskId && (item.status === "in_progress" || item.status === "pr_open")) {
+          hits.push({ plan: planId, item });
+        }
       }
     }
     return hits;
   }
 
-  recordScope(taskId: string, verdict: ScopeVerdict, reason: string): { plan: string; item: string }[] {
+  inProgressFor(taskId: string): { plan: string; item: PlanItem }[] {
+    return this.planItemsForTask(taskId).filter(({ item }) => item.status === "in_progress");
+  }
+
+  recordScope(
+    taskId: string,
+    verdict: ScopeVerdict,
+    reason: string,
+    remediation?: string | null,
+  ): { plan: string; item: string }[] {
     const touched: { plan: string; item: string }[] = [];
-    for (const { plan, item } of this.inProgressFor(taskId)) {
+    for (const { plan, item } of this.planItemsForTask(taskId)) {
       if (item.scope?.verdict !== "pending") continue;
       const p = this.show(plan);
       const target = p.items.find((i) => i.id === item.id);
       if (!target) continue;
-      target.scope = { verdict, reason, requested_at: item.scope.requested_at };
+      target.scope = {
+        ...item.scope,
+        verdict,
+        reason,
+        requested_at: item.scope.requested_at,
+        ...(remediation ? { remediation } : {}),
+      };
       target.stage = "reviewed";
       target.updated_at = this.now();
       this.write(p);
