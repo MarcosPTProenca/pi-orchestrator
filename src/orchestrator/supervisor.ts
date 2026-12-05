@@ -75,7 +75,7 @@ export class OrchestratorSupervisor {
 
   private async deliver(event: WatchEvent): Promise<void> {
     await this.opts.onNotice(event);
-    if (event.kind === "ask" || wakesLlm(statusKind(event.status))) {
+    if (event.kind === "ask" || event.kind === "replan" || wakesLlm(statusKind(event.status))) {
       this.counters.llmWakeups += 1;
     }
   }

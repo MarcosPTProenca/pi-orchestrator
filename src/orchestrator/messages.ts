@@ -78,6 +78,19 @@ export function askMessageFor(e: WatchEvent): string {
   return lines.join("\n");
 }
 
+export function replanMessageFor(e: WatchEvent): string {
+  const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)} [truncado]` : text);
+  const id = e.replan_id ?? "(sem id)";
+  return [
+    `[replanejamento PLAN_REVIEW] tarefa ${e.task_id} (${projectLabel(e.project_id)}) pediu revisão (${id}); edição re-travada.`,
+    `Condição: ${clip(e.question ?? "", 500)}`,
+    ...(e.result ? [`Evidências e proposta:\n${clip(e.result, 900)}`] : []),
+    "",
+    "1. Avalie em modo SOMENTE LEITURA (sem editar código). Mudança de produto, arquitetura ou escopo exige escalação ao usuário.",
+    `2. Se couber dentro do escopo aprovado: responda via orch_send(task_id="${e.task_id}", text=<orientação>) para liberar novo orch_submit_plan.`,
+  ].join("\n");
+}
+
 export function formatEvent(e: WatchEvent): string {
   const ref = `[${e.task_id.slice(-6)}] ${projectLabel(e.project_id)}`;
   switch (e.status) {

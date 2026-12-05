@@ -13,7 +13,14 @@ import {
   publicationConflict,
   repoFromRemote,
 } from "../shared/delegation-gate.ts";
-import { TICKET_FILE } from "../shared/plan.ts";
+import {
+  PLAN_REVISIONS_FILE,
+  pendingPlanRevision,
+  readPlanRevisions,
+  replanBudgetFrom,
+  resolvePlanRevision,
+  TICKET_FILE,
+} from "../shared/plan.ts";
 import { latestAsk } from "../shared/ask.ts";
 import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
 import { launchActionId, sendActionId, stableEventId, type OutboxEntry, type OutboxStatus } from "../shared/outbox.ts";
@@ -785,6 +792,18 @@ export class Orchestrator {
     return { ...base, event_id: stableEventId(base) };
   }
 
+  private toReplanEvent(t: TaskRecord, p: NonNullable<TaskRecord["pending_replan"]>): WatchEvent {
+    const ev = p.evidence.join(", ");
+    const base: WatchEvent = {
+      ...this.toEvent(t),
+      kind: "replan",
+      replan_id: p.id,
+      question: p.condition,
+      result: `Evidências: ${ev}\nProposta: ${p.proposal}`,
+    };
+    return { ...base, event_id: stableEventId(base) };
+  }
+
   private setTerminal(taskId: string, status: TaskStatus, error: string | null, diagnosis?: LostDiagnosis): WatchEvent {
     this.idleSince.delete(taskId);
     const t = this.update(taskId, (x) => {
@@ -801,6 +820,7 @@ export class Orchestrator {
   async refresh(taskId: string): Promise<WatchEvent | null> {
     this.syncUsage(taskId);
     this.collectAsk(taskId);
+    this.collectReplan(taskId);
     const t = this.get(taskId);
     if (t.status !== "cancelled" && t.status !== "planned" && this.collect(taskId))
       return this.toEvent(this.get(taskId));
@@ -1165,6 +1185,57 @@ export class Orchestrator {
     });
   }
 
+  private collectReplan(taskId: string): void {
+    const t = this.get(taskId);
+    if (t.status !== "running") return;
+    const rev = pendingPlanRevision(t.task_dir);
+    if (!rev || rev.id === t.last_replan_id) return;
+    const total = readPlanRevisions(t.task_dir).length;
+    const budget = replanBudgetFrom(process.env.PI_ORCH_MAX_REPLANS);
+    if (rev.scope_impact || total > budget) {
+      const reason = rev.scope_impact
+        ? `mudança de escopo solicitada em PLAN_REVIEW (${rev.condition})`
+        : `orçamento de replanejamentos excedido (${total}/${budget})`;
+      resolvePlanRevision(t.task_dir, rev.id, "escalated", reason, this.iso());
+      this.update(taskId, (x) => {
+        x.last_replan_id = rev.id;
+        x.pending_replan = null;
+        x.status = "blocked";
+        x.question = `Revisão de plano ${rev.id} escalada (${reason}). Evidência: ${rev.evidence.join(", ")}. Proposta: ${rev.proposal}. Registro: ${PLAN_REVISIONS_FILE}.`;
+        x.notified = false;
+        x.error = null;
+      });
+      this.record(t, {
+        from: "worker",
+        to: "orquestrador",
+        kind: "replan",
+        status: "escalada",
+        ref: rev.id,
+        text: rev.condition,
+      });
+      return;
+    }
+    this.update(taskId, (x) => {
+      x.last_replan_id = rev.id;
+      x.pending_replan = {
+        id: rev.id,
+        condition: rev.condition,
+        evidence: rev.evidence,
+        proposal: rev.proposal,
+        scope_impact: rev.scope_impact,
+        notified: false,
+      };
+    });
+    this.record(t, {
+      from: "worker",
+      to: "orquestrador",
+      kind: "replan",
+      status: "registrada",
+      ref: rev.id,
+      text: rev.condition,
+    });
+  }
+
   // keep: marca entregue só se a pergunta ainda é a pendente; resposta já enviada não precisa de marca.
   markAskDelivered(taskId: string, askId: string): void {
     const first = this.d.store.mutate((state) => {
@@ -1187,7 +1258,15 @@ export class Orchestrator {
 
   markEventDelivered(e: WatchEvent): void {
     if (e.kind === "ask" && e.ask_id !== undefined) this.markAskDelivered(e.task_id, e.ask_id);
-    else this.markDelivered(e.task_id, e.status);
+    else if (e.kind === "replan" && e.replan_id !== undefined) {
+      this.d.store.mutate((state) => {
+        const t = state.tasks[e.task_id];
+        if (!t?.pending_replan || t.pending_replan.id !== e.replan_id || t.pending_replan.delivered) return false;
+        t.pending_replan.delivered = true;
+        t.updated_at = this.iso();
+        return true;
+      });
+    } else this.markDelivered(e.task_id, e.status);
   }
 
   private takeAsk(taskId: string): WatchEvent | null {
@@ -1206,10 +1285,23 @@ export class Orchestrator {
     return this.toAskEvent(this.get(taskId), pending);
   }
 
+  private takeReplan(taskId: string): WatchEvent | null {
+    const seen = this.get(taskId).pending_replan;
+    if (!seen || seen.notified) return null;
+    const claimed = this.d.store.mutate((s) => {
+      const t = s.tasks[taskId];
+      if (!t?.pending_replan || t.pending_replan.notified) return null;
+      t.pending_replan.notified = true;
+      t.updated_at = this.iso();
+      return { ...t.pending_replan };
+    });
+    return claimed ? this.toReplanEvent(this.get(taskId), claimed) : null;
+  }
+
   async noticeFor(taskId: string): Promise<WatchEvent | null> {
     if (!this.mine(this.get(taskId))) return null;
     await this.refresh(taskId).catch(() => null);
-    return this.takeAsk(taskId) ?? this.takePending(taskId);
+    return this.takeAsk(taskId) ?? this.takeReplan(taskId) ?? this.takePending(taskId);
   }
 
   async sweep(): Promise<WatchEvent[]> {
@@ -1226,8 +1318,9 @@ export class Orchestrator {
   async pendingNotices(): Promise<WatchEvent[]> {
     this.reconcileOutbox();
     const out = await this.sweep();
-    const seen = new Set(out.filter((e) => e.kind !== "ask").map((e) => e.task_id));
+    const seen = new Set(out.filter((e) => e.kind !== "ask" && e.kind !== "replan").map((e) => e.task_id));
     const asked = new Set(out.filter((e) => e.kind === "ask").map((e) => e.task_id));
+    const replanned = new Set(out.filter((e) => e.kind === "replan").map((e) => e.task_id));
     const outboxMap = this.d.store.load().outbox ?? {};
     // keep: pendente só volta se ainda é o estado atual; pergunta já respondida não é reenviada.
     for (const t of this.owned()) {
@@ -1240,6 +1333,11 @@ export class Orchestrator {
       if (!p || p.delivered || asked.has(t.task_id) || t.status !== "running") continue;
       if (this.hasBlockedSendOutbox(outboxMap, t.task_id, p.id)) continue;
       out.push(this.toAskEvent(t, p));
+    }
+    for (const t of this.owned()) {
+      const rp = t.pending_replan;
+      if (!rp || rp.delivered || replanned.has(t.task_id) || t.status !== "running") continue;
+      out.push(this.toReplanEvent(t, rp));
     }
     return out;
   }
@@ -1591,6 +1689,11 @@ export class Orchestrator {
         x.last_answered_ask_id = answered;
         x.updated_at = now;
       }
+      if (x?.pending_replan && answered === undefined) {
+        resolvePlanRevision(x.task_dir, x.pending_replan.id, "approved", body, now);
+        x.pending_replan = null;
+        x.updated_at = now;
+      }
     });
     return this.get(taskId);
   }
@@ -1626,6 +1729,10 @@ export class Orchestrator {
     }
     this.updateOutboxStatus(resolvedAction, "acknowledged", { reason: null });
     this.recordSend(t, text, "resposta", null, "enviada");
+    if (t.last_replan_id) {
+      const rev = readPlanRevisions(t.task_dir).find((r) => r.id === t.last_replan_id && r.status === "escalated");
+      if (rev) resolvePlanRevision(t.task_dir, rev.id, "approved", text, this.iso());
+    }
     return this.update(taskId, (x) => {
       x.status = "running";
       x.question = null;

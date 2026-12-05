@@ -10,7 +10,7 @@ const COMPACT_CHARS = 160;
 const DETAIL_CHARS = 1200;
 
 type HistoryParty = "worker" | "orquestrador";
-type HistoryKind = "pergunta" | "resposta" | "mensagem" | "relatorio" | "entrega";
+type HistoryKind = "pergunta" | "resposta" | "mensagem" | "relatorio" | "entrega" | "replan";
 
 export interface HistoryInput {
   at: string;

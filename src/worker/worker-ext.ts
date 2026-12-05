@@ -47,15 +47,20 @@ import {
   type GitNow,
 } from "../shared/publish.ts";
 import {
+  appendPlanRevision,
   editBlockReason,
   IMPLEMENTATION_PLAN_SCHEMA,
+  pendingPlanRevision,
   PLAN_FILE,
   persistPlan,
   readPhase,
+  readPlanRevisions,
+  replanBudgetFrom,
   reusablePlan,
   TICKET_FILE,
   ticketFingerprint,
   validatePlan,
+  validateReplanRequest,
   writePhase,
   writePreflight,
 } from "../shared/plan.ts";
@@ -83,8 +88,9 @@ const PLAN_PROTOCOL = [
   "Esta tarefa tem ticket de execução (ticket.json na pasta da tarefa). Antes de editar arquivos:",
   "1. Leia plan-phase.json. Se a fase for PLAN_READY e implementation-plan.md existir, reutilize esse plano: não refaça a análise.",
   "2. Caso contrário, investigue só as superfícies relevantes (arquivos, callers, testes existentes, riscos) com file:line.",
-  "3. Chame orch_submit_plan com o plano completo. A identidade (task_id, fingerprint, base) é preenchida pelo worker. O plano é recusado se faltar critério, passo ou diagnóstico verificável.",
-  "4. Desvio de escopo, decisão de produto ou ambiguidade: orch_report com status blocked e question precisa, sem plano.",
+  "3. Chame orch_submit_plan com o plano completo (incluindo 1–3 cláusulas concretas de replan_if). A identidade é preenchida pelo worker.",
+  "4. Ajustes triviais dentro do escopo não exigem replanejamento. Se uma premissa de replan_if falhar, pare de improvisar e chame orch_request_replan (PLAN_REVIEW).",
+  "5. Desvio de escopo, decisão de produto ou ambiguidade: orch_report com status blocked e question precisa, sem plano.",
 ].join("\n");
 
 const EDIT_TOOLS = ["edit", "write"];
@@ -158,6 +164,9 @@ function prepareTicket(dir: string, root: string): void {
 function submitPlan(dir: string, raw: unknown, root: string): string {
   if (!hasTicket(dir))
     return "Esta tarefa não tem ticket.json: não é possível registrar plano; siga o brief e use orch_report ao concluir.";
+  if (readPhase(dir)?.phase === "PLAN_REVIEW" && pendingPlanRevision(dir)) {
+    return "Plano recusado: tarefa em PLAN_REVIEW aguardando decisão do orquestrador ou usuário sobre o replanejamento pendente.";
+  }
   let ticket: ExecutionTicket;
   try {
     ticket = readTicket(dir);
@@ -300,6 +309,7 @@ function writeEvidenceFor(dir: string, root: string, entries: unknown[]): void {
       seams: plan.seams,
       steps: plan.steps,
       deviations: plan.deviations,
+      plan_revisions: readPlanRevisions(dir),
       base_sha: ticket.origin.base_sha,
       head_sha: gitFacts(root).head_sha,
     }),
@@ -365,6 +375,7 @@ class WorkerRuntime {
   }
   private stallFired = false;
   private askPending = false;
+  private replanPending = false;
   private stallRetries = 0;
   private stallRetryPending = false;
   private abortTurn: (() => void) | null = null;
@@ -491,6 +502,7 @@ class WorkerRuntime {
   }
   private onAgentStart(_event: AgentStartEvent, ctx: ExtensionContext) {
     this.askPending = false;
+    this.replanPending = false;
     this.abortTurn = () => ctx.abort();
     this.watchdog.start();
   }
@@ -523,8 +535,8 @@ class WorkerRuntime {
       );
     }
 
-    // keep: pergunta operacional pendente encerra o turno sem relatório; não há lembrete nem fallback até a resposta.
-    if (this.askPending && !existsSync(join(this.taskDir!, "report.json"))) return;
+    // keep: pergunta operacional ou replan pendente encerra o turno sem relatório; sem lembrete até a resposta.
+    if ((this.askPending || this.replanPending) && !existsSync(join(this.taskDir!, "report.json"))) return;
     const file = join(this.taskDir!, "report.json");
     if (hasTicket(this.taskDir)) writeEvidenceFor(this.taskDir, process.cwd(), ctx.sessionManager.getEntries());
     let invalidReason: string | null = this.deferredInvalidReason;
@@ -567,6 +579,77 @@ class WorkerRuntime {
   private executeOrchSubmitPlan(_toolCallId: string, params: Record<string, unknown>) {
     const text = submitPlan(this.taskDir!, params.plan, process.cwd());
     return Promise.resolve({ content: [{ type: "text" as const, text }], details: {} });
+  }
+  private executeOrchRequestReplan(_toolCallId: string, params: Record<string, unknown>) {
+    const dir = this.taskDir!;
+    if (!hasTicket(dir) || isReportTask(dir)) {
+      return Promise.resolve({
+        content: [
+          { type: "text" as const, text: "Tarefa report/somente leitura ou sem ticket não usa replanejamento." },
+        ],
+        details: {},
+      });
+    }
+    const ticket = safeTicket(dir);
+    if (!ticket) {
+      return Promise.resolve({
+        content: [{ type: "text" as const, text: "Ticket inválido: não é possível replanejar." }],
+        details: {},
+      });
+    }
+    if (pendingPlanRevision(dir)) {
+      return Promise.resolve({
+        content: [
+          {
+            type: "text" as const,
+            text: "Já existe revisão de plano em PLAN_REVIEW aguardando decisão do orquestrador.",
+          },
+        ],
+        details: {},
+      });
+    }
+    const revisions = readPlanRevisions(dir);
+    const budget = replanBudgetFrom(process.env.PI_ORCH_MAX_REPLANS);
+    if (revisions.length >= budget) {
+      const reason = `orçamento de replanejamento excedido (${revisions.length}/${budget})`;
+      writePhase(dir, { phase: "BLOCKED", ticket_fingerprint: ticketFingerprint(ticket), reason });
+      return Promise.resolve({
+        content: [
+          { type: "text" as const, text: `Replanejamento recusado (${reason}). Chame orch_report com status blocked.` },
+        ],
+        details: {},
+      });
+    }
+    let validated: ReturnType<typeof validateReplanRequest>;
+    try {
+      validated = validateReplanRequest(params);
+    } catch (err) {
+      return Promise.resolve({
+        content: [{ type: "text" as const, text: `Pedido de replanejamento inválido: ${errorMessage(err)}` }],
+        details: {},
+      });
+    }
+    const entry = {
+      id: randomBytes(8).toString("hex"),
+      requested_at: new Date().toISOString(),
+      ...validated,
+      status: "pending" as const,
+    };
+    appendPlanRevision(dir, entry);
+    writePhase(dir, { phase: "PLAN_REVIEW", ticket_fingerprint: ticketFingerprint(ticket), reason: entry.condition });
+    this.replanPending = true;
+    const url = process.env.PI_ORCH_HOOK_URL;
+    const token = process.env.PI_ORCH_HOOK_TOKEN;
+    if (url && token) void postToHook(url, token, this.taskId!).catch(() => undefined);
+    return Promise.resolve({
+      content: [
+        {
+          type: "text" as const,
+          text: `Hand-back PLAN_REVIEW (${entry.id}) registrado; edição re-travada. Encerre o turno sem chamar orch_report e aguarde a decisão.`,
+        },
+      ],
+      details: entry,
+    });
   }
   private executeOrchAsk(_toolCallId: string, params: Record<string, unknown>) {
     const kind = String(params.kind);
@@ -661,6 +744,24 @@ class WorkerRuntime {
         additionalProperties: false,
       },
       execute: (_toolCallId, params) => this.executeOrchSubmitPlan(_toolCallId, params),
+    });
+    this.pi.registerTool({
+      name: "orch_request_replan",
+      label: "orch request replan",
+      description:
+        "Aciona PLAN_REVIEW (re-trava edit/write) quando uma condição de replan_if falha com evidência file:line; não consome orch_ask.",
+      parameters: {
+        type: "object",
+        properties: {
+          condition: { type: "string", description: "Qual cláusula de replan_if foi atingida." },
+          evidence: { type: "array", items: { type: "string" }, description: "Evidências file:line observadas." },
+          proposal: { type: "string", description: "Proposta objetiva de ajuste no plano." },
+          scope_impact: { type: "boolean", description: "true se altera produto, arquitetura ou escopo aprovado." },
+        },
+        required: ["condition", "evidence", "proposal", "scope_impact"],
+        additionalProperties: false,
+      },
+      execute: (_toolCallId, params) => this.executeOrchRequestReplan(_toolCallId, params),
     });
     this.pi.registerTool({
       name: "orch_ask",
