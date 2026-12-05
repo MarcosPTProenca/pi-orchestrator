@@ -78,7 +78,26 @@ test("delegação válida da #224 lança worker com ticket e Herdr", async () =>
   assert.equal(h.orch.list().length, 1);
 });
 
-test("escopo vago recusado antes do lançamento: sem pane, sem worktree, sem tarefa", async () => {
+test("#331 delegação com spec em texto e sem source lança worker normalmente", async () => {
+  const h = makeHarness();
+  withRepo(h);
+  const call = toolsFor(h);
+  await call("orch_delegate", {
+    tasks: [
+      {
+        project_path: h.project,
+        role: "spec-texto",
+        request: "Implementar fluxo completo conforme spec em texto.",
+        objective: "Fluxo implementado",
+        mode: "direct-pr",
+      },
+    ],
+  });
+  assert.equal(h.herdr.opsOf("createTab").length, 1);
+  assert.equal(h.orch.list().length, 1);
+});
+
+test("source malformada ou seleção com source é recusada antes do lançamento: sem pane, sem worktree, sem tarefa", async () => {
   const h = makeHarness();
   withRepo(h);
   const call = toolsFor(h);
@@ -91,20 +110,22 @@ test("escopo vago recusado antes do lançamento: sem pane, sem worktree, sem tar
           request: "Resolva as issues visuais.",
           objective: "Issues visuais resolvidas.",
           mode: "direct-pr",
+          source: `${REPO}/issues/224`,
+          acceptance: ["ok"],
         },
       ],
     }),
-    /recusada antes do lançamento: .*source ausente.*seleção não resolvido/,
+    /recusada antes do lançamento: .*seleção não resolvido/,
   );
   assertNothingLaunched(h);
 });
 
-test("lote com um item vago não lança nem o item válido", async () => {
+test("lote com um item de source inválido não lança nem o item válido", async () => {
   const h = makeHarness();
   withRepo(h);
   const call = toolsFor(h);
-  const vago = { ...implementation(h.project, 225), source: undefined, request: "Resolva as issues visuais." };
-  await assert.rejects(call("orch_delegate", { tasks: [implementation(h.project, 224), vago] }), /recusada/);
+  const bad = { ...implementation(h.project, 225), source: "https://example.com/not-an-issue" };
+  await assert.rejects(call("orch_delegate", { tasks: [implementation(h.project, 224), bad] }), /recusada/);
   assert.equal(h.herdr.opsOf("createTab").length, 0);
   assert.equal(h.orch.list().length, 0);
 });

@@ -548,16 +548,18 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
                       model: { type: "string" },
                       source: {
                         type: "string",
-                        description: "URL canônica da issue de origem no GitHub ou Plane (obrigatória)",
+                        description:
+                          "URL canônica da issue de origem no GitHub ou Plane (opcional quando a spec estiver completa em texto).",
                       },
                       branch: { type: "string" },
                       acceptance: {
                         type: "array",
                         items: { type: "string" },
-                        description: "Critérios de aceite verificáveis. Obrigatórios em direct-pr e direct-push.",
+                        description:
+                          "Critérios de aceite verificáveis. Obrigatórios quando houver source em direct-pr e direct-push.",
                       },
                     },
-                    required: ["project_path", "request", "objective", "mode", "source"],
+                    required: ["project_path", "request", "objective", "mode"],
                     additionalProperties: false,
                   },
                 },

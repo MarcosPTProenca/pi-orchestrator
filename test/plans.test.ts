@@ -451,17 +451,18 @@ test("#118: tarefa já atribuída a outro item do plano não é adotada pela ór
   assert.equal(findOwnedLaunch(plan.items[0], "p", [t], new Set(["t-0a1b2c3d"])), null);
 });
 
-test("requireIssueSources aceita URLs canônicas GitHub e Plane, recusa ausente ou inválida", () => {
-  const delegate = (source?: string) => ({
+test("requireIssueSources aceita spec em texto sem source e URLs canônicas GitHub/Plane; recusa link inválido", () => {
+  const delegate = (source?: string, mode = "report") => ({
     title: "issue",
-    delegate: { project_path: "/repo", request: "implementar issue", objective: "feito", mode: "report", source },
+    delegate: { project_path: "/repo", request: "implementar issue", objective: "feito", mode, source },
   });
   for (const source of [
+    undefined,
     "https://github.com/acme/repo/issues/2",
     "https://plane.example/acme/projects/p1/issues/i1",
     "https://plane.example/acme/browse/ACME-2",
   ])
     assert.doesNotThrow(() => requireIssueSources([delegate(source)]));
-  assert.throws(() => requireIssueSources([delegate()]), /GitHub.*Plane/);
+  assert.doesNotThrow(() => requireIssueSources([delegate(undefined, "direct-pr")]));
   assert.throws(() => requireIssueSources([delegate("https://example.com/not-an-issue")]), /GitHub.*Plane/);
 });
