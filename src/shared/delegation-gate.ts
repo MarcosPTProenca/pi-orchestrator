@@ -2,9 +2,9 @@ import type { DelegateInput } from "./task.ts";
 
 // keep: gate determinístico do contrato de issue (#240). Confere forma do contrato e cues explícitos; ambiguidade semântica além disso não é pega aqui.
 // shortcut: cues de seleção são lista fixa de palavras, sem análise semântica, e a troca de escopo recusa qualquer issue citada; subir para revisão independente (oracle) se um pedido ambíguo passar ou se orientação legítima que cita dependência for bloqueada.
-const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/i;
-const PLANE_PROJECT_ISSUE_URL = /^https:\/\/([^/]+)\/([^/]+)\/projects\/([^/]+)\/issues\/([^/]+)$/i;
-const PLANE_BROWSE_ISSUE_URL = /^https:\/\/([^/]+)\/([^/]+)\/browse\/([A-Z][A-Z0-9]*-\d+)$/i;
+export const GITHUB_ISSUE_URL = /^https:\/\/github\.com\/([^/]+)\/([^/]+)\/issues\/(\d+)$/i;
+export const PLANE_PROJECT_ISSUE_URL = /^https:\/\/([^/]+)\/([^/]+)\/projects\/([^/]+)\/issues\/([^/]+)$/i;
+export const PLANE_BROWSE_ISSUE_URL = /^https:\/\/([^/]+)\/([^/]+)\/browse\/([A-Z][A-Z0-9]*-\d+)$/i;
 function issueIdentity(source: string | null | undefined): string | null {
   const value = (source ?? "").trim();
   const github = GITHUB_ISSUE_URL.exec(value);

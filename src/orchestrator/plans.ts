@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { MAX_AUTO_RELAUNCH } from "../policy/failure.ts";
 import type { DeliveryEvent, DeliveryName } from "./delivery.ts";
 import { makeLaunchKey } from "../shared/outbox.ts";
+import type { ItemTrackerClose } from "../shared/tracker-close.ts";
 
 const RISK_LEVELS = ["L0", "L1", "L2", "L3"] as const;
 export interface PlanAuthorizationGrant {
@@ -91,6 +92,7 @@ export interface PlanItem {
   error: string | null;
   delivery: ItemDelivery | null;
   scope: ScopeReview | null;
+  tracker_close?: ItemTrackerClose | null;
   updated_at: string;
 }
 
@@ -271,7 +273,9 @@ function isComplete(plan: Plan): boolean {
   return (
     plan.state === "approved" &&
     plan.items.length > 0 &&
-    plan.items.every((i) => i.status === "merged" || i.status === "done")
+    plan.items.every(
+      (i) => (i.status === "merged" || i.status === "done") && i.tracker_close?.status !== "pending_retry",
+    )
   );
 }
 
@@ -461,6 +465,7 @@ export class PlanStore {
         error: null,
         delivery: null,
         scope: null,
+        tracker_close: null,
         updated_at: at,
       };
     });
@@ -481,6 +486,7 @@ export class PlanStore {
       item.error ??= null;
       item.delivery ??= null;
       item.scope ??= null;
+      item.tracker_close ??= null;
       plan.auto_merge ??= false;
     }
     plan.state ??= "draft";
@@ -671,6 +677,16 @@ export class PlanStore {
       touched.push({ plan, item: item.id });
     }
     return touched;
+  }
+
+  recordTrackerClose(planId: string, itemId: string, record: ItemTrackerClose): PlanItem {
+    const plan = this.show(planId);
+    const item = plan.items.find((i) => i.id === itemId);
+    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
+    item.tracker_close = record;
+    item.updated_at = this.now();
+    this.write(plan);
+    return item;
   }
 
   blocked(planId: string, itemId: string, error: string): PlanItem {

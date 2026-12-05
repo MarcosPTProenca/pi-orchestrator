@@ -30,6 +30,8 @@ export const EVENT_POLICY = {
   "herdr-check-failed": "routine",
   "orphan-worktrees": "decision",
   "readonly-session": "routine",
+  "tracker-closed": "routine",
+  "tracker-close-pending": "decision",
 } as const satisfies Record<string, EventKind>;
 
 export function wakesLlm(kind: EventKind): boolean {

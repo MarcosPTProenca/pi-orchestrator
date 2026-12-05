@@ -65,6 +65,8 @@ const CHANNEL: Record<string, "tela" | "acorda"> = {
   "orphan-worktrees": "acorda",
   "herdr-check-failed": "tela",
   "readonly-session": "tela",
+  "tracker-closed": "tela",
+  "tracker-close-pending": "acorda",
 };
 
 test("tabela da política: todo tipo de evento tem canal explícito, e rotineiros nunca vão ao contexto", () => {
