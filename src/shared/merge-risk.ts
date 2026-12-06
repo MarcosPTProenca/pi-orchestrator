@@ -1,7 +1,7 @@
 import { classifyRisk, type ChangedFile, type RiskLevel } from "./merge-policy.ts";
 
-type RiskDimensionLevel = "low" | "medium" | "high" | "unverified";
-type RiskDimensionName = "blast_radius" | "behavioral_complexity" | "potential_damage";
+export type RiskDimensionLevel = "low" | "medium" | "high" | "unverified";
+export type RiskDimensionName = "blast_radius" | "behavioral_complexity" | "potential_damage";
 type RiskConfidence = "high" | "medium" | "low";
 type RiskDeliveryMode = "direct-pr" | "direct-push" | "report";
 
