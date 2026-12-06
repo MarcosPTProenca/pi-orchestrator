@@ -146,12 +146,12 @@ function recoveryFor(level: EvidenceLevel, commitUnpushed: { sha: string; path: 
     return "relatório done já gravado: a tarefa não foi marcada como concluída; a entrega passa pelos gates antes. Nada foi relançado.";
   }
   if (commitUnpushed) {
-    return `inspecione a worktree ${commitUnpushed.path} e o commit ${short(commitUnpushed.sha)} antes de agir; publicar ou relançar (orch_relaunch) depende da sua autorização. Nada foi relançado.`;
+    return `inspecione a worktree ${commitUnpushed.path} e o commit ${short(commitUnpushed.sha)} antes de agir; publicar ou retomar (orch_relaunch) depende de autorização do usuário. Nada foi relançado.`;
   }
   if (level === "partial") {
-    return "confira a worktree e os artefatos acima antes de decidir; retomar (orch_relaunch) depende da sua autorização. Nada foi relançado.";
+    return "inspecione a worktree e os artefatos acima antes de decidir; retomar (orch_relaunch) depende de autorização do usuário. Nada foi relançado.";
   }
-  return "confira a worktree manualmente; relançar (orch_relaunch) depende da sua autorização. Nada foi relançado.";
+  return "inspecione a worktree antes de perguntar ao usuário se deseja retomar (orch_relaunch) ou encerrar (orch_close). Nada foi relançado.";
 }
 
 export function diagnoseLostTask(f: DiagnosisFacts): LostDiagnosis {

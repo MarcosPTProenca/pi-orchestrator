@@ -1,7 +1,11 @@
 import { execFile, execFileSync } from "node:child_process";
+import { existsSync, rmSync, rmdirSync } from "node:fs";
 import { promisify } from "node:util";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
+
+const QUIET_STDIO: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
+const EPHEMERAL_UNTRACKED = new Set([".pi/typed-memory.json"]);
 
 export interface Lease {
   path: string;
@@ -31,14 +35,50 @@ export function parseLeases(text: string, home: string = homedir()): Lease[] {
   return out;
 }
 
+function ephemeralUntrackedOnly(porcelain: string): string[] | null {
+  const lines = porcelain
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter(Boolean);
+  if (lines.length === 0) return null;
+  const files: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith("?? ")) return null;
+    const rel = line.slice(3);
+    if (!EPHEMERAL_UNTRACKED.has(rel)) return null;
+    files.push(rel);
+  }
+  return files;
+}
+
+function cleanEphemeralUntracked(worktreePath: string, relPaths: string[]): void {
+  for (const rel of relPaths) {
+    const abs = join(worktreePath, rel);
+    if (existsSync(abs)) rmSync(abs, { force: true });
+  }
+  try {
+    rmdirSync(join(worktreePath, ".pi"));
+  } catch {}
+}
+
+function resolveDirtyWorktree(worktreePath: string, rawStatus: string): { ok: true } | { ok: false; reason: string } {
+  const trimmed = rawStatus.trimEnd();
+  if (trimmed === "") return { ok: true };
+  const ephemeral = ephemeralUntrackedOnly(trimmed);
+  if (ephemeral === null) return { ok: false, reason: "tem alterações não commitadas" };
+  cleanEphemeralUntracked(worktreePath, ephemeral);
+  return { ok: true };
+}
+
 function safety(ops: WorktreeOps, path: string): { ok: true } | { ok: false; reason: string } {
   let dirty = "";
   try {
-    dirty = ops.git(path, ["status", "--porcelain"]).trim();
+    dirty = ops.git(path, ["status", "--porcelain", "-uall"]);
   } catch (err) {
     return { ok: false, reason: `não consegui ler o estado do git (${String(err).slice(0, 120)})` };
   }
-  if (dirty !== "") return { ok: false, reason: "tem alterações não commitadas" };
+  const clean = resolveDirtyWorktree(path, dirty);
+  if (!clean.ok) return clean;
   const remotes = ops.git(path, ["branch", "-r", "--contains", "HEAD"]).trim();
   if (remotes === "") return { ok: false, reason: "tem commit sem push (o HEAD não existe em nenhum remoto)" };
   return { ok: true };
@@ -105,7 +145,7 @@ export function inspectLease(
 export type TreehouseRun = (repo: string, args: string[]) => string;
 
 const runTreehouse: TreehouseRun = (repo, args) =>
-  execFileSync("treehouse", args, { cwd: repo, encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync("treehouse", args, { cwd: repo, encoding: "utf8", timeout: 60_000, stdio: QUIET_STDIO });
 
 // keep: o orquestrador arrenda antes de lançar o pane; o caminho impresso (última linha de stdout) é o cwd do worker.
 export function leaseTreehouse(repo: string, holder: string, run: TreehouseRun = runTreehouse): string {
@@ -127,10 +167,12 @@ export function leaseTreehouse(repo: string, holder: string, run: TreehouseRun =
 }
 
 export const treehouseOps: WorktreeOps = {
-  status: (repo) => execFileSync("treehouse", ["status"], { cwd: repo, encoding: "utf8", timeout: 30_000 }),
-  git: (path, args) => execFileSync("git", ["-C", path, ...args], { encoding: "utf8", timeout: 30_000 }),
+  status: (repo) =>
+    execFileSync("treehouse", ["status"], { cwd: repo, encoding: "utf8", timeout: 30_000, stdio: QUIET_STDIO }),
+  git: (path, args) =>
+    execFileSync("git", ["-C", path, ...args], { encoding: "utf8", timeout: 30_000, stdio: QUIET_STDIO }),
   returnTree: (path) => {
-    execFileSync("treehouse", ["return", path], { encoding: "utf8", timeout: 60_000 });
+    execFileSync("treehouse", ["return", path], { encoding: "utf8", timeout: 60_000, stdio: QUIET_STDIO });
   },
 };
 
@@ -166,10 +208,10 @@ export async function listLeases(
 }
 
 async function safetyAsync(ops: WorktreeOpsAsync, path: string): Promise<{ ok: true } | { ok: false; reason: string }> {
-  let dirty = "";
   try {
-    dirty = (await ops.git(path, ["status", "--porcelain"])).trim();
-    if (dirty !== "") return { ok: false, reason: "tem alterações não commitadas" };
+    const dirty = await ops.git(path, ["status", "--porcelain", "-uall"]);
+    const clean = resolveDirtyWorktree(path, dirty);
+    if (!clean.ok) return clean;
     const remotes = (await ops.git(path, ["branch", "-r", "--contains", "HEAD"])).trim();
     if (remotes === "") return { ok: false, reason: "tem commit sem push (o HEAD não existe em nenhum remoto)" };
   } catch (err) {

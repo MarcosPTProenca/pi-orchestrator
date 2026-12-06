@@ -113,6 +113,23 @@ export const envPositive = (raw: string | undefined, fallback: number): number =
   const n = Number(raw);
   return raw !== undefined && Number.isFinite(n) && n > 0 ? n : fallback;
 };
+
+export async function runIdlePass<TLive>(opts: {
+  readLive: () => Promise<TLive>;
+  onHerdrFailure: () => void;
+  onLive: (live: TLive) => void;
+  steps: (() => Promise<void>)[];
+}): Promise<void> {
+  let live: TLive;
+  try {
+    live = await opts.readLive();
+  } catch {
+    opts.onHerdrFailure();
+    return;
+  }
+  opts.onLive(live);
+  for (const step of opts.steps) await step().catch(() => undefined);
+}
 const IDLE_CHECK_MS = envPositive(process.env.PI_ORCH_IDLE_MS, 60_000);
 const STALL_MIN = envPositive(process.env.PI_ORCH_STALL_MIN, 15);
 const PR_CHECK_MS = envPositive(process.env.PI_ORCH_PR_CHECK_MIN, 5) * 60_000;
@@ -706,11 +723,19 @@ class ExtensionRuntime {
 
   async checkIdle(): Promise<void> {
     if (this.dryRun) return;
-    try {
-      await this.checkIdleSurfaces();
-    } catch {
-      this.reportIdleFailure();
-    }
+    const herdr = new HerdrCli();
+    let running: TaskRecord[] = [];
+    await runIdlePass({
+      readLive: async () => ({ tabIds: await herdr.tabIds(), panes: await herdr.panes() }),
+      onHerdrFailure: () => this.reportIdleFailure(),
+      onLive: (live) => {
+        this.forgetDeadTabs(live);
+        this.reportIdleSurfaces(live);
+        running = this.orch.owned().filter((t) => t.status === "running");
+        this.stallWatch.prune(new Set(running.map((t) => t.task_id)));
+      },
+      steps: [() => this.reportStalledWorkers(running), () => this.checkWatchedPrs(), () => this.reconcilePlans()],
+    });
   }
   async startTask(input: DelegateInput): Promise<string> {
     const task = await this.orch.delegate(input);
@@ -886,17 +911,6 @@ class ExtensionRuntime {
     return kind === "conflict" ? "está com conflito de merge" : `tem checks falhando: ${red.join(", ")}`;
   }
 
-  private async checkIdleSurfaces(): Promise<void> {
-    const herdr = new HerdrCli();
-    const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
-    this.forgetDeadTabs(live);
-    this.reportIdleSurfaces(live);
-    const running = this.orch.owned().filter((t) => t.status === "running");
-    this.stallWatch.prune(new Set(running.map((t) => t.task_id)));
-    await this.reportStalledWorkers(running);
-    await this.checkWatchedPrs();
-    await this.reconcilePlans();
-  }
   private forgetDeadTabs(live: { tabIds: Set<string>; panes: Awaited<ReturnType<HerdrCli["panes"]>> }): void {
     for (const id of deadTabTaskIds(this.orch.owned(), live)) this.orch.forgetDeadTab(id);
   }
