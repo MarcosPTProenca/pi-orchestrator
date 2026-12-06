@@ -67,8 +67,9 @@ export function isIssueWork(input: Pick<DelegateInput, "mode" | "source" | "requ
   if (input.mode !== "direct-pr" && input.mode !== "direct-push") return false;
   const text = `${input.request}\n${input.objective ?? ""}`;
   const source = input.source?.trim() ?? "";
+  if (source === "") return false;
   const isPullRequest = /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/i.test(source);
-  return (source !== "" && (!isPullRequest || ISSUE_WORD.test(text))) || SELECTION.test(text);
+  return !isPullRequest || ISSUE_WORD.test(text);
 }
 
 export function checkIssueDelegation(input: DelegateInput, originRepo: string | null): string | null {
