@@ -150,13 +150,14 @@ test("direct-pr sem manifests reconhecidos lista os manifests procurados", async
   );
 });
 
-test("worker consome o ticket gerado pela delegação real e exige plano", async () => {
+test("worker consome ticket gerado pela delegação e libera edição por padrão (com opt-in PI_ORCH_REQUIRE_PLAN_GATE)", async () => {
   const h = makeHarness();
   realProject(h);
   const t = await h.orch.delegate(delegateInput(h.project));
   const prev = { ...process.env };
   const cwd = process.cwd();
   try {
+    delete process.env.PI_ORCH_REQUIRE_PLAN_GATE;
     process.env.PI_ORCH_ROLE = "worker";
     process.env.PI_ORCH_TASK_ID = t.task_id;
     process.env.PI_ORCH_TASK_DIR = t.task_dir;
@@ -172,9 +173,18 @@ test("worker consome o ticket gerado pela delegação real e exige plano", async
       { systemPrompt: "base" },
       { sessionManager: { getEntries: () => [] } },
     )) as { systemPrompt: string };
-    assert.match(out.systemPrompt, /orch_submit_plan/, "ticket válido ativa o protocolo de plano");
+    assert.doesNotMatch(out.systemPrompt, /orch_submit_plan/, "por padrão não injeta trava pré-edição");
     const phase = readJson<{ phase: string }>(join(t.task_dir, PHASE_FILE));
-    assert.equal(phase.phase, "PREFLIGHT", "sem plano reutilizável o worker passa a PREFLIGHT");
+    assert.equal(phase.phase, "PLAN_READY", "por padrão o worker inicia liberado para editar");
+
+    process.env.PI_ORCH_REQUIRE_PLAN_GATE = "1";
+    const gated = (await handlers.before_agent_start(
+      { systemPrompt: "base" },
+      { sessionManager: { getEntries: () => [] } },
+    )) as { systemPrompt: string };
+    assert.match(gated.systemPrompt, /orch_submit_plan/, "opt-in ativa o protocolo de plano");
+    const gatedPhase = readJson<{ phase: string }>(join(t.task_dir, PHASE_FILE));
+    assert.equal(gatedPhase.phase, "PREFLIGHT", "opt-in exige PREFLIGHT antes de editar");
   } finally {
     process.chdir(cwd);
     process.env = prev;

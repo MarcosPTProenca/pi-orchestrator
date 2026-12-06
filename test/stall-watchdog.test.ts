@@ -1,6 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { StallWatchdog } from "../src/worker/stall-watchdog.ts";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { STALL_IDLE_MS, StallWatchdog } from "../src/worker/stall-watchdog.ts";
+import { loadWorker } from "./worker-harness.ts";
 
 function fakeClock() {
   let now = 0;
@@ -95,4 +99,61 @@ test("pause cancela o timer pendente", () => {
   wd.start();
   wd.pause();
   assert.equal(clock.pending(), 0);
+});
+
+test("duas ferramentas em paralelo mantêm watchdog pausado até todas terminarem", () => {
+  const { wd, clock, stalls } = make(1000);
+  wd.start();
+  wd.toolStart();
+  wd.toolStart();
+  wd.toolEnd();
+  clock.advance(60_000);
+  assert.equal(stalls(), 0, "segunda ferramenta ainda ativa não pode rearmar o watchdog");
+  wd.toolEnd();
+  clock.advance(999);
+  assert.equal(stalls(), 0);
+  clock.advance(1);
+  assert.equal(stalls(), 1);
+});
+
+test("toolEnd tardio após pause no fim do turno não rearma o watchdog", () => {
+  const { wd, clock, stalls } = make(1000);
+  wd.start();
+  wd.toolStart();
+  wd.pause();
+  wd.toolEnd();
+  clock.advance(60_000);
+  assert.equal(stalls(), 0);
+  assert.equal(clock.pending(), 0);
+});
+
+test("worker-ext com ferramentas em paralelo (read + pytest) não aborta durante a segunda ferramenta", (t) => {
+  const taskDir = mkdtempSync(join(tmpdir(), "wd-worker-"));
+  const prev = { role: process.env.PI_ORCH_ROLE, id: process.env.PI_ORCH_TASK_ID, dir: process.env.PI_ORCH_TASK_DIR };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  try {
+    process.env.PI_ORCH_ROLE = "worker";
+    process.env.PI_ORCH_TASK_ID = "t-wd1";
+    process.env.PI_ORCH_TASK_DIR = taskDir;
+    const w = loadWorker();
+    let aborted = 0;
+    w.handlers.agent_start({}, { abort: () => aborted++ });
+    w.handlers.tool_execution_start({});
+    w.handlers.tool_execution_start({});
+    w.handlers.tool_execution_end({});
+    t.mock.timers.tick(STALL_IDLE_MS + 1000);
+    assert.equal(aborted, 0, "fim de read em paralelo com bash longo não pode disparar abort");
+    w.handlers.tool_execution_end({});
+    t.mock.timers.tick(STALL_IDLE_MS + 1000);
+    assert.equal(aborted, 1, "após todas as ferramentas terminarem, novo stall após idle dispara abort");
+  } finally {
+    t.mock.timers.reset();
+    if (prev.role === undefined) delete process.env.PI_ORCH_ROLE;
+    else process.env.PI_ORCH_ROLE = prev.role;
+    if (prev.id === undefined) delete process.env.PI_ORCH_TASK_ID;
+    else process.env.PI_ORCH_TASK_ID = prev.id;
+    if (prev.dir === undefined) delete process.env.PI_ORCH_TASK_DIR;
+    else process.env.PI_ORCH_TASK_DIR = prev.dir;
+    rmSync(taskDir, { recursive: true, force: true });
+  }
 });

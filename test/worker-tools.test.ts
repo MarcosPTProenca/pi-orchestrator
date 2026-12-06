@@ -2,50 +2,102 @@ import { textOf } from "../src/shared/text-value.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { invalidToolRelease, toolCallBlockReason, workerToolArgs, workerToolSet } from "../src/shared/worker-tools.ts";
+import { invalidToolRelease, makeToolPolicy, toolCallBlockReason, workerToolArgs } from "../src/shared/worker-tools.ts";
 import workerExtension from "../src/worker/worker-ext.ts";
 import { makeHarness } from "./fakes.ts";
 
 type ToolHandler = (event: { toolName: string; input: unknown }) => unknown;
 
-const toolsOf = (args: string[]): string[] => args[args.indexOf("--tools") + 1].split(",");
+const excludedOf = (args: string[]): string[] => {
+  const idx = args.indexOf("--exclude-tools");
+  assert.ok(idx >= 0, "esperado --exclude-tools nos argumentos do worker");
+  return args[idx + 1].split(",");
+};
 
-test("padrão restritivo: report sem MCP, só ferramentas do modo e contratos orch_*", () => {
+test("padrão por denylist: report herda Pi global, desliga MCP e exclui edição, AskUserQuestion e coordenação", () => {
   const args = workerToolArgs("report", []);
-  assert.deepEqual(args.slice(0, 1), ["--no-mcp"]);
-  const tools = toolsOf(args);
-  assert.ok(tools.includes("read") && tools.includes("orch_report"));
-  assert.ok(!tools.includes("edit") && !tools.includes("write"), "report não edita");
-  assert.ok(!tools.some((t) => t.startsWith("mcp__")), "nenhum servidor MCP por padrão");
-  assert.ok(!tools.includes("codemode") && !tools.includes("subagent"), "codemode e subagent ficam fora");
+  assert.equal(args[0], "--no-mcp");
+  assert.ok(!args.includes("--tools"), "não deve usar allowlist fechada --tools");
+  const excluded = excludedOf(args);
+  for (const name of [
+    "AskUserQuestion",
+    "ask_question",
+    "edit",
+    "write",
+    "code_writer",
+    "orch_delegate",
+    "orch_plan",
+    "orch_review_verdict",
+    "mcp__*",
+  ]) {
+    assert.ok(excluded.includes(name), `${name} deve estar em --exclude-tools`);
+  }
+  for (const kept of ["read", "bash", "subagent", "web_search", "query-docs", "orch_report", "orch_ask"]) {
+    assert.ok(!excluded.includes(kept), `${kept} não deve ser excluída`);
+  }
 });
 
-test("direct-pr mantém edit e write e continua sem MCP por padrão", () => {
+test("direct-pr mantém edit, write e ferramentas globais do Pi e continua sem MCP por padrão", () => {
   const args = workerToolArgs("direct-pr", []);
   assert.equal(args[0], "--no-mcp");
-  const tools = toolsOf(args);
-  for (const t of ["bash", "edit", "write", "orch_report"]) assert.ok(tools.includes(t), t);
+  assert.ok(!args.includes("--tools"));
+  const excluded = excludedOf(args);
+  for (const kept of ["read", "bash", "edit", "write", "code_writer", "subagent", "web_search", "frontend_open"]) {
+    assert.ok(!excluded.includes(kept), `${kept} deve continuar disponível no direct-pr`);
+  }
+  for (const blocked of ["AskUserQuestion", "orch_delegate", "orch_review_verdict", "mcp__*"]) {
+    assert.ok(excluded.includes(blocked), `${blocked} deve continuar bloqueada`);
+  }
 });
 
-test("liberação explícita remove --no-mcp e inclui só o que foi pedido", () => {
+test("liberação explícita de MCP remove --no-mcp e tira mcp__* da denylist, mantendo demais bloqueios", () => {
   const args = workerToolArgs("report", ["mcp__plane__*"]);
   assert.ok(!args.includes("--no-mcp"));
-  assert.ok(toolsOf(args).includes("mcp__plane__*"));
+  const excluded = excludedOf(args);
+  assert.ok(!excluded.includes("mcp__*"));
+  assert.ok(excluded.includes("edit") && excluded.includes("write") && excluded.includes("AskUserQuestion"));
+  assert.ok(excluded.includes("orch_delegate"));
 });
 
-test("toolCallBlockReason bloqueia ferramenta de tracker fora da política, com motivo claro", () => {
-  const policy = { mode: "report" as const, allowed: workerToolSet("report", []) };
-  const reason = toolCallBlockReason("mcp__plane__workitem", policy);
-  assert.ok(reason);
-  assert.match(reason, /mcp__plane__workitem não liberada para o modo report/);
-  assert.match(reason, /allowed_tools/);
+test("toolCallBlockReason permite Pi global em direct-pr e bloqueia MCP, AskUserQuestion e orch_* de coordenação", () => {
+  const policy = makeToolPolicy("direct-pr", []);
+  for (const allowed of [
+    "read",
+    "edit",
+    "write",
+    "subagent",
+    "web_search",
+    "fetch_content",
+    "query-docs",
+    "frontend_open",
+    "orch_report",
+  ]) {
+    assert.equal(toolCallBlockReason(allowed, policy), null, `${allowed} deve passar`);
+  }
+  const mcpReason = toolCallBlockReason("mcp__plane__workitem", policy);
+  assert.ok(mcpReason);
+  assert.match(mcpReason, /mcp__plane__workitem não liberada para o modo direct-pr/);
+  assert.match(mcpReason, /allowed_tools/);
+  assert.ok(toolCallBlockReason("AskUserQuestion", policy));
+  assert.ok(toolCallBlockReason("orch_delegate", policy));
+  assert.ok(toolCallBlockReason("orch_review_verdict", policy));
+});
+
+test("toolCallBlockReason em report bloqueia edit/write/code_writer mas libera leitura e pesquisa global", () => {
+  const policy = makeToolPolicy("report", []);
   assert.equal(toolCallBlockReason("read", policy), null);
+  assert.equal(toolCallBlockReason("subagent", policy), null);
+  assert.equal(toolCallBlockReason("web_search", policy), null);
+  assert.ok(toolCallBlockReason("edit", policy));
+  assert.ok(toolCallBlockReason("write", policy));
+  assert.ok(toolCallBlockReason("code_writer", policy));
 });
 
 test("toolCallBlockReason libera mcp__plane__* quando a tarefa liberou", () => {
-  const policy = { mode: "report" as const, allowed: workerToolSet("report", ["mcp__plane__*"]) };
+  const policy = makeToolPolicy("report", ["mcp__plane__*"]);
   assert.equal(toolCallBlockReason("mcp__plane__workitem", policy), null);
   assert.ok(toolCallBlockReason("mcp__github__issue", policy), "outro servidor continua bloqueado");
+  assert.ok(toolCallBlockReason("edit", policy), "report continua sem edição");
 });
 
 test("allowed_tools aceita só nome de ferramenta MCP", () => {
@@ -54,7 +106,7 @@ test("allowed_tools aceita só nome de ferramenta MCP", () => {
   assert.match(invalidToolRelease(["mcp__plane"]) ?? "", /inválido/);
 });
 
-test("delegate report: lança com --no-mcp e política de ferramentas no ambiente do worker", async () => {
+test("delegate report: lança com --no-mcp --exclude-tools e política de denylist no ambiente do worker", async () => {
   const h = makeHarness();
   const t = await h.orch.delegate({
     project_path: h.project,
@@ -64,13 +116,19 @@ test("delegate report: lança com --no-mcp e política de ferramentas no ambient
     mode: "report",
   });
   const cmd = (h.herdr.opsOf("runInPane")[0].args as { command: string }).command;
-  assert.match(cmd, /-- pi -e \/fake\/worker-ext\.ts -e \/fake\/pr-review\/hook\.ts --no-mcp --tools /);
-  assert.ok(!cmd.includes("mcp__"));
+  assert.match(cmd, /-- pi -e \/fake\/worker-ext\.ts -e \/fake\/pr-review\/hook\.ts --no-mcp --exclude-tools /);
+  assert.ok(!cmd.includes("--tools "));
   assert.deepEqual(t.released_tools, []);
   const env = (h.herdr.opsOf("createTab")[0].args as { env: Record<string, string> }).env;
-  const policy = JSON.parse(env.PI_ORCH_TOOL_POLICY) as { mode: string; allowed: string[] };
+  const policy = JSON.parse(env.PI_ORCH_TOOL_POLICY) as {
+    mode: string;
+    excluded: string[];
+    released: string[];
+  };
   assert.equal(policy.mode, "report");
-  assert.ok(!policy.allowed.some((p) => p.startsWith("mcp__")));
+  assert.deepEqual(policy.released, []);
+  assert.ok(policy.excluded.includes("mcp__*"));
+  assert.ok(policy.excluded.includes("edit"));
 });
 
 test("delegate report com allowed_tools mcp__plane__*: liberação aparece no lançamento e no registro da tarefa", async () => {
@@ -85,7 +143,8 @@ test("delegate report com allowed_tools mcp__plane__*: liberação aparece no la
   });
   const cmd = (h.herdr.opsOf("runInPane")[0].args as { command: string }).command;
   assert.ok(!cmd.includes("--no-mcp"), "com liberação os servidores conectam");
-  assert.match(cmd, /mcp__plane__\*/);
+  assert.match(cmd, /--exclude-tools /);
+  assert.ok(!cmd.includes("mcp__*"), "wildcard mcp__* sai de --exclude-tools");
   assert.deepEqual(t.released_tools, ["mcp__plane__*"]);
   assert.equal(h.orch.get(t.task_id).released_tools?.[0], "mcp__plane__*");
 });
@@ -106,7 +165,7 @@ test("allowed_tools inválido recusa a delegação antes de lançar", async () =
   assert.equal(h.herdr.opsOf("runInPane").length, 0);
 });
 
-test("regressão direct-pr: continua lançando com ferramentas de publicação e sem MCP", async () => {
+test("regressão direct-pr: continua lançando sem MCP e sem bloquear edit/write", async () => {
   const h = makeHarness();
   const t = await h.orch.delegate({
     project_path: h.project,
@@ -118,10 +177,8 @@ test("regressão direct-pr: continua lançando com ferramentas de publicação e
   });
   assert.equal(t.status, "running");
   const cmd = (h.herdr.opsOf("runInPane")[0].args as { command: string }).command;
-  assert.match(
-    cmd,
-    /-- pi -e \/fake\/worker-ext\.ts -e \/fake\/pr-review\/hook\.ts --no-mcp --tools 'read,bash,edit,write,/,
-  );
+  assert.match(cmd, /-- pi -e \/fake\/worker-ext\.ts -e \/fake\/pr-review\/hook\.ts --no-mcp --exclude-tools /);
+  assert.ok(!cmd.includes("--tools "));
   assert.equal(readFileSync(t.brief_path, "utf8").includes("modo: direct-pr"), true);
 });
 
@@ -152,7 +209,7 @@ function withToolPolicy(policy: unknown, fn: (handlers: Record<string, ToolHandl
 }
 
 test("handler do worker report bloqueia ferramenta de tracker com a mensagem de política", () => {
-  withToolPolicy({ mode: "report", allowed: workerToolSet("report", []) }, (h) => {
+  withToolPolicy(makeToolPolicy("report", []), (h) => {
     const r = h.tool_call({ toolName: "mcp__plane__workitem", input: {} }) as { block: boolean; reason: string };
     assert.equal(r.block, true);
     assert.match(textOf(r.reason), /mcp__plane__workitem não liberada para o modo report/);
@@ -161,7 +218,7 @@ test("handler do worker report bloqueia ferramenta de tracker com a mensagem de 
 });
 
 test("handler do worker com mcp__plane__* liberado deixa a chamada passar", () => {
-  withToolPolicy({ mode: "report", allowed: workerToolSet("report", ["mcp__plane__*"]) }, (h) => {
+  withToolPolicy(makeToolPolicy("report", ["mcp__plane__*"]), (h) => {
     assert.equal(h.tool_call({ toolName: "mcp__plane__workitem", input: {} }), undefined);
   });
 });
@@ -187,13 +244,20 @@ test("handler do worker com política ilegível bloqueia (fail-closed)", () => {
   }
 });
 
-test("handler do worker bloqueia subagent design-critic como faz com pr-reviewer (#229)", () => {
-  withToolPolicy({ mode: "direct-pr", allowed: workerToolSet("direct-pr", []) }, (h) => {
-    const r = h.tool_call({ toolName: "subagent", input: { agent: "design-critic" } }) as {
+test("handler do worker libera subagent comum (scout) e bloqueia pr-reviewer e design-critic (#229)", () => {
+  withToolPolicy(makeToolPolicy("direct-pr", []), (h) => {
+    assert.equal(h.tool_call({ toolName: "subagent", input: { agent: "scout" } }), undefined);
+    const dc = h.tool_call({ toolName: "subagent", input: { agent: "design-critic" } }) as {
       block: boolean;
       reason: string;
     };
-    assert.equal(r.block, true);
-    assert.match(r.reason, /design-critic/);
+    assert.equal(dc.block, true);
+    assert.match(dc.reason, /design-critic/);
+    const pr = h.tool_call({ toolName: "subagent", input: { agent: "pr-reviewer" } }) as {
+      block: boolean;
+      reason: string;
+    };
+    assert.equal(pr.block, true);
+    assert.match(pr.reason, /pr-reviewer/);
   });
 });

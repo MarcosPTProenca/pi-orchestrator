@@ -5,7 +5,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { toExecutionTicket, type ExecutionTicket } from "../src/shared/execution-ticket.ts";
-import { PHASE_FILE, ticketFingerprint, type ImplementationPlan } from "../src/shared/plan.ts";
+import {
+  appendPlanRevision,
+  PHASE_FILE,
+  ticketFingerprint,
+  writePhase,
+  type ImplementationPlan,
+} from "../src/shared/plan.ts";
 import { loadWorker } from "./worker-harness.ts";
 
 type Block = { block?: boolean; reason?: string } | undefined;
@@ -13,6 +19,7 @@ type Block = { block?: boolean; reason?: string } | undefined;
 async function withWorkerTask(
   ticketJson: boolean | "report",
   fn: (taskDir: string) => void | Promise<void>,
+  opts: { requirePlanGate?: boolean } = {},
 ): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "gate-repo-"));
   mkdirSync(join(root, ".git"), { recursive: true });
@@ -26,6 +33,8 @@ async function withWorkerTask(
     process.env.PI_ORCH_ROLE = "worker";
     process.env.PI_ORCH_TASK_ID = "t-gate";
     process.env.PI_ORCH_TASK_DIR = taskDir;
+    if (opts.requirePlanGate) process.env.PI_ORCH_REQUIRE_PLAN_GATE = "1";
+    else delete process.env.PI_ORCH_REQUIRE_PLAN_GATE;
     process.chdir(root);
     if (ticketJson) {
       const t = toExecutionTicket(
@@ -100,47 +109,89 @@ const edit = (name = "edit") => ({ toolName: name, input: {} });
 const start = (w: ReturnType<typeof loadWorker>) =>
   w.handlers.before_agent_start({ systemPrompt: "base" }, { sessionManager: { getBranch: () => [] } });
 
-test("edição é bloqueada antes do plano e liberada depois de PLAN_READY (ordem)", () =>
-  withWorkerTask(true, async (taskDir) => {
+test("padrão sem trava pré-edição: ticket pronto libera edit/write imediatamente e preserva PLAN_REVIEW ativo", () =>
+  withWorkerTask(true, (taskDir) => {
     const w = loadWorker();
-    start(w);
-    const before = w.handlers.tool_call(edit()) as Block;
-    assert.equal(before?.block, true, "editar antes do plano deve ser bloqueado");
-    assert.match(before?.reason ?? "", /PREFLIGHT/);
-    assert.equal(phaseOf(taskDir), "PREFLIGHT");
-
-    const r = await w.tools.orch_submit_plan.execute("c1", { plan: planFor(taskDir) });
-    assert.match(r.content[0].text, /aceito/);
+    const out = start(w) as { systemPrompt: string };
+    assert.doesNotMatch(out.systemPrompt, /orch_submit_plan/, "sem opt-in, prompt não exige plano antes de editar");
     assert.equal(phaseOf(taskDir), "PLAN_READY");
-    assert.equal(w.handlers.tool_call(edit("write")), undefined, "com plano pronto a escrita passa");
+    assert.equal(w.handlers.tool_call(edit()), undefined);
+    assert.equal(w.handlers.tool_call(edit("write")), undefined);
+
+    const ticket = readJson<ExecutionTicket>(join(taskDir, "ticket.json"));
+    appendPlanRevision(taskDir, {
+      id: "rev-1",
+      requested_at: "2026-12-06T00:00:00.000Z",
+      condition: "Mudança de contrato público",
+      evidence: ["src/a.ts:1"],
+      proposal: "Ajustar schema",
+      scope_impact: false,
+      status: "pending",
+    });
+    writePhase(taskDir, {
+      phase: "PLAN_REVIEW",
+      ticket_fingerprint: ticketFingerprint(ticket),
+      reason: "Mudança de contrato público",
+    });
+    const resumed = loadWorker();
+    start(resumed);
+    assert.equal(phaseOf(taskDir), "PLAN_REVIEW", "revisão pendente não pode ser sobrescrita por PLAN_READY");
+    assert.equal((resumed.handlers.tool_call(edit()) as Block)?.block, true);
   }));
 
-test("plano recusado mantém a fase e devolve o motivo para corrigir", () =>
-  withWorkerTask(true, async (taskDir) => {
-    const w = loadWorker();
-    start(w);
-    const bad = {
-      ...planFor(taskDir),
-      steps: [{ id: "S1", action: "x", files: [], verifies: ["AC-1"], check: "testar tudo" }],
-    };
-    const r = await w.tools.orch_submit_plan.execute("c2", { plan: bad });
-    assert.match(r.content[0].text, /recusado/);
-    assert.match(r.content[0].text, /ajuste o campo indicado no plano/);
-    assert.equal(phaseOf(taskDir), "PREFLIGHT");
-    assert.ok(w.handlers.tool_call(edit()));
-  }));
+test("opt-in PI_ORCH_REQUIRE_PLAN_GATE=1: edição é bloqueada antes do plano e liberada depois de PLAN_READY", () =>
+  withWorkerTask(
+    true,
+    async (taskDir) => {
+      const w = loadWorker();
+      start(w);
+      const before = w.handlers.tool_call(edit()) as Block;
+      assert.equal(before?.block, true, "editar antes do plano deve ser bloqueado");
+      assert.match(before?.reason ?? "", /PREFLIGHT/);
+      assert.equal(phaseOf(taskDir), "PREFLIGHT");
 
-test("reload da mesma tarefa reutiliza o plano válido e libera a edição", () =>
-  withWorkerTask(true, async (taskDir) => {
-    const first = loadWorker();
-    start(first);
-    await first.tools.orch_submit_plan.execute("c3", { plan: planFor(taskDir) });
+      const r = await w.tools.orch_submit_plan.execute("c1", { plan: planFor(taskDir) });
+      assert.match(r.content[0].text, /aceito/);
+      assert.equal(phaseOf(taskDir), "PLAN_READY");
+      assert.equal(w.handlers.tool_call(edit("write")), undefined, "com plano pronto a escrita passa");
+    },
+    { requirePlanGate: true },
+  ));
 
-    const second = loadWorker();
-    start(second);
-    assert.equal(second.handlers.tool_call(edit()), undefined, "plano válido persistido é reutilizado");
-    assert.equal(phaseOf(taskDir), "PLAN_READY");
-  }));
+test("opt-in PI_ORCH_REQUIRE_PLAN_GATE=1: plano recusado mantém a fase e devolve o motivo para corrigir", () =>
+  withWorkerTask(
+    true,
+    async (taskDir) => {
+      const w = loadWorker();
+      start(w);
+      const bad = {
+        ...planFor(taskDir),
+        steps: [{ id: "S1", action: "x", files: [], verifies: ["AC-1"], check: "testar tudo" }],
+      };
+      const r = await w.tools.orch_submit_plan.execute("c2", { plan: bad });
+      assert.match(r.content[0].text, /recusado/);
+      assert.match(r.content[0].text, /ajuste o campo indicado no plano/);
+      assert.equal(phaseOf(taskDir), "PREFLIGHT");
+      assert.ok(w.handlers.tool_call(edit()));
+    },
+    { requirePlanGate: true },
+  ));
+
+test("opt-in PI_ORCH_REQUIRE_PLAN_GATE=1: reload da mesma tarefa reutiliza o plano válido e libera a edição", () =>
+  withWorkerTask(
+    true,
+    async (taskDir) => {
+      const first = loadWorker();
+      start(first);
+      await first.tools.orch_submit_plan.execute("c3", { plan: planFor(taskDir) });
+
+      const second = loadWorker();
+      start(second);
+      assert.equal(second.handlers.tool_call(edit()), undefined, "plano válido persistido é reutilizado");
+      assert.equal(phaseOf(taskDir), "PLAN_READY");
+    },
+    { requirePlanGate: true },
+  ));
 
 test("sem ticket.json o gate fica inativo: workers atuais seguem como antes", () =>
   withWorkerTask(false, () => {
@@ -159,17 +210,25 @@ test("ticket malformado vira BLOCKED e bloqueia a edição", () =>
   }));
 
 test("tarefa em modo report não exige plano: sem protocolo de plano e sem bloqueio", () =>
-  withWorkerTask("report", (taskDir) => {
-    const w = loadWorker();
-    const out = start(w) as { systemPrompt: string };
-    assert.doesNotMatch(out.systemPrompt, /orch_submit_plan/, "o prompt não manda registrar plano");
-    assert.equal(phaseOf(taskDir), "PLAN_READY", "somente leitura já nasce liberada");
-    assert.equal(w.handlers.tool_call(edit("write")), undefined);
-  }));
+  withWorkerTask(
+    "report",
+    (taskDir) => {
+      const w = loadWorker();
+      const out = start(w) as { systemPrompt: string };
+      assert.doesNotMatch(out.systemPrompt, /orch_submit_plan/, "o prompt não manda registrar plano");
+      assert.equal(phaseOf(taskDir), "PLAN_READY", "somente leitura já nasce liberada");
+      assert.equal(w.handlers.tool_call(edit("write")), undefined);
+    },
+    { requirePlanGate: true },
+  ));
 
-test("tarefa que edita continua exigindo plano (regressão)", () =>
-  withWorkerTask(true, () => {
-    const w = loadWorker();
-    const out = start(w) as { systemPrompt: string };
-    assert.match(out.systemPrompt, /orch_submit_plan/);
-  }));
+test("opt-in PI_ORCH_REQUIRE_PLAN_GATE=1: tarefa que edita exige plano (regressão)", () =>
+  withWorkerTask(
+    true,
+    () => {
+      const w = loadWorker();
+      const out = start(w) as { systemPrompt: string };
+      assert.match(out.systemPrompt, /orch_submit_plan/);
+    },
+    { requirePlanGate: true },
+  ));

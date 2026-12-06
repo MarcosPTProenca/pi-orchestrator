@@ -55,6 +55,11 @@ export function modelMessageFor(e: WatchEvent): string {
     "Ferramentas orch_* são suas — nunca peça ao usuário para rodar esses comandos; inspecione antes em modo somente leitura e pergunte em português simples citando o task_id. Nenhuma recuperação é executada sem o pedido dele.",
     "Se houver uma linha de verificação, ela vale mais que o relatório do worker: se disser NÃO VERIFICADA, não diga que a tarefa está concluída; diga o que falta.",
   );
+  if (e.status === "blocked") {
+    lines.push(
+      "Se o bloqueio for leitura de contexto ao seu alcance (ex.: issue, PR ou arquivo), consulte em modo somente leitura e destrave com orch_send. Se depender de decisão humana, escale a pergunta ao usuário e NÃO envie 'aguarde' por orch_send (isso tira a tarefa de blocked).",
+    );
+  }
   return lines.join("\n");
 }
 
