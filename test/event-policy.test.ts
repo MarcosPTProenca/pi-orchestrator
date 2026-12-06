@@ -24,20 +24,20 @@ test("pergunta, falha, perda e erro de lançamento são decisão", () => {
   }
 });
 
-test("transições de plano, paradas e worktrees órfãs têm ação possível: acordam o LLM", () => {
-  for (const name of ["plan-launched", "plan-transition", "worker-stalled", "orphan-worktrees"] as const) {
+test("transições de plano, ociosas, paradas e worktrees órfãs têm ação possível: acordam o LLM", () => {
+  for (const name of [
+    "plan-launched",
+    "plan-transition",
+    "idle-candidates",
+    "worker-stalled",
+    "orphan-worktrees",
+  ] as const) {
     assert.equal(wakesLlm(EVENT_POLICY[name]), true, name);
   }
 });
 
-test("pane ociosa (#101: zero turnos), ação já tomada, encerramento mecânico e falha do monitoramento: não acordam o LLM", () => {
-  for (const name of [
-    "idle-candidates",
-    "pr-merged-with-plan",
-    "ci-action-sent",
-    "herdr-check-failed",
-    "readonly-session",
-  ] as const) {
+test("ação já tomada, encerramento mecânico e falha do monitoramento: não acordam o LLM", () => {
+  for (const name of ["pr-merged-with-plan", "ci-action-sent", "herdr-check-failed", "readonly-session"] as const) {
     assert.equal(wakesLlm(EVENT_POLICY[name]), false, name);
   }
 });

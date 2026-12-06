@@ -60,7 +60,7 @@ const CHANNEL: Record<string, "tela" | "acorda"> = {
   "plan-transition": "acorda",
   "scope-review": "acorda",
   "scope-blocked": "acorda",
-  "idle-candidates": "tela",
+  "idle-candidates": "acorda",
   "worker-stalled": "acorda",
   "orphan-worktrees": "acorda",
   "herdr-check-failed": "tela",
@@ -82,9 +82,8 @@ test("tabela da política: todo tipo de evento tem canal explícito, e rotineiro
   }
 });
 
-test("#101: 30 ciclos de pane ociosa não acordam a LLM nem entram no contexto", () => {
+test("idle-candidates entra no contexto e acorda o LLM para fechar abas sem trabalho", () => {
   const { sink, calls } = fakeSink();
-  for (let i = 0; i < 30; i++) emitEvent(sink, EVENT_POLICY["idle-candidates"], msg);
-  assert.equal(calls.filter((c) => c.method === "sendMessage").length, 0);
-  assert.equal(calls.filter((c) => c.method === "appendEntry").length, 30);
+  emitEvent(sink, EVENT_POLICY["idle-candidates"], msg);
+  assert.deepEqual(calls, [{ method: "sendMessage", args: [msg, { triggerTurn: true, deliverAs: "followUp" }] }]);
 });

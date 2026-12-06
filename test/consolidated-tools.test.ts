@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { MAX_AUTO_RELAUNCH } from "../src/policy/failure.ts";
 import { registerOrchestratorTools, type OrchestratorToolContext } from "../src/orchestrator/tools.ts";
 
 type Executable = {
@@ -43,23 +44,22 @@ test("tools redundantes são consolidadas nos quatro contratos acordados", () =>
     assert.ok(!tools.has(name), `${name} deve ser removida`);
 });
 
-test("orch_plan exige identidade e confirmação humana antes de aprovar e grava os dados autorizados", async () => {
+async function approvePlanWith(params: Record<string, unknown>) {
   const previous = process.env.PI_ORCH_APPROVER_ID;
   process.env.PI_ORCH_APPROVER_ID = "marcos";
   const plan = { id: "p1", title: "Plano", items: [{ id: "1", title: "Item" }] };
   const calls: unknown[][] = [];
-  const planStore = {
-    list: () => ["p1"],
-    show: () => plan,
-    act: (...args: unknown[]) => {
-      calls.push(args);
-      return plan;
-    },
-  };
   let prompt = "";
   let launches = 0;
   const tool = registeredTools({
-    planStore: planStore as never,
+    planStore: {
+      list: () => ["p1"],
+      show: () => plan,
+      act: (...args: unknown[]) => {
+        calls.push(args);
+        return plan;
+      },
+    } as never,
     assertWritable() {},
     launchReady: () => {
       launches++;
@@ -67,43 +67,52 @@ test("orch_plan exige identidade e confirmação humana antes de aprovar e grava
     },
   }).get("orch_plan");
   try {
-    await tool?.execute(
-      "call",
-      {
-        action: "approve",
-        id: "p1",
-        auto_merge: true,
-        max_risk: "L1",
-        operations: { integration_platforms: ["github_pr"] },
-      },
-      undefined,
-      undefined,
-      {
-        ui: {
-          confirm: (_title, message) => {
-            prompt = message;
-            return Promise.resolve(true);
-          },
+    await tool?.execute("call", { action: "approve", id: "p1", ...params }, undefined, undefined, {
+      ui: {
+        confirm: (_title, message) => {
+          prompt = message;
+          return Promise.resolve(true);
         },
       },
-    );
-    assert.match(prompt, /\"title\":\"Plano\"/);
-    assert.equal(calls.length, 1);
-    assert.deepEqual(calls[0]?.[5], {
-      policy_version: 1,
-      approved_by: "marcos",
-      approved_at: (calls[0]?.[5] as { approved_at: string }).approved_at,
-      item_ids: ["1"],
-      close_ticket_on_verified_delivery: false,
-      cleanup_workers: false,
-      recovery_budget: 0,
-      integration_platforms: ["github_pr"],
     });
-    assert.equal(launches, 1);
+    return { prompt, calls, launches };
   } finally {
     if (previous === undefined) delete process.env.PI_ORCH_APPROVER_ID;
     else process.env.PI_ORCH_APPROVER_ID = previous;
   }
+}
+
+test("orch_plan exige identidade e confirmação humana antes de aprovar e grava os dados autorizados", async () => {
+  const { prompt, calls, launches } = await approvePlanWith({
+    auto_merge: true,
+    max_risk: "L1",
+    operations: { integration_platforms: ["github_pr"] },
+  });
+  assert.match(prompt, /\"title\":\"Plano\"/);
+  assert.match(prompt, /\"cleanup_workers\":true/);
+  assert.match(prompt, new RegExp(`\"recovery_budget\":${MAX_AUTO_RELAUNCH}`));
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]?.[5], {
+    policy_version: 1,
+    approved_by: "marcos",
+    approved_at: (calls[0]?.[5] as { approved_at: string }).approved_at,
+    item_ids: ["1"],
+    close_ticket_on_verified_delivery: false,
+    cleanup_workers: true,
+    recovery_budget: MAX_AUTO_RELAUNCH,
+    integration_platforms: ["github_pr"],
+  });
+  assert.equal(launches, 1);
+});
+
+test("orch_plan respeita cleanup_workers=false e recovery_budget=0 quando passados explicitamente", async () => {
+  const { prompt, calls } = await approvePlanWith({
+    operations: { cleanup_workers: false, recovery_budget: 0 },
+  });
+  assert.match(prompt, /\"cleanup_workers\":false/);
+  assert.match(prompt, /\"recovery_budget\":0/);
+  assert.equal((calls[0]?.[5] as { cleanup_workers: boolean }).cleanup_workers, false);
+  assert.equal((calls[0]?.[5] as { recovery_budget: number }).recovery_budget, 0);
 });
 
 test("orch_plan falha fechado sem identidade e sem max_risk para integração", async () => {

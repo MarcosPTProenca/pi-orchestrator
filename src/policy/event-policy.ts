@@ -22,8 +22,8 @@ export const EVENT_POLICY = {
   // keep: revisão de escopo pede ao LLM o subagent oracle; fora do escopo bloqueia o item e pede decisão do usuário.
   "scope-review": "decision",
   "scope-blocked": "decision",
-  // keep: #101, pane ociosa só aparece na tela. O aviso não acorda a LLM e não entra no contexto; a decisão de fechar fica com o usuário, que pode pedir a ação depois.
-  "idle-candidates": "routine",
+  // keep: IdleWatch deduplica por conjunto + janela de lembrete; acordar o LLM é necessário para fechar abas encerradas/falhas via orch_close.
+  "idle-candidates": "decision",
   // keep: #101, encerramento mecânico com plano avançado pelo código: nada a decidir, só visibilidade na tela.
   "pr-merged-with-plan": "routine",
   "worker-stalled": "decision",

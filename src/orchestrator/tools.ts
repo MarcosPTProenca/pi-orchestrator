@@ -745,6 +745,9 @@ async function authorizationForApproval(
   const operationRecord = operations ?? {};
   assertIntegrationGrant(autoMerge, maxRisk, operationRecord);
   if (!toolCtx) throw new Error("confirmação humana indisponível; aprovação bloqueada");
+  const cleanupWorkers = operationRecord.cleanup_workers !== false;
+  const recoveryBudget =
+    typeof operationRecord.recovery_budget === "number" ? operationRecord.recovery_budget : MAX_AUTO_RELAUNCH;
   const confirmed = await toolCtx.ui.confirm(
     "Confirmar aprovação do plano",
     JSON.stringify({
@@ -753,7 +756,11 @@ async function authorizationForApproval(
       items: current.items.map((item) => ({ id: item.id, title: item.title })),
       auto_merge: autoMerge === true,
       max_risk: maxRisk ?? null,
-      operations: operationRecord,
+      operations: {
+        ...operationRecord,
+        cleanup_workers: cleanupWorkers,
+        recovery_budget: recoveryBudget,
+      },
     }),
   );
   if (!confirmed) throw new Error("aprovação cancelada pelo usuário");
@@ -763,8 +770,8 @@ async function authorizationForApproval(
     approved_at: new Date().toISOString(),
     item_ids: current.items.map((item) => item.id),
     close_ticket_on_verified_delivery: operationRecord.close_ticket_on_verified_delivery === true,
-    cleanup_workers: operationRecord.cleanup_workers === true,
-    recovery_budget: typeof operationRecord.recovery_budget === "number" ? operationRecord.recovery_budget : 0,
+    cleanup_workers: cleanupWorkers,
+    recovery_budget: recoveryBudget,
     integration_platforms: Array.isArray(operationRecord.integration_platforms)
       ? (operationRecord.integration_platforms as ("github_pr" | "direct_push")[])
       : [],
