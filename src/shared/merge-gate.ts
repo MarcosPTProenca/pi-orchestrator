@@ -10,6 +10,7 @@ import {
   type TicketFacts,
 } from "./merge-policy.ts";
 import { FAILING } from "./prs.ts";
+import { isRiskGateExperimentalEnabled, type ReviewRoute, type RiskRouteDecision } from "./risk-merge-gate.ts";
 
 const REQUIRED_CHECKS = ["test"] as const;
 const TRUSTED_CI_APP = "github-actions";
@@ -69,6 +70,7 @@ export interface IntegrationInput {
   reviewer?: TrustedReviewer | null;
   review?: ReviewVerdictInput | null;
   expected_head_sha: string;
+  risk_gate?: { enabled?: boolean; decision: RiskRouteDecision };
 }
 
 type IntegrationDecision =
@@ -87,6 +89,7 @@ export interface IntegrationResult {
   reasons: IntegrationReason[];
   setup_steps: string[];
   merge_args: string[] | null;
+  risk_route?: ReviewRoute;
 }
 
 const reason = (code: string, message: string): IntegrationReason => ({ code, message });
@@ -293,10 +296,36 @@ function decideReady(input: ReadyInput): IntegrationResult {
   return afterGate(input, gate, review);
 }
 
-export function decideIntegration(input: IntegrationInput): IntegrationResult {
+function decideWithoutRiskGate(input: IntegrationInput): IntegrationResult {
   const ready = prepare(input);
   if ("decision" in ready) return ready;
   return decideReady(ready);
+}
+
+export function decideIntegration(input: IntegrationInput): IntegrationResult {
+  const riskGate = input.risk_gate;
+  const riskOn = riskGate !== undefined && (riskGate.enabled ?? isRiskGateExperimentalEnabled());
+  if (!riskOn) return decideWithoutRiskGate(input);
+  const d = riskGate.decision;
+  if (d.route === "blocked_unverified") {
+    return failWith(input, "blocked", [reason("risk_unverified", d.reasons.join("; ") || "risco unverified")], {
+      risk_route: d.route,
+    });
+  }
+  const base = decideWithoutRiskGate(input);
+  if (base.decision !== "blocked" && !d.approval_satisfied) {
+    return {
+      ...base,
+      decision: "manual_approval",
+      merge_args: null,
+      risk_route: d.route,
+      reasons: [
+        reason("risk_human_review_required", d.reasons.join("; ") || "revisão humana obrigatória"),
+        ...base.reasons,
+      ],
+    };
+  }
+  return { ...base, risk_route: d.route };
 }
 
 interface IntegrationRecord {
@@ -371,6 +400,7 @@ export interface RequestParams {
   ticket: TicketFacts | null;
   reviewer?: TrustedReviewer | null;
   review?: ReviewVerdictInput | null;
+  risk_gate?: { enabled?: boolean; decision: RiskRouteDecision };
 }
 
 export async function requestIntegration(
@@ -400,6 +430,7 @@ export async function requestIntegration(
     reviewer: params.reviewer,
     review: params.review,
     expected_head_sha: params.expected_head_sha,
+    risk_gate: params.risk_gate,
   });
   if (result.decision !== "merge_requested") return result;
 

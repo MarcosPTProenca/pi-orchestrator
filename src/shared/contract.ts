@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { TurnSummary } from "./usage.ts";
 import { textOf } from "./text-value.ts";
 import type { DialogueRecord } from "./dialogue.ts";
+import type { TaskRiskRouteSummary } from "./risk-merge-gate.ts";
 
 export const REPORT_STATUSES = ["done", "blocked", "failed"] as const;
 type ReportStatus = (typeof REPORT_STATUSES)[number];
@@ -109,6 +110,7 @@ export interface TaskRecord {
   source?: string | null;
   branch?: string | null;
   verification?: { verdict: "approved" | "rejected" | "not_applicable" | "unverified"; reason: string } | null;
+  risk_route?: TaskRiskRouteSummary | null;
   usage?: {
     input: number;
     output: number;
