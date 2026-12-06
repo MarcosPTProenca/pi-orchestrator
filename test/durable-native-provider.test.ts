@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import {
   createNativeProviderStream,
   nativeInputSubmission,
+  type NativeDurableRequest,
   type NativeDurableResponse,
 } from "../src/durable/native-provider.ts";
 import { orchestratorUsage } from "../src/shared/usage.ts";
@@ -78,6 +80,7 @@ test("#341 requestId não depende do índice em memória do histórico do chat",
       {
         messages: [
           { role: "user", content: "turno antigo", timestamp: 1111 },
+          fauxAssistantMessage("resp", { timestamp: 2222 }),
           { role: "user", content: "mesmo turno", timestamp: 5555 },
         ],
       } as ProviderContext,
@@ -163,4 +166,66 @@ test("#341 native provider rejeita tool indisponível, imagens, continuação e 
     requestId: "ev:1",
     whenBusy: "followUp",
   });
+});
+
+test("#341 native provider combina todas as mensagens user finais do turno (ex.: custom_message de before_agent_start)", async () => {
+  const captured: NativeDurableRequest[] = [];
+  const streamSimple = createNativeProviderStream((req) => {
+    captured.push(req);
+    return Promise.resolve({ kind: "text", text: "ok" });
+  });
+
+  await collect(
+    streamSimple(
+      model,
+      {
+        messages: [
+          { role: "system", content: "rules", timestamp: 1 },
+          { role: "user", content: "Analise o VISION.md", timestamp: 100 },
+          { role: "user", content: "handoff", timestamp: 101 },
+          { role: "user", content: "Estado do git", timestamp: 102 },
+        ],
+      } as ProviderContext,
+      { sessionId: "s-trail" },
+    ),
+  );
+  assert.equal(captured[0]?.kind, "input");
+  if (captured[0]?.kind === "input") {
+    assert.equal(captured[0].content, "Analise o VISION.md\n\nhandoff\n\nEstado do git");
+    assert.equal(captured[0].requestId.startsWith("s-trail:msg:100:"), true);
+  }
+
+  await collect(
+    streamSimple(
+      model,
+      {
+        messages: [
+          { role: "user", content: "turno antigo", timestamp: 10 },
+          fauxAssistantMessage("ok", { timestamp: 20 }),
+          { role: "user", content: "[event_id:ev-99] worker pronto", timestamp: 30 },
+          { role: "user", content: "Estado do git", timestamp: 31 },
+        ],
+      } as ProviderContext,
+      { sessionId: "s-trail" },
+    ),
+  );
+  assert.equal(captured[1]?.kind, "input");
+  if (captured[1]?.kind === "input") {
+    assert.equal(captured[1].content, "[event_id:ev-99] worker pronto\n\nEstado do git");
+    assert.equal(captured[1].requestId, "ev:ev-99");
+  }
+
+  const imgEvents = await collect(
+    streamSimple(
+      model,
+      {
+        messages: [
+          { role: "user", content: [{ type: "image", data: "AA==", mimeType: "image/png" }], timestamp: 40 },
+          { role: "user", content: "Estado do git", timestamp: 41 },
+        ],
+      } as ProviderContext,
+      { sessionId: "s-trail" },
+    ),
+  );
+  assert.equal(imgEvents.at(-1)?.type, "error");
 });

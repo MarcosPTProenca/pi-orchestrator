@@ -135,6 +135,37 @@ async function produce(
   }
 }
 
+type TranscriptUserMessage = Extract<TranscriptContext["messages"][number], { role: "user" }>;
+
+function extractUserText(message: TranscriptUserMessage): string | Error {
+  if (typeof message.content === "string") return message.content;
+  if (message.content.every((part) => part.type === "text")) {
+    return message.content.map((part) => part.text).join("");
+  }
+  return new Error("Durable provider does not support image input");
+}
+
+function collectTrailingUsers(messages: TranscriptContext["messages"]): TranscriptUserMessage[] {
+  const users: TranscriptUserMessage[] = [];
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message?.role !== "user") break;
+    users.unshift(message);
+  }
+  return users;
+}
+
+function buildUserContent(users: readonly TranscriptUserMessage[]): string | Error {
+  const parts: string[] = [];
+  for (const user of users) {
+    const text = extractUserText(user);
+    if (text instanceof Error) return text;
+    if (text.trim()) parts.push(text);
+  }
+  if (parts.length === 0) return new Error("Durable provider requires non-empty text input");
+  return parts.join("\n\n");
+}
+
 function requestFrom(
   context: TranscriptContext,
   options: SimpleStreamOptions,
@@ -158,14 +189,13 @@ function requestFrom(
   if (!last || last.role !== "user") {
     return new Error("Durable provider accepts only a new user turn or native tool result");
   }
-  let content: string;
-  if (typeof last.content === "string") content = last.content;
-  else if (last.content.every((part) => part.type === "text")) content = last.content.map((part) => part.text).join("");
-  else return new Error("Durable provider does not support image input");
-  if (!content.trim()) return new Error("Durable provider requires non-empty text input");
+  const users = collectTrailingUsers(context.messages);
+  const content = buildUserContent(users);
+  if (content instanceof Error) return content;
+  const firstUser = users[0];
   const eventMatch = EVENT_ID_RE.exec(content)?.[1]?.trim();
   const digest = createHash("sha256").update(content).digest("hex").slice(0, 24);
-  const requestId = eventMatch ? `ev:${eventMatch}` : `${sessionId}:msg:${last.timestamp}:${digest}`;
+  const requestId = eventMatch ? `ev:${eventMatch}` : `${sessionId}:msg:${firstUser.timestamp}:${digest}`;
   return {
     kind: "input",
     sessionId,
