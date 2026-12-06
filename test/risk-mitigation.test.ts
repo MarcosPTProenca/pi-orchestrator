@@ -75,22 +75,42 @@ function runRound(
   });
 }
 
-test("#339 flag experimental vem desligada por padrão e bloqueia execução automática", async () => {
-  assert.equal(isRiskMitigationExperimentalEnabled({}), false);
+test("#339 flag de mitigação vem ligada por padrão e respeita kill-switch", async () => {
+  assert.equal(isRiskMitigationExperimentalEnabled({}), true);
   assert.equal(isRiskMitigationExperimentalEnabled({ PI_ORCH_RISK_MITIGATION_EXPERIMENTAL: "1" }), true);
+  assert.equal(isRiskMitigationExperimentalEnabled({ PI_ORCH_RISK_MITIGATION_EXPERIMENTAL: "0" }), false);
 
   const prev = process.env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL;
   delete process.env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL;
   try {
     const before = await makeAssessment({ external_consumers_observed: false });
-    const res = runRound(before, planRiskMitigations(before, routeFor(before))[0], {
+    const next = await makeAssessment({ head_sha: SHA_2 });
+    const action = planRiskMitigations(before, routeFor(before))[0];
+
+    const resOn = runRound(before, action, {
       enabled: undefined,
-      next_assessment: await makeAssessment({ head_sha: SHA_2 }),
+      next_assessment: next,
       authorization_allows_auto_merge: true,
     });
-    assert.equal(res.status, "stopped_disabled");
+    assert.equal(resOn.status, "mitigated");
+
+    const resOverrideOff = runRound(before, action, {
+      enabled: false,
+      next_assessment: next,
+      authorization_allows_auto_merge: true,
+    });
+    assert.equal(resOverrideOff.status, "stopped_disabled");
+
+    process.env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL = "0";
+    const resEnvOff = runRound(before, action, {
+      enabled: undefined,
+      next_assessment: next,
+      authorization_allows_auto_merge: true,
+    });
+    assert.equal(resEnvOff.status, "stopped_disabled");
   } finally {
     if (prev !== undefined) process.env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL = prev;
+    else delete process.env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL;
   }
 });
 

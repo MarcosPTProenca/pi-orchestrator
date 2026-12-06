@@ -1,6 +1,6 @@
 # ADR 0001: Ownership, Single Source of Truth e Transição para Pi Durable
 
-- **Status:** Aceito (Fase 1 — opt-in atrás de `PI_ORCH_RUNTIME=durable`, padrão `legacy`)
+- **Status:** Aceito (Fase 2 — padrão `durable`, rollback imediato via `PI_ORCH_RUNTIME=legacy`)
 - **Escopo:** Issues `#340`, `#341`, `#342` (PR `#329`)
 
 ## Contexto
@@ -44,9 +44,9 @@ O Orquestrador precisa sobreviver a crashes (`SIGKILL`), reinícios de sessão e
 - **Descartável (nunca copiado nem versionado):** worktrees temporárias de testes, `~/.pi/agent` (jamais tocado por testes/scripts), logs transitórios e tokens locais.
 - Pacotes Pi unificados na raiz em `1.7.0` (`@earendil-works/{pi-coding-agent,pi-durable,pi-ai,chord}`).
 
-### 6. Rollout Opt-in e Rollback Imediato
+### 6. Rollout como Padrão e Rollback Imediato
 
 - `PI_ORCH_RUNTIME=legacy|durable` seleciona o runtime em `bin/pi-factory` e `src/orchestrator/extension.ts`.
-- O padrão permanece **`legacy`** até validação completa e autorização humana explícita.
+- O padrão autorizado é **`durable`**; definir `PI_ORCH_RUNTIME=legacy` executa rollback imediato.
 - Valores diferentes de `legacy`/`durable` falham fechado antes de abrir o Pi.
-- **Rollback:** basta encerrar a sessão `durable` (liberando `owner.json`) e reiniciar com `PI_ORCH_RUNTIME=legacy` (ou sem a variável); `state.json`, `plans/`, `outbox`, `pending_ask` e `acks.json` permanecem integralmente legíveis sem migração destrutiva.
+- **Rollback:** basta encerrar a sessão `durable` (liberando `owner.json`) e reiniciar com `PI_ORCH_RUNTIME=legacy`; `state.json`, `plans/`, `outbox`, `pending_ask` e `acks.json` permanecem integralmente legíveis sem migração destrutiva.
