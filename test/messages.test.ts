@@ -224,3 +224,25 @@ test("pergunta repetida pelo worker não reabre o aviso; pergunta nova avisa de 
   writeReport(t.task_dir, t.task_id, { status: "blocked", question: "C ou D?" }, "3");
   assert.ok(await h.orch.noticeFor(t.task_id), "pergunta nova avisa");
 });
+
+test("modelMessageFor em blocked orienta resolver leitura ao alcance e proíbe mandar aguarde por orch_send", () => {
+  const blockedMsg = modelMessageFor({
+    ...base,
+    status: "blocked",
+    question: "Não consegui ler o corpo da issue #87.",
+  } as never);
+  assert.match(blockedMsg, /somente leitura.*destrave com orch_send/i);
+  assert.match(blockedMsg, /NÃO envie 'aguarde' por orch_send/);
+
+  const doneMsg = modelMessageFor({
+    ...base,
+    status: "done",
+    result: "Concluído",
+  } as never);
+  assert.doesNotMatch(doneMsg, /aguarde/);
+});
+
+test("papel do orquestrador orienta destravar blocked de leitura por orch_send sem mandar aguarde", () => {
+  assert.match(ORCHESTRATOR_ROLE, /Dúvida operacional de worker você responde diretamente/);
+  assert.match(ORCHESTRATOR_ROLE, /blocked de leitura.*orch_send.*aguarde/i);
+});

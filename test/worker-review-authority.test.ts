@@ -1,7 +1,7 @@
 import { asPromise } from "./fakes.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { workerToolSet } from "../src/shared/worker-tools.ts";
+import { workerExcludedTools, workerToolSet } from "../src/shared/worker-tools.ts";
 import { asWorker, loadWorker } from "./worker-harness.ts";
 
 async function toolCall(input: Record<string, unknown>): Promise<{ block?: boolean; reason?: string } | undefined> {
@@ -13,6 +13,10 @@ async function toolCall(input: Record<string, unknown>): Promise<{ block?: boole
 test("nenhum modo expõe ferramenta de veredito de review ao worker", () => {
   for (const mode of ["report", "design", "direct-pr"] as const) {
     assert.ok(!workerToolSet(mode, []).includes("orch_review_verdict"), `${mode} ainda expõe orch_review_verdict`);
+    assert.ok(
+      workerExcludedTools(mode, []).includes("orch_review_verdict"),
+      `${mode} deve excluir orch_review_verdict`,
+    );
   }
 });
 

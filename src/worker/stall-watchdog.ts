@@ -13,6 +13,8 @@ export interface StallWatchdogOptions {
 export class StallWatchdog {
   private handle: unknown = null;
   private armed = false;
+  private turnActive = false;
+  private activeTools = 0;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly clearTimer: (handle: unknown) => void;
 
@@ -28,6 +30,8 @@ export class StallWatchdog {
   }
 
   start(): void {
+    this.turnActive = true;
+    this.activeTools = 0;
     this.armed = true;
     this.reset();
   }
@@ -37,8 +41,24 @@ export class StallWatchdog {
   }
 
   pause(): void {
+    this.turnActive = false;
+    this.activeTools = 0;
     this.armed = false;
     this.clear();
+  }
+
+  toolStart(): void {
+    this.activeTools++;
+    this.armed = false;
+    this.clear();
+  }
+
+  toolEnd(): void {
+    this.activeTools = Math.max(0, this.activeTools - 1);
+    if (this.turnActive && this.activeTools === 0) {
+      this.armed = true;
+      this.reset();
+    }
   }
 
   private reset(): void {
@@ -46,6 +66,7 @@ export class StallWatchdog {
     this.handle = this.setTimer(() => {
       this.handle = null;
       this.armed = false;
+      this.turnActive = false;
       this.opts.onStall();
     }, this.opts.idleMs);
   }

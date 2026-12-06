@@ -36,7 +36,7 @@ import {
   stopSummary,
 } from "../shared/dialogue.ts";
 import { appendHistory, readHistory, type HistoryInput, type HistoryPage } from "../shared/history.ts";
-import { invalidToolRelease, workerToolArgs, workerToolSet } from "../shared/worker-tools.ts";
+import { invalidToolRelease, makeToolPolicy, workerToolArgs } from "../shared/worker-tools.ts";
 import { clampLines, logError, maskSecrets } from "../shared/logs.ts";
 import { summarizeTurns, type TurnRecord } from "../shared/usage.ts";
 import { classifyFailure } from "../policy/failure.ts";
@@ -50,6 +50,8 @@ import {
   type TaskStatus,
 } from "../shared/contract.ts";
 import type { Report } from "../shared/contract.ts";
+import { git } from "../shared/git.ts";
+import { ghEnvFor } from "../shared/prs.ts";
 import { readPublishState, type PublishState } from "../shared/publish.ts";
 import type { LeaseFacts } from "../shared/worktrees.ts";
 import { diagnoseLostTask, lostSummary, type ReportFact, type WorktreeFact } from "./lost-diagnosis.ts";
@@ -81,6 +83,23 @@ export interface OrchDeps {
   hookUrl?: string;
   hookToken?: string;
   onTerminal?: (taskId: string) => void;
+  workerGhEnv?: (projectPath: string) => Record<string, string>;
+}
+
+// keep: resolve GH_TOKEN pessoal só pelo env da aba do worker, sem vazar em argv nem em repositórios de outra org.
+export function workerGhEnvFor(
+  projectPath: string,
+  readRemote: (dir: string) => string | null = (dir) => git(dir, ["remote", "get-url", "origin"]),
+  resolveGhEnv: (remote: string, base: NodeJS.ProcessEnv) => NodeJS.ProcessEnv = ghEnvFor,
+): Record<string, string> {
+  try {
+    const remote = readRemote(projectPath);
+    if (!remote) return {};
+    const token = resolveGhEnv(remote, {}).GH_TOKEN;
+    return token ? { GH_TOKEN: token } : {};
+  } catch {
+    return {};
+  }
 }
 
 const DRY_RUN_WORKTREE = "(worktree arrendada no lançamento real)";
@@ -107,11 +126,13 @@ function strictestRisk(a: RiskCeiling | undefined, b: RiskCeiling | undefined): 
 
 function relaunchInput(old: TaskRecord, model: string | undefined, notice: string): DelegateInput {
   const base = old.delegate_input as unknown as DelegateInput;
+  const { launch_key: _oldLaunchKey, ...rest } = base;
+  void _oldLaunchKey;
   const original = base.constraints ?? [];
   const autoMerge = old.auto_merge === false || base.auto_merge === false ? false : (base.auto_merge ?? old.auto_merge);
   const maxRisk = strictestRisk(old.max_risk, base.max_risk);
   return {
-    ...base,
+    ...rest,
     model: model ?? old.model ?? undefined,
     constraints: [...original.filter((c) => !c.startsWith(RELAUNCH_MARK)), notice],
     ...(autoMerge === undefined ? {} : { auto_merge: autoMerge }),
@@ -254,7 +275,7 @@ interface LaunchParts {
 
 function launchCommand(p: LaunchParts): string[] {
   // keep: o Herdr recusa texto multilinha em argumento; o brief completo chega pela extensão do worker.
-  // keep: --tools é lista de permissão; sem ela o worker herdaria todas as ferramentas e servidores MCP do usuário.
+  // keep: herda o Pi global com --exclude-tools + --no-mcp para preservar ferramentas do usuário sem liberar coordenação/MCP por padrão.
   // keep: o hook pr-review da Factory roda no worker e é o único disparador de review (um por PR/head).
   const piArgs = ["-e", p.workerExtPath, ...hookArgs(p.prReviewHookPath), ...workerToolArgs(p.mode, p.releases)];
   if (p.forkSession) piArgs.push("--fork", p.forkSession);
@@ -547,11 +568,13 @@ export class Orchestrator {
       return { ws: space, tab, spaceId: space.workspace_id };
     }
     const ws = await this.ensureWorkspace(input.project_path, p.projectId);
+    const ghEnv = (this.d.workerGhEnv ?? workerGhEnvFor)(input.project_path);
     const tab = await this.d.herdr.createTab({
       workspaceId: ws.workspace_id,
       cwd: worktree,
       label,
       env: {
+        ...ghEnv,
         PI_ORCH_ROLE: "worker",
         PI_ORCH_TASK_ID: taskId,
         PI_ORCH_TASK_DIR: taskDir,
@@ -584,7 +607,7 @@ export class Orchestrator {
     const projectId = this.projectIdFor(input.project_path);
     const intake = buildIntake({ ...input, model });
     const releases = input.allowed_tools ?? [];
-    const toolPolicy = JSON.stringify({ mode: intake.mode, allowed: workerToolSet(intake.mode, releases) });
+    const toolPolicy = JSON.stringify(makeToolPolicy(intake.mode, releases));
     const projected = this.d.presentationSpaces === true && !this.d.dryRun;
     if (projected) await this.assertSpacesFloor();
 

@@ -113,9 +113,8 @@ function toolGateReason(toolName: string): string | null {
 function releasedToolsFromPolicy(): string[] {
   try {
     const policy = JSON.parse(process.env.PI_ORCH_TOOL_POLICY ?? "null") as Partial<ToolPolicy> | null;
-    return Array.isArray(policy?.allowed)
-      ? [...new Set(policy.allowed.filter((entry): entry is string => isToolRelease(entry)))]
-      : [];
+    const raw = Array.isArray(policy?.released) ? policy.released : policy?.allowed;
+    return Array.isArray(raw) ? [...new Set(raw.filter((entry): entry is string => isToolRelease(entry)))] : [];
   } catch {
     return [];
   }
@@ -124,6 +123,9 @@ function releasedToolsFromPolicy(): string[] {
 const hasTicket = (dir: string | undefined): dir is string => !!dir && existsSync(join(dir, TICKET_FILE));
 
 const isReportTask = (dir: string): boolean => safeTicket(dir)?.mode === "report";
+
+const requirePlanGate = (): boolean =>
+  process.env.PI_ORCH_REQUIRE_PLAN_GATE === "1" || process.env.PI_ORCH_REQUIRE_PLAN_GATE === "true";
 
 function planGateReason(dir: string | undefined): string | null {
   if (!hasTicket(dir)) return null;
@@ -147,8 +149,11 @@ function prepareTicket(dir: string, root: string): void {
     return;
   }
   const fingerprint = ticketFingerprint(ticket);
-  // keep: plano existe para guardar a edição; modo report só lê, e exigir plano prendia worker de inspeção sem nada a planejar.
-  if (ticket.mode === "report") {
+  if (readPhase(dir)?.phase === "PLAN_REVIEW" && pendingPlanRevision(dir)) {
+    return;
+  }
+  // keep: por padrão o worker segue o fluxo natural sem trava pré-edição; PI_ORCH_REQUIRE_PLAN_GATE=1 reativa PREFLIGHT obrigatório.
+  if (ticket.mode === "report" || !requirePlanGate()) {
     writePhase(dir, { phase: "PLAN_READY", ticket_fingerprint: fingerprint });
     return;
   }
@@ -488,7 +493,10 @@ class WorkerRuntime {
     const withPreamble = base.includes(WORKER_PREAMBLE) ? base : `${base}\n\n${WORKER_PREAMBLE}`;
     if (hasTicket(this.taskDir)) prepareTicket(this.taskDir, process.cwd());
     const withProtocol =
-      hasTicket(this.taskDir) && !isReportTask(this.taskDir) && !withPreamble.includes(PLAN_PROTOCOL)
+      requirePlanGate() &&
+      hasTicket(this.taskDir) &&
+      !isReportTask(this.taskDir) &&
+      !withPreamble.includes(PLAN_PROTOCOL)
         ? `${withPreamble}\n\n${PLAN_PROTOCOL}`
         : withPreamble;
     const note = hasTicket(this.taskDir) ? publishNoteFor(this.taskDir, process.cwd()) : null;
@@ -749,8 +757,8 @@ class WorkerRuntime {
     this.usageFile = join(this.taskDir, "usage.json");
     this.pi.on("agent_start", (_event, ctx) => this.onAgentStart(_event, ctx));
     this.pi.on("message_update", () => this.watchdog.progress());
-    this.pi.on("tool_execution_start", () => this.watchdog.pause());
-    this.pi.on("tool_execution_end", () => this.watchdog.start());
+    this.pi.on("tool_execution_start", () => this.watchdog.toolStart());
+    this.pi.on("tool_execution_end", () => this.watchdog.toolEnd());
     this.pi.on("agent_end", (event, ctx) => this.onAgentEnd(event, ctx));
     this.pi.registerTool({
       name: "orch_mark_tdd",
