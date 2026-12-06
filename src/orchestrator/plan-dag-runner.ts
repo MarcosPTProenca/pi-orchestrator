@@ -10,6 +10,8 @@ import {
   type UiDeliveryResult,
 } from "../shared/delivery-docs.ts";
 import { readPublishState } from "../shared/publish.ts";
+import type { TrackerCloser } from "../shared/tracker-close.ts";
+import { executeTrackerClose } from "./tracker-close.ts";
 import type { DelegateInput } from "../shared/task.ts";
 import { projectLabel } from "./messages.ts";
 import { guardPlanStep, type PlanFailure, type PlanFailureWatch } from "./plan-failures.ts";
@@ -36,7 +38,13 @@ export interface PrRef {
 }
 
 export type PlanDagEventKind =
-  "plan-launched" | "launch-failed" | "plan-completed" | "scope-blocked" | "plan-transition";
+  | "plan-launched"
+  | "launch-failed"
+  | "plan-completed"
+  | "scope-blocked"
+  | "plan-transition"
+  | "tracker-closed"
+  | "tracker-close-pending";
 
 export interface PlanDagRunnerDeps {
   planStore: PlanStore;
@@ -63,6 +71,7 @@ export interface PlanDagRunnerDeps {
     uiGate?: UiDeliveryResult,
   ) => void;
   visionNote: (projectPath: string) => string;
+  trackerCloser?: TrackerCloser;
   onEvent: (kind: PlanDagEventKind, content: string) => void;
   onPlanFailure: (failure: PlanFailure) => void;
 }
@@ -221,6 +230,7 @@ export class PlanDagRunner {
             (failure) => this.d.onPlanFailure(failure),
           );
         }
+        await this.retryPendingTrackers(planId);
       },
       (failure) => this.d.onPlanFailure(failure),
     );
@@ -272,6 +282,7 @@ export class PlanDagRunner {
     this.d.markPrChecked(task.task_id);
     if (!(await this.d.isPrMerged(task, pr))) return;
     if (this.d.planStore.markMerged(task.task_id).length === 0) return;
+    await this.closeItemTracker(planId, item.id, url ?? `pr#${pr.number}`, `PR #${pr.number} mergeada e verificada`);
     this.d.onEvent(
       "plan-transition",
       `Plano ${planId}, item ${item.id}: PR #${pr.number} mergeada (tarefa ${task.task_id}). Lançando o próximo passo.`,
@@ -310,11 +321,82 @@ export class PlanDagRunner {
       return;
     }
     if (this.d.planStore.markTaskDone(task.task_id).length === 0) return;
+    const published = task.mode === "direct-push" ? readPublishState(task.task_dir) : null;
+    const deliveryRef = published?.pushed_sha ?? task.artifacts[0] ?? task.task_id;
+    await this.closeItemTracker(
+      planId,
+      item.id,
+      deliveryRef,
+      `Entrega ${task.mode ?? "sem PR"} verificada (${deliveryRef})`,
+    );
     const scopeLine = item.scope?.verdict === "aligned" ? ` Escopo conferido: ${item.scope.reason}.` : "";
     this.d.onEvent(
       "plan-transition",
       `Plano ${planId}, item ${item.id}: tarefa ${task.task_id} concluída sem PR.${scopeLine} Lançando o próximo passo.`,
     );
     await this.advancePlans();
+  }
+
+  private safeTask(taskId: string): TaskRecord | null {
+    try {
+      return this.d.getTask(taskId);
+    } catch {
+      return null;
+    }
+  }
+
+  private async retryPendingTrackers(planId: string): Promise<void> {
+    if (!this.d.trackerCloser) return;
+    const pending = this.d.planStore
+      .show(planId)
+      .items.filter(
+        (i) => (i.status === "merged" || i.status === "done") && i.tracker_close?.status === "pending_retry",
+      );
+    for (const item of pending) {
+      const ref = item.pr ?? item.delivery?.head_sha ?? item.task_id ?? item.id;
+      await this.closeItemTracker(planId, item.id, ref, `Entrega verificada (${ref})`);
+    }
+  }
+
+  async closeTrackerForTask(taskId: string, deliveryRef: string, evidenceNote: string): Promise<void> {
+    for (const planId of this.d.planStore.list()) {
+      for (const item of this.d.planStore.show(planId).items) {
+        if (item.task_id === taskId && (item.status === "merged" || item.status === "done")) {
+          await this.closeItemTracker(planId, item.id, deliveryRef, evidenceNote);
+        }
+      }
+    }
+  }
+
+  private async closeItemTracker(
+    planId: string,
+    itemId: string,
+    deliveryRef: string,
+    evidenceNote: string,
+  ): Promise<void> {
+    if (!this.d.trackerCloser) return;
+    const plan = this.d.planStore.show(planId);
+    const item = plan.items.find((i) => i.id === itemId);
+    if (!item) return;
+    const task = item.task_id ? this.safeTask(item.task_id) : null;
+    const record = await executeTrackerClose(
+      { plan, item, task, delivery_ref: deliveryRef, verified: true, evidence_note: evidenceNote },
+      { closer: this.d.trackerCloser, now: () => new Date().toISOString() },
+    );
+    if (!record) return;
+    this.d.planStore.recordTrackerClose(planId, itemId, record);
+    if (record.status === "closed" || record.status === "already_closed") {
+      this.d.onEvent(
+        "tracker-closed",
+        `Plano ${planId}, item ${item.id} (${item.title}): ticket ${record.target ?? ""} (${record.status}).`,
+      );
+      return;
+    }
+    if (record.status === "pending_retry") {
+      this.d.onEvent(
+        "tracker-close-pending",
+        `Plano ${planId}, item ${item.id} (${item.title}): entrega verificada, mas fechamento de ${record.target ?? "ticket"} ficou pendente (${record.reason ?? "indisponível"}). Nova tentativa automática no próximo ciclo.`,
+      );
+    }
   }
 }

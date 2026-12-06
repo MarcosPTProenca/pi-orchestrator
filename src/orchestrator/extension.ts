@@ -50,6 +50,7 @@ import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.
 import { PlanStore, type PlanItem, type ScopeBinding } from "./plans.ts";
 import { PlanDagRunner } from "./plan-dag-runner.ts";
 import type { DeliveryDocs, UiDeliveryResult } from "../shared/delivery-docs.ts";
+import { createDefaultTrackerCloser } from "../shared/tracker-close.ts";
 import { missingVisionNotice, parseScopeVerdict, scopeReviewText } from "./scope.ts";
 import { git } from "../shared/git.ts";
 import { readVision } from "../shared/intake.ts";
@@ -475,6 +476,7 @@ class ExtensionRuntime {
     requestScopeReview: (task, planId, item, binding, docs, uiGate) =>
       this.requestScopeReview(task, planId, item, binding, docs, uiGate),
     visionNote: (projectPath) => this.visionNote(projectPath),
+    trackerCloser: createDefaultTrackerCloser(),
     onEvent: (kind, content) =>
       emitEvent(this.eventSink, EVENT_POLICY[kind], {
         customType: "orch-event",
@@ -595,6 +597,11 @@ class ExtensionRuntime {
       const outcome = await this.orch.closeMerged(t.task_id);
       const plan = this.planStore.markMerged(t.task_id).map((m) => `plano ${m.plan}, item ${m.item}`);
       this.planStore.recordDelivery({ name: "merged", task_id: t.task_id, pr: source });
+      await this.planRunner.closeTrackerForTask(
+        t.task_id,
+        source,
+        `PR #${pr.number} (${source}) mergeada e verificada`,
+      );
       await this.advancePlans();
       const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
       const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
