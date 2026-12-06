@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { pathToFileURL } from "node:url";
 import { buildIntake } from "../src/shared/intake.ts";
 import { isUiPath, mentionedUiPaths } from "../src/shared/ui-files.ts";
 
@@ -78,3 +79,34 @@ test("#229 URL de página não conta como arquivo de interface citado no pedido"
   assert.deepEqual(mentionedUiPaths("Confira https://example.com/app/index.html e depois."), []);
   assert.deepEqual(mentionedUiPaths("Veja src/App.tsx e https://example.com/a/b.css"), ["src/App.tsx"]);
 });
+
+const hookUiGate = join(homedir(), ".pi", "agent", "extensions", "pr-review-hook", "ui-gate.ts");
+test(
+  "#229 isUiPath do repositório coincide com o hook global ui-gate.ts",
+  { skip: !existsSync(hookUiGate) && "hook global ui-gate.ts ausente" },
+  async () => {
+    const hook = (await import(pathToFileURL(hookUiGate).href)) as { isUiPath: (path: string) => boolean };
+    const cases = [
+      "frontend/src/pages/Dashboards.tsx",
+      "src/App.vue",
+      "site/index.html",
+      "frontend/src/styles/tokens.css",
+      "frontend/src/components/Estados.ts",
+      "src\\components\\Button.tsx",
+      "backend/app/routes.py",
+      "backend/templates/page.html",
+      "server/api/users.ts",
+      "infra/web/page.html",
+      "docs/guia.md",
+      "docs/demo.html",
+      "frontend/src/pages/Dashboards.test.tsx",
+      "src/components/Card.spec.js",
+      "scripts/deploy.js",
+      "tools/build.ts",
+      ".github/workflows/ci.yml",
+    ];
+    for (const path of cases) {
+      assert.equal(isUiPath(path), hook.isUiPath(path), `divergência em ${path}`);
+    }
+  },
+);
