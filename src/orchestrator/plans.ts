@@ -93,6 +93,8 @@ export interface PlanItem {
   delivery: ItemDelivery | null;
   scope: ScopeReview | null;
   tracker_close?: ItemTrackerClose | null;
+  worker_cleaned_at?: string | null;
+  cleanup_note?: string | null;
   updated_at: string;
 }
 
@@ -467,6 +469,8 @@ export class PlanStore {
         delivery: null,
         scope: null,
         tracker_close: null,
+        worker_cleaned_at: null,
+        cleanup_note: null,
         updated_at: at,
       };
     });
@@ -488,6 +492,8 @@ export class PlanStore {
       item.delivery ??= null;
       item.scope ??= null;
       item.tracker_close ??= null;
+      item.worker_cleaned_at ??= null;
+      item.cleanup_note ??= null;
       plan.auto_merge ??= false;
     }
     plan.state ??= "draft";
@@ -690,6 +696,26 @@ export class PlanStore {
     return item;
   }
 
+  recordWorkerCleanup(planId: string, itemId: string, cleanedAt: string | null, note: string | null): PlanItem {
+    const plan = this.show(planId);
+    const item = plan.items.find((i) => i.id === itemId);
+    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
+    if ((item.worker_cleaned_at ?? null) === cleanedAt && (item.cleanup_note ?? null) === note) return item;
+    item.worker_cleaned_at = cleanedAt;
+    item.cleanup_note = note;
+    item.updated_at = this.now();
+    this.write(plan);
+    return item;
+  }
+
+  planForTask(taskId: string): Plan | null {
+    for (const planId of this.list()) {
+      const plan = this.show(planId);
+      if (plan.items.some((item) => item.task_id === taskId)) return plan;
+    }
+    return null;
+  }
+
   blocked(planId: string, itemId: string, error: string): PlanItem {
     const plan = this.show(planId);
     const item = plan.items.find((i) => i.id === itemId);
@@ -798,4 +824,32 @@ export function delegateAuthority(plan: Plan, itemId: string): Record<string, bo
         ? {}
         : { integrate: ops.integrate }),
   };
+}
+
+function dependencySummary(dep: PlanItem): string | null {
+  if (dep.status !== "merged" && dep.status !== "done") return null;
+  const artifact = dep.pr ?? dep.delivery?.head_sha ?? dep.task_id ?? dep.id;
+  const scopeNote =
+    dep.scope?.verdict === "aligned" && dep.scope.reason ? `; escopo: ${dep.scope.reason.slice(0, 120)}` : "";
+  const trackerNote =
+    dep.tracker_close?.target &&
+    (dep.tracker_close.status === "closed" || dep.tracker_close.status === "already_closed")
+      ? `; ticket: ${dep.tracker_close.target}`
+      : "";
+  return `Dependência ${dep.id} (${dep.title}) verificada: ${artifact}${scopeNote}${trackerNote}.`;
+}
+
+export function dependencyHandoffNotes(plan: Plan, item: PlanItem): string[] {
+  const byId = new Map(plan.items.map((i) => [i.id, i]));
+  return item.depends_on
+    .map((depId) => byId.get(depId))
+    .filter((dep): dep is PlanItem => dep !== undefined)
+    .map(dependencySummary)
+    .filter((line): line is string => line !== null);
+}
+
+export function effectiveRecoveryBudget(plan: Plan | null | undefined, fallback: number): number {
+  if (!plan?.authorization) return fallback;
+  assertPlanAuthorization(plan);
+  return Math.min(plan.authorization.recovery_budget, fallback);
 }

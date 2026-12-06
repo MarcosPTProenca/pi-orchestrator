@@ -11,12 +11,13 @@ import {
 } from "../shared/delivery-docs.ts";
 import { readPublishState } from "../shared/publish.ts";
 import type { TrackerCloser } from "../shared/tracker-close.ts";
-import { executeTrackerClose } from "./tracker-close.ts";
+import type { LeaseFacts } from "../shared/worktrees.ts";
 import type { DelegateInput } from "../shared/task.ts";
 import { projectLabel } from "./messages.ts";
 import { guardPlanStep, type PlanFailure, type PlanFailureWatch } from "./plan-failures.ts";
 import {
   delegateAuthority,
+  dependencyHandoffNotes,
   findOwnedLaunch,
   itemOwnedBy,
   launchable,
@@ -30,6 +31,7 @@ import {
   type ScopeBinding,
 } from "./plans.ts";
 import { blockedScopeReason, scopeStep } from "./scope.ts";
+import { executeTrackerClose } from "./tracker-close.ts";
 
 export interface PrRef {
   owner: string;
@@ -44,7 +46,8 @@ export type PlanDagEventKind =
   | "scope-blocked"
   | "plan-transition"
   | "tracker-closed"
-  | "tracker-close-pending";
+  | "tracker-close-pending"
+  | "worker-cleaned";
 
 export interface PlanDagRunnerDeps {
   planStore: PlanStore;
@@ -72,6 +75,8 @@ export interface PlanDagRunnerDeps {
   ) => void;
   visionNote: (projectPath: string) => string;
   trackerCloser?: TrackerCloser;
+  inspectWorktree?: (task: TaskRecord) => LeaseFacts | null;
+  closeWorker?: (taskId: string) => Promise<{ closed: boolean; reason: string | null }>;
   onEvent: (kind: PlanDagEventKind, content: string) => void;
   onPlanFailure: (failure: PlanFailure) => void;
 }
@@ -105,12 +110,14 @@ export class PlanDagRunner {
     const key = `${planId}/${item.id}`;
     this.launching.add(key);
     try {
+      const handoff = dependencyHandoffNotes(plan, item);
       const task = await this.d.delegate({
         ...spec,
         role: spec.role ?? `plano-${planId}`,
         mode: spec.mode as DelegateInput["mode"],
         ...delegateAuthority(plan, item.id),
         ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
+        ...(handoff.length > 0 ? { constraints: handoff } : {}),
         launch_key: reserved.launch_key ?? undefined,
       });
       this.d.planStore.launched(planId, item.id, task.task_id);
@@ -231,6 +238,7 @@ export class PlanDagRunner {
           );
         }
         await this.retryPendingTrackers(planId);
+        await this.cleanupPendingWorkers(planId);
       },
       (failure) => this.d.onPlanFailure(failure),
     );
@@ -283,6 +291,7 @@ export class PlanDagRunner {
     if (!(await this.d.isPrMerged(task, pr))) return;
     if (this.d.planStore.markMerged(task.task_id).length === 0) return;
     await this.closeItemTracker(planId, item.id, url ?? `pr#${pr.number}`, `PR #${pr.number} mergeada e verificada`);
+    await this.cleanupCompletedItem(planId, item.id);
     this.d.onEvent(
       "plan-transition",
       `Plano ${planId}, item ${item.id}: PR #${pr.number} mergeada (tarefa ${task.task_id}). Lançando o próximo passo.`,
@@ -329,6 +338,7 @@ export class PlanDagRunner {
       deliveryRef,
       `Entrega ${task.mode ?? "sem PR"} verificada (${deliveryRef})`,
     );
+    await this.cleanupCompletedItem(planId, item.id);
     const scopeLine = item.scope?.verdict === "aligned" ? ` Escopo conferido: ${item.scope.reason}.` : "";
     this.d.onEvent(
       "plan-transition",
@@ -397,6 +407,59 @@ export class PlanDagRunner {
         "tracker-close-pending",
         `Plano ${planId}, item ${item.id} (${item.title}): entrega verificada, mas fechamento de ${record.target ?? "ticket"} ficou pendente (${record.reason ?? "indisponível"}). Nova tentativa automática no próximo ciclo.`,
       );
+    }
+  }
+
+  private worktreePreservationReason(task: TaskRecord): string | null {
+    if (!this.d.inspectWorktree) return null;
+    try {
+      const lease = this.d.inspectWorktree(task);
+      if (lease && (lease.dirty || lease.unpushed > 0)) {
+        return "worktree preservada: alterações não commitadas ou commits não publicados";
+      }
+      return null;
+    } catch (err) {
+      return `worktree preservada: ${err instanceof Error ? err.message : String(err)}`;
+    }
+  }
+
+  private canCleanupItem(plan: Plan, item: PlanItem | undefined): item is PlanItem {
+    return Boolean(
+      this.d.closeWorker &&
+      plan.authorization?.cleanup_workers === true &&
+      item &&
+      (item.status === "merged" || item.status === "done") &&
+      item.tracker_close?.status !== "pending_retry" &&
+      !item.worker_cleaned_at &&
+      item.task_id,
+    );
+  }
+
+  private async cleanupCompletedItem(planId: string, itemId: string): Promise<void> {
+    const plan = this.d.planStore.show(planId);
+    const item = plan.items.find((i) => i.id === itemId);
+    if (!this.canCleanupItem(plan, item) || !this.d.closeWorker) return;
+    const taskId = item.task_id!;
+    const task = this.safeTask(taskId);
+    const preserve = task ? this.worktreePreservationReason(task) : null;
+    if (preserve) {
+      this.d.planStore.recordWorkerCleanup(planId, itemId, null, preserve);
+      return;
+    }
+    try {
+      const res = await this.d.closeWorker(taskId);
+      this.d.planStore.recordWorkerCleanup(planId, itemId, new Date().toISOString(), res.reason);
+      this.d.onEvent("worker-cleaned", `Plano ${planId}, item ${item.id}: worker ${taskId} encerrado após entrega.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.d.planStore.recordWorkerCleanup(planId, itemId, null, msg);
+    }
+  }
+
+  private async cleanupPendingWorkers(planId: string): Promise<void> {
+    const plan = this.d.planStore.show(planId);
+    for (const item of plan.items) {
+      if (this.canCleanupItem(plan, item)) await this.cleanupCompletedItem(planId, item.id);
     }
   }
 }

@@ -32,6 +32,7 @@ export const EVENT_POLICY = {
   "readonly-session": "routine",
   "tracker-closed": "routine",
   "tracker-close-pending": "decision",
+  "worker-cleaned": "routine",
 } as const satisfies Record<string, EventKind>;
 
 export function wakesLlm(kind: EventKind): boolean {
