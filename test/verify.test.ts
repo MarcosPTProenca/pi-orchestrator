@@ -50,6 +50,21 @@ function env(over: Partial<VerifyEnv> = {}): VerifyEnv {
     ...over,
   };
 }
+function trackingRemote(taskDir: string): { env: VerifyEnv; wasConsulted: () => boolean } {
+  let consulted = false;
+  return {
+    env: {
+      ...env({
+        remoteBranchCheck: () => {
+          consulted = true;
+          return Promise.resolve({ ok: true, line: "branch verificada" });
+        },
+      }),
+      taskDir,
+    },
+    wasConsulted: () => consulted,
+  };
+}
 
 function writePublishState(taskDir: string): void {
   writeFileSync(
@@ -90,24 +105,30 @@ test("#292 direct-push é reprovado quando a branch remota não aponta para o co
   });
 });
 
+test("direct-push com branch HEAD é reprovado e não consulta o remoto", async () => {
+  await withEvidence(async (taskDir) => {
+    writeFileSync(
+      join(taskDir, "publish-state.json"),
+      JSON.stringify({ branch: "HEAD", pushed_sha: "abc123", pr_url: null }),
+    );
+    const remote = trackingRemote(taskDir);
+    const v = await judgeDone("direct-push", "done", [], remote.env);
+    assert.equal(v.verdict, "rejected");
+    assert.match(v.reason, /branch inválida/);
+    assert.equal(remote.wasConsulted(), false);
+  });
+});
+
 test("#292 direct-push sem commit publicado registrado é reprovado sem consultar o remoto", async () => {
   await withEvidence(async (taskDir) => {
     writeFileSync(
       join(taskDir, "publish-state.json"),
       JSON.stringify({ branch: null, pushed_sha: null, pr_url: null }),
     );
-    let consulted = false;
-    const v = await judgeDone("direct-push", "done", [], {
-      ...env({
-        remoteBranchCheck: () => {
-          consulted = true;
-          return Promise.resolve({ ok: true, line: "x" });
-        },
-      }),
-      taskDir,
-    });
+    const remote = trackingRemote(taskDir);
+    const v = await judgeDone("direct-push", "done", [], remote.env);
     assert.equal(v.verdict, "rejected");
-    assert.equal(consulted, false);
+    assert.equal(remote.wasConsulted(), false);
   });
 });
 

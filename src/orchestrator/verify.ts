@@ -157,6 +157,8 @@ async function judgeDirectPush(env: VerifyEnv): Promise<Verification> {
   if (rejectedEvidence) return rejectedEvidence;
   if (!env.taskDir)
     return { verdict: "rejected", reason: "diretório da tarefa indisponível para verificar publicação" };
+  if (readPublishState(env.taskDir)?.branch === "HEAD")
+    return { verdict: "rejected", reason: "direct-push com branch inválida (HEAD); use uma branch nomeada" };
   const target = pushTargetFrom(env);
   if (!target) {
     return { verdict: "rejected", reason: "direct-push sem branch e commit publicados registrados" };

@@ -15,6 +15,7 @@ import {
   requireIssueSources,
   type ItemInput,
   type ItemStatus,
+  type PlanAction,
   type PlanDelegate,
   type PlanStore,
 } from "./plans.ts";
@@ -30,6 +31,7 @@ import type { orchestratorUsage } from "../shared/usage.ts";
 import { asText, compactEvent, formatBrasilia, INBOX_MAX_ITEMS, projectLabel } from "./messages.ts";
 import { readVision } from "../shared/intake.ts";
 import { missingVisionNotice } from "./scope.ts";
+import { MAX_AUTO_RELAUNCH } from "../policy/failure.ts";
 
 export interface OrchestratorToolContext {
   orch: Orchestrator;
@@ -465,6 +467,20 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
         task_id: { type: "string" },
         pr: { type: "string" },
         auto_merge: { type: "boolean" },
+        max_risk: { type: "string", enum: ["L0", "L1", "L2", "L3"] },
+        operations: {
+          type: "object",
+          properties: {
+            publish: { type: "boolean" },
+            integrate: { type: "boolean" },
+            integration_platforms: { type: "array", items: { type: "string", enum: ["github_pr", "direct_push"] } },
+            items: { type: "array", items: { type: "string" } },
+            close_ticket_on_verified_delivery: { type: "boolean" },
+            cleanup_workers: { type: "boolean" },
+            recovery_budget: { type: "integer", minimum: 0, maximum: MAX_AUTO_RELAUNCH },
+          },
+          additionalProperties: false,
+        },
         title: { type: "string" },
         spec: { type: "string", description: "Markdown da spec aprovada que vincula os tickets ao plano." },
         tickets: {
@@ -573,8 +589,14 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
       required: ["action"],
       additionalProperties: false,
     },
-    async execute(_id: string, raw: Record<string, unknown>) {
-      return executeOrchPlan(ctx, raw);
+    async execute(
+      _id: string,
+      raw: Record<string, unknown>,
+      _signal?: AbortSignal,
+      _onUpdate?: unknown,
+      toolCtx?: { ui: { confirm: (title: string, message: string) => Promise<boolean> } },
+    ) {
+      return executeOrchPlan(ctx, raw, toolCtx);
     },
   };
 }
@@ -688,35 +710,113 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
   pi.registerTool(toolOrchCancel(ctx));
 }
 
-async function executeOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknown>) {
-  const { planStore, assertWritable, launchReady } = ctx;
-  assertWritable();
-  const action = textOf(raw.action);
-  const id = textOf(raw.id);
-  if (action === "show") return asText(id ? planStore.show(id) : { plans: planStore.list() });
-  if (action === "approve" || action === "pause" || action === "cancel") {
-    if (!id) throw new Error(`${action} exige id`);
-    const plan = planStore.act(
-      id,
-      action,
-      action === "approve" && typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined,
-    );
-    return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
-      asText({ id: plan.id, state: planStore.show(id).state }),
-    );
-  }
-  if (action === "update") {
-    if (typeof raw.plan !== "string" || typeof raw.item !== "string") throw new Error("update exige plan e item");
-    const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
-    if (raw.status !== undefined) fields.status = textOf(raw.status) as ItemStatus;
-    if (raw.task_id !== undefined) fields.task_id = textOf(raw.task_id);
-    if (raw.pr !== undefined) fields.pr = textOf(raw.pr);
-    return asText(planStore.update(String(raw.plan ?? ""), String(raw.item ?? ""), fields));
-  }
+type PlanApprovalUi = { ui: { confirm: (title: string, message: string) => Promise<boolean> } };
 
-  return createOrchPlan(ctx, raw);
+function assertIntegrationGrant(
+  autoMerge: boolean | undefined,
+  maxRisk: string | undefined,
+  operations: Record<string, unknown>,
+): void {
+  const requested = operations.integrate !== false && (autoMerge === true || operations.integrate === true);
+  if (!requested) return;
+  if (maxRisk === undefined) throw new Error("max_risk obrigatório para autorização de integração");
+  if (!Array.isArray(operations.integration_platforms) || operations.integration_platforms.length === 0)
+    throw new Error("integration_platforms obrigatório para autorização de integração");
 }
 
+async function authorizationForApproval(
+  planStore: PlanStore,
+  id: string,
+  autoMerge: boolean | undefined,
+  maxRisk: string | undefined,
+  operations: Record<string, unknown> | undefined,
+  toolCtx: PlanApprovalUi | undefined,
+): Promise<import("./plans.ts").PlanAuthorizationGrant> {
+  const approvedBy = process.env.PI_ORCH_APPROVER_ID?.trim();
+  if (!approvedBy) throw new Error("PI_ORCH_APPROVER_ID ausente; aprovação humana bloqueada");
+  const current = planStore.show(id);
+  const operationRecord = operations ?? {};
+  assertIntegrationGrant(autoMerge, maxRisk, operationRecord);
+  if (!toolCtx) throw new Error("confirmação humana indisponível; aprovação bloqueada");
+  const confirmed = await toolCtx.ui.confirm(
+    "Confirmar aprovação do plano",
+    JSON.stringify({
+      id,
+      title: current.title,
+      items: current.items.map((item) => ({ id: item.id, title: item.title })),
+      auto_merge: autoMerge === true,
+      max_risk: maxRisk ?? null,
+      operations: operationRecord,
+    }),
+  );
+  if (!confirmed) throw new Error("aprovação cancelada pelo usuário");
+  return {
+    policy_version: 1,
+    approved_by: approvedBy,
+    approved_at: new Date().toISOString(),
+    item_ids: current.items.map((item) => item.id),
+    close_ticket_on_verified_delivery: operationRecord.close_ticket_on_verified_delivery === true,
+    cleanup_workers: operationRecord.cleanup_workers === true,
+    recovery_budget: typeof operationRecord.recovery_budget === "number" ? operationRecord.recovery_budget : 0,
+    integration_platforms: Array.isArray(operationRecord.integration_platforms)
+      ? (operationRecord.integration_platforms as ("github_pr" | "direct_push")[])
+      : [],
+  };
+}
+
+async function executePlanAction(
+  ctx: OrchestratorToolContext,
+  raw: Record<string, unknown>,
+  action: PlanAction,
+  id: string,
+  toolCtx?: PlanApprovalUi,
+) {
+  const { planStore, launchReady } = ctx;
+  const operations =
+    typeof raw.operations === "object" && raw.operations !== null
+      ? (raw.operations as Record<string, unknown>)
+      : undefined;
+  const autoMerge = typeof raw.auto_merge === "boolean" ? raw.auto_merge : undefined;
+  const maxRisk = typeof raw.max_risk === "string" ? raw.max_risk : undefined;
+  const authorization =
+    action === "approve"
+      ? await authorizationForApproval(planStore, id, autoMerge, maxRisk, operations, toolCtx)
+      : undefined;
+  const plan = planStore.act(
+    id,
+    action,
+    action === "approve" ? autoMerge : undefined,
+    action === "approve" ? maxRisk : undefined,
+    action === "approve" && typeof raw.operations === "object" && raw.operations !== null ? raw.operations : undefined,
+    authorization,
+  );
+  return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
+    asText({ id: plan.id, state: planStore.show(id).state }),
+  );
+}
+
+function executePlanUpdate(ctx: OrchestratorToolContext, raw: Record<string, unknown>) {
+  const { planStore } = ctx;
+  if (typeof raw.plan !== "string" || typeof raw.item !== "string") throw new Error("update exige plan e item");
+  const fields: { status?: ItemStatus; task_id?: string; pr?: string } = {};
+  if (raw.status !== undefined) fields.status = textOf(raw.status) as ItemStatus;
+  if (raw.task_id !== undefined) fields.task_id = textOf(raw.task_id);
+  if (raw.pr !== undefined) fields.pr = textOf(raw.pr);
+  return asText(planStore.update(raw.plan, raw.item, fields));
+}
+
+async function executeOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknown>, toolCtx?: PlanApprovalUi) {
+  ctx.assertWritable();
+  const action = textOf(raw.action);
+  const id = textOf(raw.id);
+  if (action === "show") return asText(id ? ctx.planStore.show(id) : { plans: ctx.planStore.list() });
+  if (action === "approve" || action === "pause" || action === "cancel") {
+    if (!id) throw new Error(`${action} exige id`);
+    return executePlanAction(ctx, raw, action, id, toolCtx);
+  }
+  if (action === "update") return executePlanUpdate(ctx, raw);
+  return createOrchPlan(ctx, raw);
+}
 function createOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknown>) {
   const { planStore } = ctx;
   if (typeof raw.id !== "string" || typeof raw.title !== "string") throw new Error("create exige id e title");

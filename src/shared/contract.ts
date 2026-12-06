@@ -56,6 +56,8 @@ export interface TaskRecord {
   workspace_id: string;
   projected?: boolean;
   owner_key?: string;
+  auto_merge?: boolean;
+  max_risk?: "L0" | "L1" | "L2" | "L3";
   tab_id: string;
   pane_id: string;
   terminal_id: string;

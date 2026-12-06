@@ -4,6 +4,7 @@ import type { DelegateInput } from "../shared/task.ts";
 import { projectLabel } from "./messages.ts";
 import { guardPlanStep, type PlanFailure, type PlanFailureWatch } from "./plan-failures.ts";
 import {
+  delegateAuthority,
   findOwnedLaunch,
   itemOwnedBy,
   launchable,
@@ -11,6 +12,7 @@ import {
   planOwnedBy,
   trackedItems,
   type OwnedLaunch,
+  type Plan,
   type PlanItem,
   type PlanStore,
 } from "./plans.ts";
@@ -59,11 +61,12 @@ export class PlanDagRunner {
     const plan = this.d.planStore.show(planId);
     for (const item of launchable(plan).filter((i) => itemOwnedBy(i, (p) => this.d.ownsProject(p)))) {
       if (launchRoom(this.d.maxActive, this.d.activeCount()) === 0) break;
-      await this.launchItem(planId, plan.auto_merge, item);
+      await this.launchItem(plan, item);
     }
   }
 
-  private async launchItem(planId: string, autoMerge: boolean, item: PlanItem): Promise<void> {
+  private async launchItem(plan: Plan, item: PlanItem): Promise<void> {
+    const planId = plan.id;
     const spec = item.delegate;
     if (!spec) return;
     let reserved: PlanItem;
@@ -79,7 +82,8 @@ export class PlanDagRunner {
         ...spec,
         role: spec.role ?? `plano-${planId}`,
         mode: spec.mode as DelegateInput["mode"],
-        auto_merge: autoMerge,
+        ...delegateAuthority(plan, item.id),
+        ...(plan.max_risk === undefined ? {} : { max_risk: plan.max_risk }),
         launch_key: reserved.launch_key ?? undefined,
       });
       this.d.planStore.launched(planId, item.id, task.task_id);

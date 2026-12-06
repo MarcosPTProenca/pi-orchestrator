@@ -531,7 +531,7 @@ class ExtensionRuntime {
         repo: `${pr.owner}/${pr.name}`,
         number: pr.number,
         expected_head_sha: head,
-        policy: repoPolicyFor(this.mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge),
+        policy: repoPolicyFor(this.mergePolicies, `${pr.owner}/${pr.name}`, t.task_id, ticket.auto_merge, t.max_risk),
         ticket,
         review: { head_sha: head, approved: true, assessment },
       },

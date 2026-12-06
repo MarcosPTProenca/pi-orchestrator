@@ -50,7 +50,11 @@ test("presentation spaces: cada tarefa ganha workspace próprio, sem tab compart
   assert.equal(a.tab_id.startsWith(`${a.workspace_id}:`), true, "tab é a seeded do próprio workspace");
   const run = h.herdr.opsOf("runInPane")[0].args as { paneId: string; command: string };
   assert.equal(run.paneId, a.pane_id, "worker roda no pane raiz do workspace da tarefa");
-  assert.match(run.command, /^env PI_ORCH_ROLE=worker /, "papel vai no comando, já que o workspace não aceita env");
+  assert.match(
+    run.command,
+    /^bwrap .* -- env PI_ORCH_ROLE=worker /,
+    "papel vai no comando, já que o workspace não aceita env",
+  );
   assert.doesNotMatch(run.command, /HOOK/, "token do webhook não entra no pane");
 });
 

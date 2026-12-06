@@ -52,6 +52,16 @@ test("PR já registrada não é criada de novo", () => {
   assert.match(reason ?? "", /pull\/9/);
 });
 
+test("push em branch HEAD é bloqueado", () => {
+  const reason = publishBlockReason(
+    "git push origin HEAD",
+    ALL,
+    base({ branch: "HEAD" }),
+    at({ branch: "HEAD", head_sha: "h1" }),
+  );
+  assert.match(reason ?? "", /branch HEAD não é válida/);
+});
+
 test("push em branch diferente da do attempt é bloqueado", () => {
   const reason = publishBlockReason("git push origin master", ALL, base(), at({ branch: "master", head_sha: "h1" }));
   assert.match(reason ?? "", /branch/);

@@ -43,7 +43,13 @@ function delegateFor(n: number, source: string | undefined = sourceOf(n)) {
   };
 }
 
-type Exec = (id: string, raw: Record<string, unknown>) => unknown;
+type Exec = (
+  id: string,
+  raw: Record<string, unknown>,
+  signal?: AbortSignal,
+  onUpdate?: unknown,
+  toolCtx?: { ui: { confirm: (title: string, message: string) => Promise<boolean> } },
+) => unknown;
 
 function fakePi() {
   const tools = new Map<string, { execute: Exec; parameters: Record<string, unknown> }>();
@@ -66,12 +72,20 @@ function fakePi() {
       return t.parameters;
     },
     // keep: a chamada vira Promise mesmo quando a ferramenta lança síncrono, como o Pi faz com o await
-    call: (name: string, raw: Record<string, unknown>): Promise<unknown> =>
-      new Promise((resolve) => {
-        const t = tools.get(name);
-        if (!t) throw new Error(`ferramenta ausente: ${name}`);
-        resolve(t.execute("integracao", raw));
-      }),
+    call: async (name: string, raw: Record<string, unknown>): Promise<unknown> => {
+      const t = tools.get(name);
+      if (!t) throw new Error(`ferramenta ausente: ${name}`);
+      const previous = process.env.PI_ORCH_APPROVER_ID;
+      if (raw.action === "approve") process.env.PI_ORCH_APPROVER_ID = "test-approver";
+      try {
+        return await t.execute("integracao", raw, undefined, undefined, {
+          ui: { confirm: () => Promise.resolve(true) },
+        });
+      } finally {
+        if (previous === undefined) delete process.env.PI_ORCH_APPROVER_ID;
+        else process.env.PI_ORCH_APPROVER_ID = previous;
+      }
+    },
   };
 }
 
@@ -477,6 +491,52 @@ test("report sem acceptance é aceito e lança sem ticket.json (legado de relat�
 
     assert.equal(h.tasks().length, 1, "item report é lançado sem critérios");
     assert.equal(existsSync(join(dirname(h.tasks()[0].brief_path), TICKET_FILE)), false);
+  } finally {
+    h.restore();
+  }
+});
+
+// keep: #308 E2E pelo ponto de entrada real (orch_plan/tools): aprovação única restringe por item e persiste após reinício.
+test("#308 E2E: aprovação única restringe o item lançado, grava ticket com authority restrita e não relança após reinício", async () => {
+  const h = setup();
+  try {
+    const items = plannedItems([224, 225], h.project);
+    await h.f.call("orch_plan", { action: "create", id: "auth-e2e", title: "Autorização E2E", items });
+    const [first, second] = new PlanStore(join(h.stateDir, "plans")).show("auth-e2e").items.map((i) => i.id);
+    await h.f.call("orch_plan", {
+      action: "approve",
+      id: "auth-e2e",
+      auto_merge: true,
+      max_risk: "L1",
+      operations: { integrate: false, publish: false, items: [first] },
+    });
+    assert.equal(h.tasks().length, 1, "só o item autorizado é lançado");
+    const task = h.tasks()[0];
+    const raw = JSON.parse(readFileSync(join(dirname(task.brief_path), "ticket.json"), "utf8")) as {
+      authority: { integrate: boolean };
+      allowed_actions: string[];
+    };
+    // keep: o gate de execução lê o ticket pelo parser; validar só o JSON bruto deixou passar um ticket inválido (issue #308).
+    const parsed = parseExecutionTicket(
+      JSON.parse(readFileSync(join(dirname(task.brief_path), "ticket.json"), "utf8")),
+    );
+    assert.equal(parsed.authority.integrate, false, "integrate restrito chega ao ticket e passa no parser");
+    assert.deepEqual(raw.allowed_actions, ["create_branch"], "publish restrito tira commit, push e PR");
+    const stored = JSON.parse(readFileSync(join(h.stateDir, "state.json"), "utf8")) as {
+      tasks: Record<string, { auto_merge?: boolean; max_risk?: string }>;
+    };
+    assert.equal(stored.tasks[task.task_id].auto_merge, false, "auto_merge efetivo fica false");
+    assert.equal(stored.tasks[task.task_id].max_risk, "L1", "teto chega à tarefa");
+
+    // keep: reinício = nova leitura do disco pelo PlanStore e novo registro da extensão sobre o mesmo state dir.
+    const reopenedPlan = new PlanStore(join(h.stateDir, "plans")).show("auth-e2e");
+    assert.equal(reopenedPlan.state, "approved");
+    assert.deepEqual(reopenedPlan.operations, { integrate: false, publish: false, items: [first] });
+    assert.equal(reopenedPlan.items.find((i) => i.id === first)?.task_id, task.task_id);
+    assert.equal(reopenedPlan.items.find((i) => i.id === second)?.task_id, null, "item fora da lista segue sem tarefa");
+    orchestratorExtension(h.f.pi);
+    await h.f.call("orch_plan", { action: "show", id: "auth-e2e" });
+    assert.equal(h.tasks().length, 1, "novo registro da extensão não relança nada");
   } finally {
     h.restore();
   }
