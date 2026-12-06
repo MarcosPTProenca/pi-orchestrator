@@ -236,6 +236,7 @@ function errorMessage(err: unknown): string {
 }
 
 const PRESENTATION_SOURCE = "pi-factory";
+const STARTUP_GRACE_MS = 60_000;
 
 interface LaunchParts {
   taskId: string;
@@ -284,6 +285,7 @@ export class Orchestrator {
 
   private sharedWith?: (projectPath: string) => boolean;
   private idleSince = new Map<string, number>();
+  private readonly startingTasks = new Set<string>();
 
   setScope(key: string, sharedWith?: (projectPath: string) => boolean): void {
     this.scope = key;
@@ -661,64 +663,69 @@ export class Orchestrator {
       ...(input.auto_merge === undefined ? {} : { auto_merge: input.auto_merge }),
       ...(input.max_risk === undefined ? {} : { max_risk: input.max_risk }),
     };
-    this.d.store.mutate((state) => {
-      state.tasks[taskId] = record;
-      if (launchAction) {
-        state.outbox ??= {};
-        state.outbox[launchAction] = {
-          action_id: launchAction,
-          kind: "delegate",
-          status: "acknowledged",
-          task_id: taskId,
-          launch_key: input.launch_key ?? null,
-          created_at: state.outbox[launchAction]?.created_at ?? now,
-          updated_at: now,
-          reason: null,
-        };
-      }
-    });
-    if (this.d.dryRun) return record;
-
-    let tabId: string | undefined;
-    let spaceId: string | undefined;
+    this.startingTasks.add(taskId);
     try {
-      const surface = await this.openSurface({ input, projected, projectId, worktree, taskId, taskDir, toolPolicy });
-      const { ws, tab } = surface;
-      spaceId = surface.spaceId;
-      tabId = tab.tab_id;
-      this.update(taskId, (t) => {
-        t.workspace_id = ws.workspace_id;
-        t.tab_id = tab.tab_id;
-        t.pane_id = tab.pane_id;
-        t.terminal_id = tab.terminal_id;
+      this.d.store.mutate((state) => {
+        state.tasks[taskId] = record;
+        if (launchAction) {
+          state.outbox ??= {};
+          state.outbox[launchAction] = {
+            action_id: launchAction,
+            kind: "delegate",
+            status: "acknowledged",
+            task_id: taskId,
+            launch_key: input.launch_key ?? null,
+            created_at: state.outbox[launchAction]?.created_at ?? now,
+            updated_at: now,
+            reason: null,
+          };
+        }
       });
-      const launch = launchCommand({
-        taskId,
-        taskDir,
-        toolPolicy,
-        projected,
-        forkSession: opts.forkSession,
-        briefRevised: opts.briefRevised,
-        model,
-        mode: intake.mode,
-        releases,
-        workerExtPath: this.d.workerExtPath,
-        prReviewHookPath: this.d.prReviewHookPath,
-      });
-      await this.d.herdr.runInPane(tab.pane_id, launch.map(shellQuote).join(" "));
-      await this.d.herdr.renamePane(tab.pane_id, workerId).catch(() => undefined);
-      return this.update(taskId, (t) => {
-        t.status = "running";
-      });
-    } catch (err) {
-      if (spaceId) await this.d.herdr.closeWorkspace(spaceId).catch(() => undefined);
-      else if (tabId) await this.d.herdr.closeTab(tabId).catch(() => undefined);
-      this.update(taskId, (t) => {
-        t.status = "failed";
-        t.error = errorMessage(err);
-        t.notified = false;
-      });
-      throw err;
+      if (this.d.dryRun) return record;
+
+      let tabId: string | undefined;
+      let spaceId: string | undefined;
+      try {
+        const surface = await this.openSurface({ input, projected, projectId, worktree, taskId, taskDir, toolPolicy });
+        const { ws, tab } = surface;
+        spaceId = surface.spaceId;
+        tabId = tab.tab_id;
+        this.update(taskId, (t) => {
+          t.workspace_id = ws.workspace_id;
+          t.tab_id = tab.tab_id;
+          t.pane_id = tab.pane_id;
+          t.terminal_id = tab.terminal_id;
+        });
+        const launch = launchCommand({
+          taskId,
+          taskDir,
+          toolPolicy,
+          projected,
+          forkSession: opts.forkSession,
+          briefRevised: opts.briefRevised,
+          model,
+          mode: intake.mode,
+          releases,
+          workerExtPath: this.d.workerExtPath,
+          prReviewHookPath: this.d.prReviewHookPath,
+        });
+        await this.d.herdr.runInPane(tab.pane_id, launch.map(shellQuote).join(" "));
+        await this.d.herdr.renamePane(tab.pane_id, workerId).catch(() => undefined);
+        return this.update(taskId, (t) => {
+          t.status = "running";
+        });
+      } catch (err) {
+        if (spaceId) await this.d.herdr.closeWorkspace(spaceId).catch(() => undefined);
+        else if (tabId) await this.d.herdr.closeTab(tabId).catch(() => undefined);
+        this.update(taskId, (t) => {
+          t.status = "failed";
+          t.error = errorMessage(err);
+          t.notified = false;
+        });
+        throw err;
+      }
+    } finally {
+      this.startingTasks.delete(taskId);
     }
   }
 
@@ -870,6 +877,7 @@ export class Orchestrator {
       return this.toEvent(this.get(taskId));
     }
     if (!isActive(t.status) || t.status === "blocked") return null;
+    if (t.status === "starting" && this.isLaunchInProgress(t)) return null;
     if (t.deadline_at !== null && this.d.now() >= Date.parse(t.deadline_at)) {
       return this.setTerminal(
         taskId,
@@ -1768,6 +1776,12 @@ export class Orchestrator {
 
   private async ownership(t: TaskRecord): Promise<"owned" | "missing" | "mismatch"> {
     return (await this.paneOwnership(t)).owner;
+  }
+
+  private isLaunchInProgress(t: TaskRecord): boolean {
+    return (
+      this.startingTasks.has(t.task_id) || (!t.pane_id && this.d.now() - Date.parse(t.created_at) < STARTUP_GRACE_MS)
+    );
   }
 
   private async paneOwnership(

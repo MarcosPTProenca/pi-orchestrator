@@ -1,3 +1,7 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { leaseTreehouse, parseLeases, releaseLease, type WorktreeOps } from "../src/shared/worktrees.ts";
@@ -137,4 +141,60 @@ test("listLeases lê os arrendamentos de forma assíncrona", async () => {
     leases.map((l) => l.holder),
     ["t-e19b2fae", "implement-x"],
   );
+});
+
+test("treehouseOps silencia stdio para não vazar saída do treehouse na TUI", () => {
+  const src = readFileSync(fileURLToPath(new URL("../src/shared/worktrees.ts", import.meta.url)), "utf8");
+  const syncCalls = src.match(/execFileSync\([^)]*\)/g) ?? [];
+  assert.ok(syncCalls.length >= 4);
+  for (const call of syncCalls) {
+    assert.match(call, /stdio:\s*(QUIET_STDIO|\["ignore",\s*"pipe",\s*"pipe"\])/);
+  }
+});
+
+test("releaseLease e releaseLeaseAsync limpam só .pi/typed-memory.json isolado e preservam qualquer outro arquivo", async () => {
+  const { releaseLeaseAsync } = await import("../src/shared/worktrees.ts");
+  const root = mkdtempSync(join(tmpdir(), "wt-ephemeral-"));
+  try {
+    const wt = join(root, "al", "1", "repo");
+    mkdirSync(join(wt, ".pi"), { recursive: true });
+    writeFileSync(join(wt, ".pi", "typed-memory.json"), "{}");
+    const statusLine = `1     leased       ${wt}  (held by t-e19b2fae)\n`;
+
+    const returnedSync: string[] = [];
+    const syncRes = releaseLease(
+      {
+        status: () => statusLine,
+        git: (_p, args) => (args[0] === "status" ? "?? .pi/typed-memory.json\n" : "  origin/master\n"),
+        returnTree: (p) => void returnedSync.push(p),
+      },
+      root,
+      "t-e19b2fae",
+    );
+    assert.equal(syncRes.released, true);
+    assert.deepEqual(returnedSync, [wt]);
+    assert.equal(existsSync(join(wt, ".pi", "typed-memory.json")), false);
+    assert.equal(existsSync(join(wt, ".pi")), false);
+
+    mkdirSync(join(wt, ".pi"), { recursive: true });
+    writeFileSync(join(wt, ".pi", "typed-memory.json"), "{}");
+    writeFileSync(join(wt, "draft.ts"), "export const x = 1;\n");
+    const returnedAsync: string[] = [];
+    const asyncRes = await releaseLeaseAsync(
+      {
+        status: () => Promise.resolve(statusLine),
+        git: (_p, args) =>
+          Promise.resolve(args[0] === "status" ? "?? .pi/typed-memory.json\n?? draft.ts\n" : "  origin/master\n"),
+        returnTree: (p) => Promise.resolve(void returnedAsync.push(p)),
+      },
+      root,
+      "t-e19b2fae",
+    );
+    assert.equal(asyncRes.released, false);
+    assert.deepEqual(returnedAsync, []);
+    assert.equal(existsSync(join(wt, ".pi", "typed-memory.json")), true);
+    assert.equal(existsSync(join(wt, "draft.ts")), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

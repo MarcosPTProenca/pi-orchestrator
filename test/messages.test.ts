@@ -127,6 +127,8 @@ test("papel não proíbe dividir quando o usuário pede um conjunto de issues", 
   assert.match(ORCHESTRATOR_ROLE, /depends_on usando ids do plano/);
   assert.match(ORCHESTRATOR_ROLE, /Workers de plano aprovado são lançados pelo plano/);
   assert.match(ORCHESTRATOR_ROLE, /não use orch_delegate nem orch_relaunch para eles/);
+  assert.match(ORCHESTRATOR_ROLE, /nunca peça ao usuário para executar ferramentas orch_\*/i);
+  assert.match(ORCHESTRATOR_ROLE, /git status/i);
   assert.match(ORCHESTRATOR_ROLE, /Não aprove plano com item excluído/);
   assert.match(ORCHESTRATOR_ROLE, /Mostre selecionadas e excluídas com URL e motivo/);
   assert.match(ORCHESTRATOR_ROLE, /excluídas com URL e motivo/);
@@ -167,7 +169,7 @@ test("pergunta de acompanhamento: responde com o que já existe, data e lacuna, 
   assert.match(ORCHESTRATOR_ROLE, /pode estar desatualizado/);
 });
 
-test("aviso de falha com recuperação: o rodapé manda repetir a linha de recuperação ao usuário (#64)", () => {
+test("aviso de falha proíbe mandar usuário rodar orch_* e exige autorização em português simples", () => {
   const msg = modelMessageFor({
     task_id: "t-r1",
     project_id: "p",
@@ -178,7 +180,10 @@ test("aviso de falha com recuperação: o rodapé manda repetir a linha de recup
     error: null,
     correction: null,
   } as never);
-  assert.match(msg, /repita essa linha para o usuário/);
+  assert.doesNotMatch(msg, /repita essa linha para o usuário/);
+  assert.match(msg, /nunca peça ao usuário para rodar/i);
+  assert.match(msg, /inspecione antes em modo somente leitura/i);
+  assert.match(msg, /português simples/i);
   assert.match(msg, /Nenhuma recuperação é executada sem o pedido dele/);
 });
 
