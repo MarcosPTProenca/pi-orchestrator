@@ -1,4 +1,5 @@
 import { isActive, type TaskRecord, type TaskStatus } from "../shared/contract.ts";
+import type { TaskRiskRouteSummary } from "../shared/risk-merge-gate.ts";
 import { cacheHitRatio, mergeTurnSummaries, type TurnSummary } from "../shared/usage.ts";
 
 export const DEFAULT_OLD_HOURS = 24;
@@ -61,6 +62,7 @@ interface StatusRow {
   cost_from_provider: boolean | null;
   cache_warm_cost_usd: number | null;
   turns: TurnSummary | null;
+  risk_route?: TaskRiskRouteSummary;
 }
 
 export interface StatusGroup {
@@ -109,6 +111,7 @@ function rowOf(t: TaskRecord, now: number, fullResult: boolean | undefined): Sta
     cost_from_provider: u ? u.costFromProvider === true : null,
     cache_warm_cost_usd: u ? (u.cacheWarmCost ?? null) : null,
     turns: u?.turns ?? null,
+    ...(t.risk_route ? { risk_route: t.risk_route } : {}),
   };
 }
 
@@ -144,6 +147,7 @@ interface CompactTask {
   cost_usd: number | null;
   turns: TurnSummary | null;
   deadline_at: string | null;
+  risk_route?: TaskRiskRouteSummary;
 }
 
 export interface CompactGroup {
@@ -197,6 +201,7 @@ export function compactStatus(groups: StatusGroup[]): CompactGroup[] {
         cost_usd: r.cost_usd,
         turns: r.turns,
         deadline_at: r.deadline_at,
+        ...(r.risk_route ? { risk_route: r.risk_route } : {}),
       })),
       omitted_open: Math.max(0, active.length - COMPACT_OPEN_LIMIT),
       omitted_terminal: Math.max(0, terminal.length - shownTerminal.length),
