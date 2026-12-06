@@ -40,26 +40,29 @@ function runLauncher(envExtra: Record<string, string | undefined>, extraArgs: st
   }
 }
 
-test("#342 parseRuntimeMode mantém legacy como padrão e rejeita valor inválido", () => {
-  assert.equal(parseRuntimeMode({}), "legacy");
-  assert.equal(parseRuntimeMode({ PI_ORCH_RUNTIME: "" }), "legacy");
-  assert.equal(parseRuntimeMode({ PI_ORCH_RUNTIME: "legacy" }), "legacy");
+test("#342 parseRuntimeMode mantém durable como padrão, aceita rollback legacy e rejeita valor inválido", () => {
+  assert.equal(parseRuntimeMode({}), "durable");
+  assert.equal(parseRuntimeMode({ PI_ORCH_RUNTIME: "" }), "durable");
   assert.equal(parseRuntimeMode({ PI_ORCH_RUNTIME: "durable" }), "durable");
+  assert.equal(parseRuntimeMode({ PI_ORCH_RUNTIME: "legacy" }), "legacy");
   assert.throws(() => parseRuntimeMode({ PI_ORCH_RUNTIME: "experimental" }), /PI_ORCH_RUNTIME/);
 });
 
-test("#342 bin/pi-factory mantém legacy padrão, opt-in durable e falha fechado em valor inválido", () => {
+test("#342 bin/pi-factory mantém durable padrão, rollback legacy e falha fechado em valor inválido", () => {
   const def = runLauncher({}, ["--help"]);
   assert.equal(def.status, 0);
   const defArgs = JSON.parse(def.stdout.trim()) as string[];
   assert.equal(defArgs.includes(join(REPO_ROOT, "src", "index.ts")), true);
-  assert.equal(defArgs.includes(join(REPO_ROOT, "src", "durable-ext.ts")), false);
-  assert.equal(defArgs.includes("--model"), false);
+  assert.equal(defArgs.includes(join(REPO_ROOT, "src", "durable-ext.ts")), true);
+  assert.equal(defArgs.includes("--model"), true);
+  assert.equal(defArgs.includes("pi-orch-durable/orchestrator"), true);
 
   const leg = runLauncher({ PI_ORCH_RUNTIME: "legacy" }, ["status"]);
   assert.equal(leg.status, 0);
   const legArgs = JSON.parse(leg.stdout.trim()) as string[];
+  assert.equal(legArgs.includes(join(REPO_ROOT, "src", "index.ts")), true);
   assert.equal(legArgs.includes(join(REPO_ROOT, "src", "durable-ext.ts")), false);
+  assert.equal(legArgs.includes("--model"), false);
 
   const dur = runLauncher({ PI_ORCH_RUNTIME: "durable" }, ["status"]);
   assert.equal(dur.status, 0);
@@ -68,6 +71,11 @@ test("#342 bin/pi-factory mantém legacy padrão, opt-in durable e falha fechado
   assert.equal(durArgs.includes(join(REPO_ROOT, "src", "durable-ext.ts")), true);
   assert.equal(durArgs.includes("--model"), true);
   assert.equal(durArgs.includes("pi-orch-durable/orchestrator"), true);
+
+  const defaultCustomModel = runLauncher({}, ["--model", "openai-codex/gpt-6-luna"]);
+  assert.equal(defaultCustomModel.status, 0);
+  const defaultCustomArgs = JSON.parse(defaultCustomModel.stdout.trim()) as string[];
+  assert.equal(defaultCustomArgs.includes("pi-orch-durable/orchestrator"), false);
 
   const customModel = runLauncher({ PI_ORCH_RUNTIME: "durable" }, ["--model", "openai-codex/gpt-6-luna"]);
   assert.equal(customModel.status, 0);

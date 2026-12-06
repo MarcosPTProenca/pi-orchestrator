@@ -254,9 +254,10 @@ test("#338 monotonicidade impede rebaixamento silencioso após exigir revisão h
   assert.equal(decideReviewRoute(routeInput(high, { assessed_stage: "post_diff" })).high_risk_timing, "retrospective");
 });
 
-test("#338 integração aditiva em merge-gate fica desligada por padrão e bloqueia/pede humano quando ligada", async () => {
-  assert.equal(isRiskGateExperimentalEnabled({}), false);
+test("#338 integração aditiva em merge-gate fica ligada por padrão e respeita kill-switch", async () => {
+  assert.equal(isRiskGateExperimentalEnabled({}), true);
   assert.equal(isRiskGateExperimentalEnabled({ PI_ORCH_RISK_GATE_EXPERIMENTAL: "1" }), true);
+  assert.equal(isRiskGateExperimentalEnabled({ PI_ORCH_RISK_GATE_EXPERIMENTAL: "0" }), false);
 
   const low = await lowAssessment();
   const unverified = await lowAssessment({ external_consumers_observed: false });
@@ -270,23 +271,32 @@ test("#338 integração aditiva em merge-gate fica desligada por padrão e bloqu
   const prev = process.env.PI_ORCH_RISK_GATE_EXPERIMENTAL;
   delete process.env.PI_ORCH_RISK_GATE_EXPERIMENTAL;
   try {
-    const legacy = decideIntegration(prGateInput({ risk_gate: { decision: blockedDecision } }));
-    assert.equal(legacy.decision, "merge_requested", "desligada por padrão não altera fluxo existente");
-    assert.equal("risk_route" in legacy, false);
+    const defaultBlocked = decideIntegration(prGateInput({ risk_gate: { decision: blockedDecision } }));
+    assert.equal(defaultBlocked.decision, "blocked", "ligada por padrão bloqueia risco unverified");
+    assert.equal(defaultBlocked.risk_route, "blocked_unverified");
 
-    const gatedBlocked = decideIntegration(prGateInput({ risk_gate: { enabled: true, decision: blockedDecision } }));
-    assert.equal(gatedBlocked.decision, "blocked");
-    assert.equal(gatedBlocked.risk_route, "blocked_unverified");
+    const disabledByOverride = decideIntegration(
+      prGateInput({ risk_gate: { enabled: false, decision: blockedDecision } }),
+    );
+    assert.equal(disabledByOverride.decision, "merge_requested");
+    assert.equal("risk_route" in disabledByOverride, false);
 
-    const gatedManual = decideIntegration(prGateInput({ risk_gate: { enabled: true, decision: humanDecision } }));
+    process.env.PI_ORCH_RISK_GATE_EXPERIMENTAL = "0";
+    const disabledByEnv = decideIntegration(prGateInput({ risk_gate: { decision: blockedDecision } }));
+    assert.equal(disabledByEnv.decision, "merge_requested", "kill-switch 0 desliga o gate");
+    assert.equal("risk_route" in disabledByEnv, false);
+    delete process.env.PI_ORCH_RISK_GATE_EXPERIMENTAL;
+
+    const gatedManual = decideIntegration(prGateInput({ risk_gate: { decision: humanDecision } }));
     assert.equal(gatedManual.decision, "manual_approval");
     assert.equal(gatedManual.risk_route, "human_pr_review");
 
-    const gatedEligible = decideIntegration(prGateInput({ risk_gate: { enabled: true, decision: okDecision } }));
+    const gatedEligible = decideIntegration(prGateInput({ risk_gate: { decision: okDecision } }));
     assert.equal(gatedEligible.decision, "merge_requested");
     assert.equal(gatedEligible.risk_route, "auto_merge_eligible");
   } finally {
     if (prev !== undefined) process.env.PI_ORCH_RISK_GATE_EXPERIMENTAL = prev;
+    else delete process.env.PI_ORCH_RISK_GATE_EXPERIMENTAL;
   }
 });
 

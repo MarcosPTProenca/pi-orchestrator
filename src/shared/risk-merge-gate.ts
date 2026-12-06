@@ -65,7 +65,7 @@ const ROUTE_RANK: Record<Exclude<ReviewRoute, "blocked_unverified">, number> = {
 };
 
 export function isRiskGateExperimentalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.PI_ORCH_RISK_GATE_EXPERIMENTAL === "1";
+  return env.PI_ORCH_RISK_GATE_EXPERIMENTAL !== "0";
 }
 
 function bindingMatches(

@@ -84,7 +84,7 @@ const ROUTE_SEVERITY: Record<ReviewRoute, number> = {
 };
 
 export function isRiskMitigationExperimentalEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL === "1";
+  return env.PI_ORCH_RISK_MITIGATION_EXPERIMENTAL !== "0";
 }
 
 export function planRiskMitigations(
