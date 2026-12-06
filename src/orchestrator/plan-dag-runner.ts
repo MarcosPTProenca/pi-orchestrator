@@ -1,5 +1,15 @@
 import { launchRoom } from "../policy/cap.ts";
 import type { TaskRecord } from "../shared/contract.ts";
+import {
+  changedPathsForHead,
+  evaluateUiDeliveryGate,
+  hasUnreadableRequiredDoc,
+  readDeliveryDocs,
+  readUiGateEvidence,
+  type DeliveryDocs,
+  type UiDeliveryResult,
+} from "../shared/delivery-docs.ts";
+import { readPublishState } from "../shared/publish.ts";
 import type { DelegateInput } from "../shared/task.ts";
 import { projectLabel } from "./messages.ts";
 import { guardPlanStep, type PlanFailure, type PlanFailureWatch } from "./plan-failures.ts";
@@ -15,8 +25,9 @@ import {
   type Plan,
   type PlanItem,
   type PlanStore,
+  type ScopeBinding,
 } from "./plans.ts";
-import { scopeStep } from "./scope.ts";
+import { blockedScopeReason, scopeStep } from "./scope.ts";
 
 export interface PrRef {
   owner: string;
@@ -43,7 +54,14 @@ export interface PlanDagRunnerDeps {
   isPrCheckFresh: (task: TaskRecord) => boolean;
   markPrChecked: (taskId: string) => void;
   isPrMerged: (task: TaskRecord, pr: PrRef) => Promise<boolean>;
-  requestScopeReview: (task: TaskRecord, planId: string, item: PlanItem) => void;
+  requestScopeReview: (
+    task: TaskRecord,
+    planId: string,
+    item: PlanItem,
+    binding?: ScopeBinding,
+    docs?: DeliveryDocs,
+    uiGate?: UiDeliveryResult,
+  ) => void;
   visionNote: (projectPath: string) => string;
   onEvent: (kind: PlanDagEventKind, content: string) => void;
   onPlanFailure: (failure: PlanFailure) => void;
@@ -208,6 +226,26 @@ export class PlanDagRunner {
     );
   }
 
+  private nonPrContext(task: TaskRecord) {
+    const published = task.mode === "direct-push" ? readPublishState(task.task_dir) : null;
+    const headSha = published?.pushed_sha ?? null;
+    const changed = headSha ? changedPathsForHead(task.worktree_path ?? task.project_path, headSha) : [];
+    const docs = readDeliveryDocs(task.project_path, changed);
+    const uiGate = evaluateUiDeliveryGate({
+      uiPaths: docs.ui_paths,
+      docs,
+      evidence: readUiGateEvidence(task.task_dir),
+    });
+    const artifact = published?.branch ? `branch:${published.branch}` : (task.artifacts[0] ?? null);
+    const binding: ScopeBinding = {
+      task_id: task.task_id,
+      artifact,
+      head_sha: headSha,
+      docs_fingerprint: docs.docs_fingerprint,
+    };
+    return { docs, uiGate, binding };
+  }
+
   private async reconcileItem(planId: string, item: PlanItem, taskId: string): Promise<void> {
     const task = this.d.getTask(taskId);
     if (!this.d.ownsTask(task)) return;
@@ -221,6 +259,14 @@ export class PlanDagRunner {
       this.blockItem(task, planId, item, reason);
       return;
     }
+    if (url && (item.scope?.verdict === "out_of_scope" || item.scope?.verdict === "unverified")) {
+      this.blockItem(task, planId, item, blockedScopeReason(item.scope));
+      return;
+    }
+    await this.reconcilePrItem(planId, item, task, url);
+  }
+
+  private async reconcilePrItem(planId: string, item: PlanItem, task: TaskRecord, url: string | null): Promise<void> {
     const pr = this.d.reconcilePrTarget(url);
     if (!pr || this.d.isPrCheckFresh(task)) return;
     this.d.markPrChecked(task.task_id);
@@ -234,9 +280,16 @@ export class PlanDagRunner {
   }
 
   async gateDoneWithoutPr(task: TaskRecord, planId: string, item: PlanItem): Promise<void> {
-    const step = scopeStep(item.scope, task.verification);
+    const { docs, uiGate, binding } = this.nonPrContext(task);
+    if (uiGate.status === "rejected" || uiGate.status === "unverified") {
+      return this.blockItem(task, planId, item, `${uiGate.status}: ${uiGate.reason}`);
+    }
+    const step = scopeStep(item.scope, task.verification, {
+      ...binding,
+      unreadable_doc_reason: hasUnreadableRequiredDoc(docs),
+    });
     if (step.action === "wait") return;
-    if (step.action === "request") return this.d.requestScopeReview(task, planId, item);
+    if (step.action === "request") return this.d.requestScopeReview(task, planId, item, binding, docs, uiGate);
     if (step.action === "block") return this.blockItem(task, planId, item, step.reason);
     await this.completeDoneWithoutPr(task, planId, item);
   }

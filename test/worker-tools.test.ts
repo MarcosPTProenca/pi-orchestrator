@@ -186,3 +186,14 @@ test("handler do worker com política ilegível bloqueia (fail-closed)", () => {
     else process.env.PI_ORCH_TOOL_POLICY = prev;
   }
 });
+
+test("handler do worker bloqueia subagent design-critic como faz com pr-reviewer (#229)", () => {
+  withToolPolicy({ mode: "direct-pr", allowed: workerToolSet("direct-pr", []) }, (h) => {
+    const r = h.tool_call({ toolName: "subagent", input: { agent: "design-critic" } }) as {
+      block: boolean;
+      reason: string;
+    };
+    assert.equal(r.block, true);
+    assert.match(r.reason, /design-critic/);
+  });
+});

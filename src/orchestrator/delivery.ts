@@ -1,7 +1,20 @@
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, normalize } from "node:path";
 import type { TaskRecord } from "../shared/contract.ts";
-import type { IntegrationResult } from "../shared/merge-gate.ts";
+import {
+  evaluateUiDeliveryGate,
+  hasUnreadableRequiredDoc,
+  readDeliveryDocs,
+  readUiGateEvidence,
+  type DeliveryDocs,
+  type UiDeliveryResult,
+} from "../shared/delivery-docs.ts";
+import {
+  requestIntegration,
+  type IntegrationResult,
+  type MergeGithub,
+  type IntegrationStore,
+} from "../shared/merge-gate.ts";
 import type { FixAction } from "./fix-loop.ts";
 import {
   classifyRisk,
@@ -10,10 +23,12 @@ import {
   type ChangedFile,
   type MergePolicy,
   type MergePolicyStore,
+  type ReviewAssessment,
   type RiskLevel,
   type TicketFacts,
 } from "../shared/merge-policy.ts";
-import { assertPlanAuthorization, type Plan } from "./plans.ts";
+import { assertPlanAuthorization, type Plan, type PlanItem, type PlanStore, type ScopeBinding } from "./plans.ts";
+import { scopeStep } from "./scope.ts";
 
 export type DeliveryName =
   | "plan_ready"
@@ -213,4 +228,122 @@ export function evaluateDirectPushAuthorization(input: DirectPushAuthInput): Dir
   const manual = directPushApprovalReasons(input.plan, input.item_id, risk);
   if (manual.length > 0) return directPushResult("manual_approval", risk, [...manual, ...reasons]);
   return directPushResult("eligible", risk, reasons);
+}
+
+interface PrApprovalTarget {
+  task: TaskRecord;
+  source: string;
+  pr: { owner: string; name: string; number: number };
+  head: string;
+  assessment: ReviewAssessment | null;
+  policyStore: MergePolicyStore;
+  integrations: IntegrationStore;
+  planStore: PlanStore;
+  github: MergeGithub;
+  reviewNoticed: Set<string>;
+}
+
+interface PrApprovalHooks {
+  requestScope: (
+    planId: string,
+    item: PlanItem,
+    binding: ScopeBinding,
+    docs: DeliveryDocs,
+    uiGate: UiDeliveryResult,
+  ) => void;
+  onBlocked: (planId: string, item: PlanItem, reason: string) => void;
+  onMergeEligible: (taskId: string, headSha: string) => void;
+  askWorkerToFixMerge: (route: Extract<IntegrationRoute, { kind: "ask_worker" }>) => Promise<boolean>;
+  emitReviewApproved: (route: Extract<IntegrationRoute, { kind: "ask_user" }>) => void;
+}
+
+function prGateBlocker(task: TaskRecord, docs: DeliveryDocs, uiGate: UiDeliveryResult): string | null {
+  if (task.verification?.verdict === "rejected")
+    return `verificação reprovada (rejected): ${task.verification.reason || "sem razão"}`;
+  if (task.verification?.verdict === "unverified")
+    return `verificação não concluída (unverified): ${task.verification.reason || "sem razão"}`;
+  const unreadable = hasUnreadableRequiredDoc(docs);
+  if (unreadable) return `unverified: ${unreadable}`;
+  if (uiGate.status === "rejected" || uiGate.status === "unverified") return `${uiGate.status}: ${uiGate.reason}`;
+  return null;
+}
+
+function checkPlanScopeForPr(
+  target: PrApprovalTarget,
+  hooks: PrApprovalHooks,
+  docs: DeliveryDocs,
+  uiGate: UiDeliveryResult,
+  preBlock: string | null,
+): boolean {
+  const items = target.planStore.planItemsForTask(target.task.task_id);
+  if (items.length === 0) return preBlock === null;
+  for (const { plan, item } of items) {
+    if (preBlock) {
+      hooks.onBlocked(plan, item, preBlock);
+      return false;
+    }
+    const binding: ScopeBinding = {
+      task_id: target.task.task_id,
+      artifact: target.source,
+      head_sha: target.head,
+      docs_fingerprint: docs.docs_fingerprint,
+    };
+    const step = scopeStep(
+      item.scope,
+      target.task.verification ?? { verdict: "approved", reason: "CI e review aprovados" },
+      { ...binding, unreadable_doc_reason: null },
+    );
+    if (step.action === "block") {
+      hooks.onBlocked(plan, item, step.reason);
+      return false;
+    }
+    if (step.action === "request") {
+      hooks.requestScope(plan, item, binding, docs, uiGate);
+      return false;
+    }
+    if (step.action === "wait") return false;
+  }
+  return true;
+}
+
+// keep: toda entrega direct-pr passa pelos mesmos gates de evidência determinística, VISION/PRODUCT/DESIGN, UI e escopo antes do merge (#309).
+export async function approvePrDelivery(target: PrApprovalTarget, hooks: PrApprovalHooks): Promise<void> {
+  const repo = `${target.pr.owner}/${target.pr.name}`;
+  const snap = await target.github.snapshot(repo, target.pr.number);
+  const changed = snap.pr?.files.map((f) => f.path) ?? [];
+  const docs = readDeliveryDocs(target.task.project_path, changed);
+  const uiGate = evaluateUiDeliveryGate({
+    uiPaths: docs.ui_paths,
+    docs,
+    evidence: readUiGateEvidence(target.task.task_dir),
+  });
+  const preBlock = prGateBlocker(target.task, docs, uiGate);
+  if (!checkPlanScopeForPr(target, hooks, docs, uiGate, preBlock)) return;
+
+  const ticket = ticketFacts(target.task);
+  const cachedGithub: MergeGithub = { ...target.github, snapshot: () => Promise.resolve(snap) };
+  const result = await requestIntegration(
+    {
+      repo,
+      number: target.pr.number,
+      expected_head_sha: target.head,
+      policy: repoPolicyFor(target.policyStore, repo, target.task.task_id, ticket.auto_merge, target.task.max_risk),
+      ticket,
+      review: { head_sha: target.head, approved: true, assessment: target.assessment },
+    },
+    { github: cachedGithub, store: target.integrations },
+  );
+  const route = integrationRoute(result);
+  if (route.kind === "merge_requested") {
+    hooks.onMergeEligible(target.task.task_id, target.head);
+    return;
+  }
+  const key = `${target.task.task_id}@${target.head}`;
+  if (target.reviewNoticed.has(key)) return;
+  target.reviewNoticed.add(key);
+  if (route.kind === "ask_worker") {
+    await hooks.askWorkerToFixMerge(route);
+    return;
+  }
+  if (route.kind === "ask_user") hooks.emitReviewApproved(route);
 }

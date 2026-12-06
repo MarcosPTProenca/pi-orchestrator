@@ -96,14 +96,18 @@ function baseAcceptanceFor(mode: Mode, branch: string | null): string[] {
   }
 }
 
-export function readVision(projectPath: string): VisionDoc {
-  const path = join(projectPath, VISION_FILE);
+export function readProjectDoc(projectPath: string, fileName: string): VisionDoc {
+  const path = join(projectPath, fileName);
   if (!existsSync(path)) return { status: "missing" };
   try {
     return { status: "present", content: readFileSync(path, "utf8") };
   } catch (err) {
     return { status: "unreadable", reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+export function readVision(projectPath: string): VisionDoc {
+  return readProjectDoc(projectPath, VISION_FILE);
 }
 
 export function buildIntake(input: IntakeInput): IntakePack {

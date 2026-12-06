@@ -193,6 +193,11 @@ const PR_URL_RE = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
 const PUBLISH_NOTE_MARK = "Publicação desta tarefa:";
 const REVIEW_BLOCK_REASON =
   "O hook de review dispara sozinho quando a PR é aberta ou atualizada: não acione o subagent pr-reviewer.";
+const BLOCKED_SUBAGENTS: Record<string, string> = {
+  "pr-reviewer": REVIEW_BLOCK_REASON,
+  "design-critic":
+    "O hook de crítica de design dispara sozinho em PRs de interface: não acione o subagent design-critic.",
+};
 // keep: mitigação, não prova (limite aceito em shared/review-verdict.ts): o bash do worker não cita o store de review.
 const REVIEW_STORE_RE = /orchestrator\/reviews\b|PI_ORCH_STATE_DIR\}?\/reviews\b|pr\d+\/[0-9a-f]{40}\.json/;
 const REVIEW_STORE_BLOCK_REASON =
@@ -436,8 +441,11 @@ class WorkerRuntime {
     if (event.toolName === "AskUserQuestion") return { block: true, reason: ASK_BLOCK_REASON };
     const protectedWrite = protectedFileWriteBlock(event);
     if (protectedWrite) return protectedWrite;
-    if (event.toolName === "subagent" && (event as { input?: { agent?: unknown } }).input?.agent === "pr-reviewer")
-      return { block: true, reason: REVIEW_BLOCK_REASON };
+    if (event.toolName === "subagent") {
+      const agent = (event as { input?: { agent?: unknown } }).input?.agent;
+      const reason = typeof agent === "string" ? BLOCKED_SUBAGENTS[agent] : undefined;
+      if (reason) return { block: true, reason };
+    }
     const toolReason = toolGateReason(event.toolName);
     if (toolReason) return { block: true, reason: toolReason };
     if (event.toolName === "bash") return bashPolicyBlock(event);
