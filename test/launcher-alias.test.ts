@@ -11,17 +11,27 @@ const stubDir = (() => {
   const dir = mkdtempSync(join(tmpdir(), "pi-factory-stub-"));
   writeFileSync(
     join(dir, "pi"),
-    '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\nprintf "EXTRA=%s\\n" "$PI_SUBAGENT_EXTRA_AGENT_DIRS" >&2\n',
+    '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\nprintf "APPROVER=%s\\n" "${PI_ORCH_APPROVER_ID:-}" >&2\nprintf "EXTRA=%s\\n" "$PI_SUBAGENT_EXTRA_AGENT_DIRS" >&2\n',
   );
   chmodSync(join(dir, "pi"), 0o755);
   return dir;
 })();
 
-function launch(name: string, args: string[], herdr: boolean, extraAgentDirs?: string) {
+function launch(
+  name: string,
+  args: string[],
+  herdr: boolean,
+  extraAgentDirs?: string,
+  envPatch: Record<string, string | undefined> = {},
+) {
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${stubDir}:${process.env.PATH}`, PI_ORCH_NO_SYNC: "1" };
   if (extraAgentDirs !== undefined) env.PI_SUBAGENT_EXTRA_AGENT_DIRS = extraAgentDirs;
   delete env.HERDR_ENV;
   delete env.HERDR_PANE_ID;
+  for (const [k, v] of Object.entries(envPatch)) {
+    if (v === undefined) delete env[k];
+    else env[k] = v;
+  }
   if (herdr) {
     env.HERDR_ENV = "1";
     env.HERDR_PANE_ID = "p1";
@@ -64,4 +74,25 @@ test("pi-orch é só um alias que executa pi-factory", () => {
   const wrapper = readFileSync(join(bin, "pi-orch"), "utf8");
   assert.match(wrapper, /exec bash "\$HERE\/pi-factory" "\$@"/);
   assert.doesNotMatch(wrapper, /pi -e|PI_ORCH_/);
+});
+
+test("#308 launcher define PI_ORCH_APPROVER_ID padrão a partir do usuário e preserva override explícito", () => {
+  const fromUser = launch("pi-factory", [], true, undefined, { PI_ORCH_APPROVER_ID: undefined, USER: "marcos" });
+  assert.equal(fromUser.status, 0, fromUser.stderr);
+  assert.match(fromUser.stderr, /^APPROVER=marcos$/m);
+
+  const fromBlank = launch("pi-factory", [], true, undefined, { PI_ORCH_APPROVER_ID: "   ", USER: "marcos" });
+  assert.equal(fromBlank.status, 0, fromBlank.stderr);
+  assert.match(fromBlank.stderr, /^APPROVER=marcos$/m);
+
+  const custom = launch("pi-orch", [], true, undefined, {
+    PI_ORCH_APPROVER_ID: "aprovador-custom",
+    USER: "marcos",
+  });
+  assert.equal(custom.status, 0, custom.stderr);
+  assert.match(custom.stderr, /^APPROVER=aprovador-custom$/m);
+
+  const fallbackId = launch("pi-factory", [], true, undefined, { PI_ORCH_APPROVER_ID: undefined, USER: "" });
+  assert.equal(fallbackId.status, 0, fallbackId.stderr);
+  assert.match(fallbackId.stderr, /^APPROVER=\S+$/m);
 });

@@ -48,6 +48,14 @@ echo "pi-factory: versão $(git -C "$HERE" rev-parse --short=7 HEAD 2>/dev/null 
 export PI_ORCH_WORKER_EXT="$HERE/src/worker-ext.ts"
 # Papel da sessão: as extensões globais (ex.: pr-review-hook) leem isto para não rodar no orquestrador. Workers definem o próprio papel no comando.
 export PI_ORCH_ROLE=orchestrator
+# Identidade do operador humano para aprovações de plano (#308); respeita override explícito.
+approver_override="${PI_ORCH_APPROVER_ID:-}"
+if [ -z "${approver_override//[[:space:]]/}" ]; then
+  approver="${USER:-$(id -un 2>/dev/null || true)}"
+  if [ -n "$approver" ]; then
+    export PI_ORCH_APPROVER_ID="$approver"
+  fi
+fi
 # Orquestrador = agente Pi normal, com todas as ferramentas (inclusive subagents de pesquisa). O agente worker do pi-subagents está desabilitado em settings.json.
 runtime="${PI_ORCH_RUNTIME:-durable}"
 case "$runtime" in

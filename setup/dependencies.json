@@ -117,6 +117,10 @@
     { "name": "HERDR_PANE_ID", "why": "definido pelo Herdr dentro do pane; o launcher exige a variável" },
     { "name": "PI_ORCH_NOTIFY", "why": "0 desliga notificações do Herdr" },
     { "name": "PI_ORCH_NO_SYNC", "why": "1 desliga o sync com master no launcher" },
-    { "name": "PI_ORCH_RUNTIME", "why": "legacy (padrão) ou durable (opt-in para runtime durável)" }
+    { "name": "PI_ORCH_RUNTIME", "why": "durable (padrão) ou legacy (rollback imediato)" },
+    {
+      "name": "PI_ORCH_APPROVER_ID",
+      "why": "identidade do aprovador humano em orch_plan approve (padrão: $USER no launcher)"
+    }
   ]
 }
