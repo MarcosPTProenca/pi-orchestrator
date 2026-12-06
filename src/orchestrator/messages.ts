@@ -16,9 +16,15 @@ export function taskHeadline(
   return `${title} (${projectLabel(t.project_id)}, tarefa ${t.task_id}): ${prUrl}.${about}`;
 }
 
-export function idleNoticeFor(idle: { task_id: string; project_id: string }[]): string {
-  const items = idle.map((s) => `${s.task_id} (${projectLabel(s.project_id)})`).join(", ");
-  return `Tarefas concluídas e entregues com aba aberta (${idle.length}): ${items}. Decida por tarefa: se nada depende da aba (PR aberta com CI vermelho, conflito de merge ou review pendente), feche com orch_close; se algo ainda precisa dela, mantenha e diga o motivo.`;
+export function idleNoticeFor(idle: { task_id: string; project_id: string; status?: string }[]): string {
+  const items = idle
+    .map((s) =>
+      s.status && s.status !== "done"
+        ? `${s.task_id} (${projectLabel(s.project_id)}, ${s.status})`
+        : `${s.task_id} (${projectLabel(s.project_id)})`,
+    )
+    .join(", ");
+  return `Workers encerrados com aba aberta (${idle.length}): ${items}. Não acumule abas sem trabalho: se nada depende da aba (PR aberta esperando CI/conflito/review ou inspeção imediata), feche com orch_close agora; se precisar manter, diga o motivo.`;
 }
 
 export type OrphanLease = { path: string; holder: string; project: string };

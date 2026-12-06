@@ -1099,6 +1099,28 @@ test("forgetDeadTab limpa só a aba de tarefa concluída, sem tocar na worktree 
   assert.equal(after.pane_id, before.pane_id, "pane preservada");
   assert.equal(after.status, "done");
   assert.equal(orch.forgetDeadTab(a.task_id), false, "segunda chamada não faz nada");
+
+  const failedTask = await orch.delegate({
+    project_path: h.project,
+    role: "b",
+    request: "x",
+    objective: "y",
+    mode: "report",
+  });
+  writeReport(failedTask.task_dir, failedTask.task_id, { status: "failed", result: "erro" });
+  await orch.refresh(failedTask.task_id);
+  assert.equal(orch.forgetDeadTab(failedTask.task_id), true);
+  assert.equal(orch.get(failedTask.task_id).tab_id, "");
+});
+
+test("closeOutcome limpa tab_id de tarefa terminal após fechar a superfície (#idle-cleanup)", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  writeReport(t.task_dir, t.task_id, { status: "failed", result: "falha" });
+  await h.orch.refresh(t.task_id);
+  const out = await h.orch.closeOutcome(t.task_id);
+  assert.equal(out.closed, true);
+  assert.equal(out.task.tab_id, "");
 });
 
 test("pedido amplo de coordenação: o worker recebe a issue específica, sem tarefas de coordenação", async () => {

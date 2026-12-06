@@ -466,3 +466,35 @@ test("requireIssueSources aceita spec em texto sem source e URLs canônicas GitH
   assert.doesNotThrow(() => requireIssueSources([delegate(undefined, "direct-pr")]));
   assert.throws(() => requireIssueSources([delegate("https://example.com/not-an-issue")]), /GitHub.*Plane/);
 });
+
+test("PlanStore.update limpa error, blocked_by e entrega/escopo antigos ao retomar ou trocar tarefa", () => {
+  const s = fresh();
+  s.create("limpa", "Limpa", [{ title: "A", delegate: spec }]);
+  s.act("limpa", "approve");
+  s.reserve("limpa", "1");
+  s.launched("limpa", "1", "t-11111111");
+  s.recordDelivery({ name: "pr_open", task_id: "t-11111111", pr: "https://github.com/o/r/pull/1", head_sha: "h1" });
+  s.requestScope("limpa", "1", { task_id: "t-11111111", head_sha: "h1" });
+  s.recordScope("t-11111111", "out_of_scope", "escopo divergente");
+  s.blocked("limpa", "1", "rejeitado no escopo");
+
+  const resumed = s.update("limpa", "1", { status: "in_progress", task_id: "t-22222222" });
+  assert.equal(resumed.status, "in_progress");
+  assert.equal(resumed.stage, "in_progress");
+  assert.equal(resumed.error, null);
+  assert.equal(resumed.blocked_by, null);
+  assert.equal(resumed.delivery, null);
+  assert.equal(resumed.scope, null);
+
+  s.recordDelivery({ name: "pr_open", task_id: "t-22222222", pr: "https://github.com/o/r/pull/2", head_sha: "h2" });
+  const promoted = s.show("limpa").items[0];
+  assert.equal(promoted.status, "pr_open");
+  assert.equal(promoted.pr, "https://github.com/o/r/pull/2");
+
+  s.blocked("limpa", "1", "limite de 0 ciclos atingido");
+  assert.deepEqual(s.markMerged("t-22222222"), [{ plan: "limpa", item: "1" }]);
+  const merged = s.show("limpa").items[0];
+  assert.equal(merged.status, "merged");
+  assert.equal(merged.error, null);
+  assert.equal(merged.blocked_by, null);
+});

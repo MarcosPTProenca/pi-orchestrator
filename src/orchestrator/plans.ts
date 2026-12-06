@@ -422,6 +422,28 @@ function applyAuthorization(plan: Plan, authorization: PlanAuthorizationGrant): 
   };
 }
 
+function validateUpdateFields(fields: { status?: ItemStatus; task_id?: string; pr?: string }): void {
+  if (fields.status !== undefined && !(ITEM_STATUSES as readonly string[]).includes(fields.status))
+    throw new Error(`status inválido: ${fields.status}`);
+  if (fields.task_id !== undefined && !/^t-[0-9a-f]{8}$/.test(fields.task_id))
+    throw new Error(`task_id inválido: ${fields.task_id} (formato t-xxxxxxxx)`);
+  if (fields.pr !== undefined && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(fields.pr))
+    throw new Error(`pr inválida: ${fields.pr} (URL de PR do GitHub)`);
+}
+
+function clearBlockFields(item: PlanItem): void {
+  item.error = null;
+  item.blocked_by = null;
+}
+
+function assignItemTaskId(item: PlanItem, nextTaskId: string): void {
+  if (item.task_id !== null && nextTaskId !== item.task_id) {
+    item.delivery = null;
+    item.scope = null;
+  }
+  item.task_id = nextTaskId;
+}
+
 export class PlanStore {
   constructor(
     private readonly dir: string,
@@ -551,21 +573,14 @@ export class PlanStore {
     const plan = this.show(planId);
     const item = plan.items.find((i) => i.id === itemId);
     if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    if (fields.status !== undefined && !(ITEM_STATUSES as readonly string[]).includes(fields.status))
-      throw new Error(`status inválido: ${fields.status}`);
-    if (fields.task_id !== undefined && !/^t-[0-9a-f]{8}$/.test(fields.task_id))
-      throw new Error(`task_id inválido: ${fields.task_id} (formato t-xxxxxxxx)`);
-    if (fields.pr !== undefined && !/^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+$/.test(fields.pr))
-      throw new Error(`pr inválida: ${fields.pr} (URL de PR do GitHub)`);
+    validateUpdateFields(fields);
+    if (fields.task_id !== undefined) assignItemTaskId(item, fields.task_id);
     if (fields.status !== undefined) {
       item.status = fields.status;
-      item.stage = inferStage(item);
-    }
-    if (fields.task_id !== undefined) {
-      item.task_id = fields.task_id;
-      if (item.status === "in_progress") item.stage = "in_progress";
+      if (fields.status !== "blocked" && fields.status !== "blocked_by_dependency") clearBlockFields(item);
     }
     if (fields.pr !== undefined) item.pr = fields.pr;
+    item.stage = inferStage(item);
     item.updated_at = this.now();
     this.write(plan);
     return item;
@@ -774,6 +789,7 @@ export class PlanStore {
           const matches = item.task_id === taskId && (from === "*" ? item.status !== to : item.status === from);
           if (matches) {
             item.status = to;
+            if (to !== "blocked" && to !== "blocked_by_dependency") clearBlockFields(item);
             item.stage = inferStage(item);
             item.updated_at = this.now();
             hit.push({ plan: planId, item: item.id });

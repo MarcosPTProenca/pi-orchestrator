@@ -48,16 +48,27 @@ test("done e já entregue com tab confirmada no Herdr é candidata a fechar", ()
   );
 });
 
-test("tarefas que ainda pedem atenção ficam de fora", () => {
+test("tarefas que ainda pedem atenção ficam de fora; terminais notificadas com tab viva entram", () => {
   const tasks = [
     task({ task_id: "t-running", status: "running", notified: false }),
+    task({ task_id: "t-starting", status: "starting", notified: false }),
     task({ task_id: "t-blocked", status: "blocked", notified: false }),
-    task({ task_id: "t-failed", status: "failed" }),
-    task({ task_id: "t-lost", status: "lost" }),
+    task({ task_id: "t-planned", status: "planned", notified: false }),
     task({ task_id: "t-cancelled", status: "cancelled" }),
     task({ task_id: "t-unread", notified: false }),
+    task({ task_id: "t-failed-unread", status: "failed", notified: false }),
+    task({ task_id: "t-failed", status: "failed" }),
+    task({ task_id: "t-lost", status: "lost" }),
+    task({ task_id: "t-timeout", status: "timeout" }),
   ];
-  assert.deepEqual(idleSurfaces(tasks, liveFor(...tasks)), []);
+  assert.deepEqual(
+    idleSurfaces(tasks, liveFor(...tasks)).map((s) => [s.task_id, s.status]),
+    [
+      ["t-failed", "failed"],
+      ["t-lost", "lost"],
+      ["t-timeout", "timeout"],
+    ],
+  );
 });
 
 test("sem tab registrada não há superfície a fechar", () => {
@@ -137,13 +148,25 @@ test("tarefa planejada (ainda não iniciada) não é 'terminou': não é candida
   assert.doesNotMatch(reason, /terminou|relançada/);
 });
 
-test("whyNotIdle explica cada inelegibilidade e é null para candidata", () => {
+test("whyNotIdle explica cada inelegibilidade e é null para candidata (inclusive failed/lost/timeout)", () => {
   const ok = task({ task_id: "t-ok" });
-  const live = liveFor(ok);
+  const fail = task({ task_id: "t-f", status: "failed", tab_id: "w2:t1", pane_id: "w2:t1-1", terminal_id: "term-2" });
+  const lost = task({ task_id: "t-l", status: "lost", tab_id: "w3:t1", pane_id: "w3:t1-1", terminal_id: "term-3" });
+  const timeout = task({
+    task_id: "t-to",
+    status: "timeout",
+    tab_id: "w4:t1",
+    pane_id: "w4:t1-1",
+    terminal_id: "term-4",
+  });
+  const live = liveFor(ok, fail, lost, timeout);
   assert.equal(whyNotIdle(ok, live), null);
+  assert.equal(whyNotIdle(fail, live), null);
+  assert.equal(whyNotIdle(lost, live), null);
+  assert.equal(whyNotIdle(timeout, live), null);
   assert.match(whyNotIdle(task({ status: "running", notified: false }), live) ?? "", /em andamento/);
+  assert.match(whyNotIdle(task({ status: "starting", notified: false }), live) ?? "", /em andamento/);
   assert.match(whyNotIdle(task({ status: "blocked", notified: false }), live) ?? "", /decis/);
-  assert.match(whyNotIdle(task({ status: "failed" }), live) ?? "", /failed/);
   assert.match(whyNotIdle(task({ status: "cancelled" }), live) ?? "", /cancelada/);
   assert.match(whyNotIdle(task({ notified: false }), live) ?? "", /não entregue/);
   assert.match(whyNotIdle(task({ tab_id: "" }), live) ?? "", /sem tab/);
@@ -153,8 +176,9 @@ test("whyNotIdle explica cada inelegibilidade e é null para candidata", () => {
 test("whyNotIdle e idleSurfaces concordam: candidata é exatamente a que não tem motivo", () => {
   const tasks = [
     task({ task_id: "t-a" }),
-    task({ task_id: "t-b", status: "failed" }),
+    task({ task_id: "t-b", status: "failed", tab_id: "w2:t1", pane_id: "w2:t1-1", terminal_id: "term-2" }),
     task({ task_id: "t-c", notified: false }),
+    task({ task_id: "t-d", status: "running", notified: false }),
   ];
   const live = liveFor(...tasks);
   const candidatas = tasks.filter((t) => whyNotIdle(t, live) === null).map((t) => t.task_id);
@@ -162,6 +186,7 @@ test("whyNotIdle e idleSurfaces concordam: candidata é exatamente a que não te
     idleSurfaces(tasks, live).map((s) => s.task_id),
     candidatas,
   );
+  assert.deepEqual(candidatas, ["t-a", "t-b"]);
 });
 
 test("closeBlocker recusa tarefa ativa e libera as demais", () => {
@@ -201,25 +226,54 @@ test("falha do Herdr avisa uma vez por episódio e volta a valer após uma confe
   assert.equal(w.fail(), true);
 });
 
+test("IdleWatch reavisa periodicamente enquanto a aba continua aberta e zera quando fecha", () => {
+  const MIN = 60_000;
+  const w = new IdleWatch();
+  const idle = idleSurfaces([task({ task_id: "t-zumbi", status: "failed" })], liveFor(task({ task_id: "t-zumbi" })));
+  assert.equal(w.observe(idle, 0, 15 * MIN), true, "avisa na primeira detecção");
+  assert.equal(w.observe(idle, 5 * MIN, 15 * MIN), false, "não spamma antes da janela");
+  assert.equal(w.observe(idle, 15 * MIN, 15 * MIN), true, "aba ainda aberta após 15 min: reavisa");
+  assert.equal(w.observe(idle, 20 * MIN, 15 * MIN), false);
+  assert.equal(w.observe(idle, 30 * MIN, 15 * MIN), true, "aba ainda aberta após 30 min: reavisa");
+  assert.equal(w.observe([], 31 * MIN, 15 * MIN), false, "lista vazia zera o lembrete");
+  assert.equal(w.observe(idle, 32 * MIN, 15 * MIN), true, "se reaparecer depois de zerar, avisa de novo");
+});
+
 test("idleReport lista candidatas e o motivo de cada não candidata, em ordem estável", () => {
   const ok = task({ task_id: "t-ok" });
+  const liveFail = task({
+    task_id: "t-live-fail",
+    status: "failed",
+    tab_id: "w2:t1",
+    pane_id: "w2:t1-1",
+    terminal_id: "term-2",
+  });
   const run = task({ task_id: "t-run", status: "running", notified: false });
-  const failed = task({ task_id: "t-fail", status: "failed" });
-  const tasks = [failed, run, ok];
-  const rep = idleReport(tasks, liveFor(ok));
-  assert.deepEqual(rep.eligible, ["t-ok"]);
+  const staleFail = task({
+    task_id: "t-fail",
+    status: "failed",
+    tab_id: "w9:t9",
+    pane_id: "w9:p9",
+    terminal_id: "term-9",
+  });
+  const tasks = [staleFail, run, ok, liveFail];
+  const rep = idleReport(tasks, liveFor(ok, liveFail));
+  assert.deepEqual(rep.eligible, ["t-live-fail", "t-ok"]);
   assert.deepEqual(
     rep.not_eligible.map((x) => x.task_id),
     ["t-fail", "t-run"],
   );
   assert.match(rep.not_eligible[1].reason, /em andamento/);
-  assert.match(rep.not_eligible[0].reason, /failed/);
+  assert.match(rep.not_eligible[0].reason, /não confere/);
 });
 
-test("aviso de ociosas lista só as candidatas, sem o registro morto (ruído removido)", async () => {
+test("aviso de ociosas lista só as candidatas, destaca status diferente de done e sem ruído morto", async () => {
   const { idleNoticeFor } = await import("../src/orchestrator/extension.ts");
-  const msg = idleNoticeFor([{ task_id: "t-a", project_id: "p" }]);
-  assert.match(msg, /com aba aberta \(1\): t-a \(/);
+  const msg = idleNoticeFor([
+    { task_id: "t-a", project_id: "p", status: "done" },
+    { task_id: "t-b", project_id: "rko", status: "failed" },
+  ]);
+  assert.match(msg, /com aba aberta \(2\): t-a \(p\), t-b \(rko, failed\)/);
   assert.match(msg, /feche com orch_close/);
   assert.doesNotMatch(msg, /Não são candidatas|tab ou pane/);
 });
@@ -251,9 +305,25 @@ test("env de prazo inválida cai no padrão, nunca vira NaN (revisão da #85)", 
 
 test("registro morto só é limpo com aba e pane ausentes e o Herdr respondendo (revisão da #93)", () => {
   const morta = task({ task_id: "t-morta", status: "done", tab_id: "w1:t9", pane_id: "w1:p9", notified: true });
+  const falha = task({ task_id: "t-falha", status: "failed", tab_id: "w1:t7", pane_id: "w1:p7", notified: true });
+  const perdida = task({ task_id: "t-perdida", status: "lost", tab_id: "w1:t6", pane_id: "w1:p6", notified: true });
+  const prazo = task({ task_id: "t-prazo", status: "timeout", tab_id: "w1:t5", pane_id: "w1:p5", notified: true });
+  const cancelada = task({
+    task_id: "t-cancelada",
+    status: "cancelled",
+    tab_id: "w1:t4",
+    pane_id: "w1:p4",
+    notified: true,
+  });
   const ativa = task({ task_id: "t-ativa", status: "running", tab_id: "w1:t8", pane_id: "w1:p8" });
   const pane = (pane_id: string) => ({ pane_id, terminal_id: "x", cwd: null, agent: null, agent_status: null });
-  assert.deepEqual(deadTabTaskIds([morta, ativa], { tabIds: new Set(["w1:t1"]), panes: [pane("w1:p1")] }), ["t-morta"]);
+  assert.deepEqual(
+    deadTabTaskIds([morta, falha, perdida, prazo, cancelada, ativa], {
+      tabIds: new Set(["w1:t1"]),
+      panes: [pane("w1:p1")],
+    }),
+    ["t-morta", "t-falha", "t-perdida", "t-prazo", "t-cancelada"],
+  );
   assert.deepEqual(deadTabTaskIds([morta], { tabIds: new Set(), panes: [pane("w1:p1")] }), []);
   assert.deepEqual(deadTabTaskIds([morta], { tabIds: new Set(["w1:t1"]), panes: [] }), []);
   assert.deepEqual(deadTabTaskIds([morta], { tabIds: new Set(["w1:t1"]), panes: [pane("w1:p9")] }), []);

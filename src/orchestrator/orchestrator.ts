@@ -922,7 +922,7 @@ export class Orchestrator {
   forgetDeadTab(taskId: string): boolean {
     this.assertMine(taskId);
     const t = this.get(taskId);
-    if (t.status !== "done" || !t.tab_id) return false;
+    if (isActive(t.status) || t.status === "planned" || !t.tab_id) return false;
     this.update(taskId, (x) => {
       x.tab_id = "";
     });
@@ -1025,6 +1025,7 @@ export class Orchestrator {
     else reason = "a pane da tarefa não existe mais no Herdr; nada foi fechado";
     this.update(taskId, (x) => {
       x.notified = true;
+      if (!isActive(t.status)) x.tab_id = "";
     });
     // keep: fechar a aba de tarefa terminal encerra o trabalho; a worktree volta ao pool sem aviso (o treehouse recusa a suja). Tarefa ativa não é tocada.
     if (!isActive(t.status)) this.noteWorktree(taskId);
@@ -1118,7 +1119,16 @@ export class Orchestrator {
       // keep: o relançamento herda o gasto do diálogo; reiniciar a tarefa não pode zerar o orçamento.
       if (old.dialogue) x.dialogue = old.dialogue;
     });
+    await this.closeSupersededLocked(taskId);
     return this.get(task.task_id);
+  }
+
+  private async closeSupersededLocked(taskId: string): Promise<void> {
+    try {
+      await this.closeOutcomeLocked(taskId);
+    } catch {
+      // keep: melhor esforço ao fechar a aba substituída; a nova tentativa já foi registrada e withTaskLock(taskId) está ativo.
+    }
   }
 
   reopenNotice(taskId: string): void {

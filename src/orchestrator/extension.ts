@@ -131,7 +131,8 @@ export async function runIdlePass<TLive>(opts: {
   for (const step of opts.steps) await step().catch(() => undefined);
 }
 const IDLE_CHECK_MS = envPositive(process.env.PI_ORCH_IDLE_MS, 60_000);
-const STALL_MIN = envPositive(process.env.PI_ORCH_STALL_MIN, 15);
+const IDLE_REMIND_MS = envPositive(process.env.PI_ORCH_IDLE_REMIND_MIN, 15) * 60_000;
+const STALL_MIN = envPositive(process.env.PI_ORCH_STALL_MIN, 10);
 const PR_CHECK_MS = envPositive(process.env.PI_ORCH_PR_CHECK_MIN, 5) * 60_000;
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -731,7 +732,7 @@ class ExtensionRuntime {
       onLive: (live) => {
         this.forgetDeadTabs(live);
         this.reportIdleSurfaces(live);
-        running = this.orch.owned().filter((t) => t.status === "running");
+        running = this.orch.owned().filter((t) => t.status === "running" || t.status === "starting");
         this.stallWatch.prune(new Set(running.map((t) => t.task_id)));
       },
       steps: [() => this.reportStalledWorkers(running), () => this.checkWatchedPrs(), () => this.reconcilePlans()],
@@ -916,7 +917,7 @@ class ExtensionRuntime {
   }
   private reportIdleSurfaces(live: { tabIds: Set<string>; panes: Awaited<ReturnType<HerdrCli["panes"]>> }): void {
     const idle = idleSurfaces(this.orch.owned(), live);
-    if (this.idleWatch.observe(idle))
+    if (this.idleWatch.observe(idle, Date.now(), IDLE_REMIND_MS))
       emitEvent(this.eventSink, EVENT_POLICY["idle-candidates"], {
         customType: "orch-event",
         content: idleNoticeFor(idle),
@@ -924,11 +925,16 @@ class ExtensionRuntime {
       });
   }
   private async reportStalledWorkers(running: TaskRecord[]): Promise<void> {
-    const stalled: { task_id: string; project_id: string }[] = [];
+    const stalled: { task_id: string; project_id: string; stalled_min: number }[] = [];
     for (const task of running) {
       const text = await this.orch.logs(task.task_id, 30).catch(() => null);
-      if (text !== null && this.stallWatch.observe(task.task_id, text, Date.now(), STALL_MIN * 60_000))
-        stalled.push(task);
+      const now = Date.now();
+      if (text !== null && this.stallWatch.observe(task.task_id, text, now, STALL_MIN * 60_000))
+        stalled.push({
+          task_id: task.task_id,
+          project_id: task.project_id,
+          stalled_min: this.stallWatch.stalledMinutes(task.task_id, now) ?? STALL_MIN,
+        });
     }
     if (stalled.length > 0)
       emitEvent(this.eventSink, EVENT_POLICY["worker-stalled"], {

@@ -246,7 +246,9 @@ export const realRunner: Runner = {
   },
 };
 
-export function realProbe(root: string): Probe {
+export const PROBE_TIMEOUT_MS = 30_000;
+
+export function realProbe(root: string, timeoutMs = PROBE_TIMEOUT_MS): Probe {
   return {
     root,
     home: homedir(),
@@ -255,7 +257,7 @@ export function realProbe(root: string): Probe {
     release: release(),
     env: process.env,
     run(command, args) {
-      const r = spawnSync(command, args, { encoding: "utf8", timeout: 10000 });
+      const r = spawnSync(command, args, { encoding: "utf8", timeout: timeoutMs });
       if (r.error || r.status !== 0) return null;
       return `${r.stdout}\n${r.stderr}`;
     },

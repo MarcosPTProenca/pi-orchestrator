@@ -175,3 +175,26 @@ test("retomada: o aviso manda não repetir efeitos externos (push, PR) já execu
   const neu = await h.orch.relaunch(old.task_id);
   assert.match(readFileSync(neu.brief_path, "utf8"), /não repita comandos com efeito externo/);
 });
+
+test("relaunch bem-sucedido fecha a aba da tentativa falha anterior e limpa tab_id; recusa não fecha", async () => {
+  const h = makeHarness();
+  const blockedRetry = await failed(h, "Cota esgotada. Erro: 429 rate limit", HAIKU);
+  await assert.rejects(h.orch.relaunch(blockedRetry.task_id), /informe o modelo/);
+  assert.equal(h.herdr.opsOf("closeTab").length, 0, "recusa não pode fechar a aba antiga");
+  assert.equal(h.orch.get(blockedRetry.task_id).tab_id, blockedRetry.tab_id);
+
+  const neu = await h.orch.relaunch(blockedRetry.task_id, LUNA);
+  assert.notEqual(neu.tab_id, blockedRetry.tab_id);
+  assert.equal(h.herdr.opsOf("closeTab").at(-1)?.args, blockedRetry.tab_id);
+  assert.equal(h.orch.get(blockedRetry.task_id).tab_id, "");
+  assert.equal(
+    h.herdr.panesList.some((p) => p.pane_id === blockedRetry.pane_id),
+    false,
+    "pane substituído fechado no Herdr",
+  );
+  assert.equal(
+    h.herdr.panesList.some((p) => p.pane_id === neu.pane_id),
+    true,
+    "pane da nova tentativa segue vivo",
+  );
+});

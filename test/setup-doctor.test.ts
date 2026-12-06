@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { LOCK_MARKER, formatDoctor, parseManifest, runDoctor, type Probe, type Profile } from "../scripts/setup-lib.ts";
+import {
+  LOCK_MARKER,
+  PROBE_TIMEOUT_MS,
+  formatDoctor,
+  parseManifest,
+  realProbe,
+  runDoctor,
+  type Probe,
+  type Profile,
+} from "../scripts/setup-lib.ts";
 
 const manifestPath = fileURLToPath(new URL("../setup/dependencies.json", import.meta.url));
 const manifestText = readFileSync(manifestPath, "utf8");
@@ -209,4 +218,12 @@ test("relatório: linha corrija aparece em tudo que não está pronto", () => {
 test("compatibilidade: sem os launchers bin/pi-factory e bin/pi-orch, o doctor acusa missing", () => {
   const hide = [`${ROOT}/bin/pi-factory`, `${ROOT}/bin/pi-orch`];
   assert.equal(byId(runDoctor(manifest, fakeProbe({ hide }), "minimal"), "launchers").status, "missing");
+});
+
+test("realProbe tolera startup mais lento sob carga e respeita timeout explícito", () => {
+  assert.ok(PROBE_TIMEOUT_MS >= 30_000, `PROBE_TIMEOUT_MS deve ser >= 30000, atual ${PROBE_TIMEOUT_MS}`);
+  const fast = realProbe(ROOT, 5000).run(process.execPath, ["-e", "setTimeout(() => console.log('ok'), 80)"]);
+  assert.match(fast ?? "", /\bok\b/);
+  const timedOut = realProbe(ROOT, 20).run(process.execPath, ["-e", "setTimeout(() => console.log('ok'), 500)"]);
+  assert.equal(timedOut, null);
 });

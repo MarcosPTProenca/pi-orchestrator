@@ -7,6 +7,7 @@ export interface IdleSurface {
   project_id: string;
   updated_at: string;
   projected: boolean;
+  status?: TaskRecord["status"];
 }
 
 export interface LiveSurfaces {
@@ -19,7 +20,8 @@ export function deadTabTaskIds(tasks: TaskRecord[], live: LiveSurfaces): string[
   return tasks
     .filter(
       (t) =>
-        t.status === "done" &&
+        !isActive(t.status) &&
+        t.status !== "planned" &&
         t.tab_id !== "" &&
         !live.tabIds.has(t.tab_id) &&
         !live.panes.some((p) => p.pane_id === t.pane_id),
@@ -41,11 +43,11 @@ export function whyNotIdle(t: TaskRecord, live: LiveSurfaces): string | null {
   if (isActive(t.status)) return `ainda em andamento (${t.status})`;
   if (t.status === "planned") return "ainda não iniciada";
   if (t.status === "cancelled") return "cancelada (a tab já foi fechada pelo cancelamento)";
-  if (t.status !== "done") return `terminou como ${t.status}; pode ser relançada ou inspecionada`;
   if (!t.notified) return "resultado ainda não entregue ao usuário";
   if (!t.tab_id) return "sem tab registrada";
   if (!confirmedInHerdr(t, live)) return STALE_SURFACE_REASON;
-  if (prUrlOf(t) !== null) return "aguarda merge da PR; o orquestrador fecha a aba quando ela for mergeada";
+  if (t.status === "done" && prUrlOf(t) !== null)
+    return "aguarda merge da PR; o orquestrador fecha a aba quando ela for mergeada";
   return null;
 }
 
@@ -63,6 +65,7 @@ export function idleSurfaces(tasks: TaskRecord[], live: LiveSurfaces): IdleSurfa
       project_id: t.project_id,
       updated_at: t.updated_at,
       projected: t.projected === true,
+      status: t.status,
     }))
     .sort((a, b) => a.updated_at.localeCompare(b.updated_at));
 }
@@ -91,12 +94,26 @@ export function idleAnnouncement(prevKey: string, idle: IdleSurface[]): { announ
 export class IdleWatch {
   private key = "";
   private failing = false;
+  private lastAnnouncedAt: number | null = null;
 
-  observe(idle: IdleSurface[]): boolean {
+  private shouldRemind(now: number | undefined, remindAfterMs: number | undefined): boolean {
+    if (now === undefined || remindAfterMs === undefined || this.lastAnnouncedAt === null) return false;
+    return now - this.lastAnnouncedAt >= remindAfterMs;
+  }
+
+  observe(idle: IdleSurface[], now?: number, remindAfterMs?: number): boolean {
     this.failing = false;
     const { announce, key } = idleAnnouncement(this.key, idle);
     this.key = key;
-    return announce;
+    if (idle.length === 0) {
+      this.lastAnnouncedAt = null;
+      return false;
+    }
+    if (announce || this.shouldRemind(now, remindAfterMs)) {
+      if (now !== undefined) this.lastAnnouncedAt = now;
+      return true;
+    }
+    return false;
   }
 
   fail(): boolean {
@@ -108,5 +125,6 @@ export class IdleWatch {
   reset(): void {
     this.key = "";
     this.failing = false;
+    this.lastAnnouncedAt = null;
   }
 }
