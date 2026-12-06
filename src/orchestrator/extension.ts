@@ -47,7 +47,7 @@ import type { ReviewResult } from "../shared/review.ts";
 import { ghMergeGithub } from "../shared/merge-gate-github.ts";
 import { IntegrationStore } from "../shared/merge-gate.ts";
 import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.ts";
-import { PlanStore, type PlanItem, type ScopeBinding } from "./plans.ts";
+import { PlanStore, effectiveRecoveryBudget, type PlanItem, type ScopeBinding } from "./plans.ts";
 import { PlanDagRunner } from "./plan-dag-runner.ts";
 import type { DeliveryDocs, UiDeliveryResult } from "../shared/delivery-docs.ts";
 import { createDefaultTrackerCloser } from "../shared/tracker-close.ts";
@@ -394,8 +394,9 @@ class ExtensionRuntime {
         return undefined;
       }
     });
-    if (depth >= MAX_AUTO_RELAUNCH)
-      return `\nFalha por ${why} em ${task.model}. Limite de ${MAX_AUTO_RELAUNCH} trocas automáticas atingido; para relançar: orch_relaunch(task_id="${event.task_id}", model="${next}").`;
+    const budget = effectiveRecoveryBudget(this.planStore.planForTask(task.task_id), MAX_AUTO_RELAUNCH);
+    if (depth >= budget)
+      return `\nFalha por ${why} em ${task.model}. Limite de ${budget} trocas automáticas atingido; para relançar: orch_relaunch(task_id="${event.task_id}", model="${next}").`;
     return this.relaunchAdvice(event, task, why, next);
   }
 
@@ -446,8 +447,9 @@ class ExtensionRuntime {
   private readonly idleWatch = new IdleWatch();
   private readonly stallWatch = new StallWatch();
   private readonly prWatch = new PrActionWatch();
+  private readonly fixMaxAttempts = envPositive(process.env.PI_ORCH_FIX_ATTEMPTS, 2);
   private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
-    maxAttempts: envPositive(process.env.PI_ORCH_FIX_ATTEMPTS, 2),
+    maxAttempts: this.fixMaxAttempts,
   });
   private readonly prChecked = new Map<string, number>();
   private readonly planStore = new PlanStore(join(defaultStateDir(), "plans"));
@@ -477,6 +479,8 @@ class ExtensionRuntime {
       this.requestScopeReview(task, planId, item, binding, docs, uiGate),
     visionNote: (projectPath) => this.visionNote(projectPath),
     trackerCloser: createDefaultTrackerCloser(),
+    inspectWorktree: (task) => inspectLease(treehouseOps, task.project_path, task.task_id),
+    closeWorker: (taskId) => this.orch.closeMerged(taskId),
     onEvent: (kind, content) =>
       emitEvent(this.eventSink, EVENT_POLICY[kind], {
         customType: "orch-event",
@@ -569,7 +573,8 @@ class ExtensionRuntime {
     head: string,
     review: ReviewResult,
   ): Promise<void> {
-    const out = this.fixLoop.apply(t.task_id, reviewEvent(review));
+    const budget = effectiveRecoveryBudget(this.planStore.planForTask(t.task_id), this.fixMaxAttempts);
+    const out = this.fixLoop.apply(t.task_id, reviewEvent(review), budget);
     if (out.action.kind === "approved")
       return this.mergeApproved(t, source, pr, remote, head, reviewAssessment(review));
     this.recordFix(t.task_id, out.action);
@@ -826,7 +831,8 @@ class ExtensionRuntime {
       });
       return null;
     }
-    const fix = this.fixLoop.apply(t.task_id, { type: "ci_red", head_sha: s.headRefOid, checks: red });
+    const budget = effectiveRecoveryBudget(this.planStore.planForTask(t.task_id), this.fixMaxAttempts);
+    const fix = this.fixLoop.apply(t.task_id, { type: "ci_red", head_sha: s.headRefOid, checks: red }, budget);
     this.recordFix(t.task_id, fix.action);
     if (fix.action.kind === "blocked")
       emitEvent(this.eventSink, EVENT_POLICY["fix-blocked"], {
