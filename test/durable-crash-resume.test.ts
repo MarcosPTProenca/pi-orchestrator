@@ -1,3 +1,4 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -6,7 +7,11 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { openDurableHost, resolveCacheRetention, resolveDurableStateDir } from "../src/durable/pi-extension.ts";
+import piDurableNativeChat, {
+  openDurableHost,
+  resolveCacheRetention,
+  resolveDurableStateDir,
+} from "../src/durable/pi-extension.ts";
 import { createFauxDurableModels, seedPendingAskOutbox } from "./durable-fixtures.ts";
 
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -276,4 +281,43 @@ test("#341 erro de provider e abort em voo não corrompem SQLite nem deixam conv
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("#341 pi-durable cancela compactação frontend do Pi (evita loop infinito) e expõe janela do modelo base", async () => {
+  const providers = new Map<string, { models: Array<{ id: string; contextWindow: number; maxTokens: number }> }>();
+  const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+  const fakePi = {
+    registerProvider(id: string, cfg: { models: Array<{ id: string; contextWindow: number; maxTokens: number }> }) {
+      providers.set(id, cfg);
+    },
+    on(event: string, handler: (event: unknown, ctx: unknown) => unknown) {
+      handlers.set(event, handler);
+    },
+  } as unknown as ExtensionAPI;
+
+  piDurableNativeChat(fakePi);
+
+  const durableProvider = providers.get("pi-orch-durable");
+  assert.ok(durableProvider, "provider pi-orch-durable deve ser registrado");
+  const model = durableProvider.models.find((m) => m.id === "orchestrator");
+  assert.ok(model, "modelo orchestrator deve estar registrado");
+  assert.equal(model.contextWindow >= 272_000, true, `esperado contextWindow >= 272000, obtido ${model.contextWindow}`);
+  assert.equal(model.maxTokens >= 128_000, true, `esperado maxTokens >= 128000, obtido ${model.maxTokens}`);
+
+  const beforeCompact = handlers.get("session_before_compact");
+  assert.ok(beforeCompact, "handler session_before_compact deve ser registrado");
+  assert.deepEqual(
+    await beforeCompact(
+      { type: "session_before_compact", reason: "threshold" },
+      { model: { provider: "pi-orch-durable" } },
+    ),
+    { cancel: true },
+  );
+  assert.equal(
+    await beforeCompact(
+      { type: "session_before_compact", reason: "threshold" },
+      { model: { provider: "openai-codex" } },
+    ),
+    undefined,
+  );
 });

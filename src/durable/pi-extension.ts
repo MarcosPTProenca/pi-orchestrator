@@ -333,8 +333,8 @@ export default function piDurableNativeChat(pi: ExtensionAPI): void {
     baseUrl: "http://127.0.0.1/durable-provider-unused",
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-    contextWindow: 128_000,
-    maxTokens: 16_384,
+    contextWindow: 272_000,
+    maxTokens: 128_000,
     reasoning: false,
   };
   pi.registerProvider(PROVIDER_ID, {
@@ -343,6 +343,11 @@ export default function piDurableNativeChat(pi: ExtensionAPI): void {
     apiKey: "unused",
     models: [model],
     streamSimple: run,
+  });
+  // keep: pi-durable já compacta o histórico internamente no SQLite; compactação do frontend do Pi não reescreve o Harness e gera loop infinito a cada tool call.
+  pi.on("session_before_compact", (_event, ctx) => {
+    if (ctx.model?.provider === PROVIDER_ID) return { cancel: true };
+    return undefined;
   });
   pi.on("session_shutdown", async () => {
     for (const h of hosts.values()) await (await h.catch(() => undefined))?.close();
