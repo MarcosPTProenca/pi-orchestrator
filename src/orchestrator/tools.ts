@@ -455,14 +455,14 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
     name: "orch_plan",
     label: "orch plan",
     description:
-      "Gerencia planos. action create cria rascunho; show lista/mostra; approve lança itens prontos; pause/cancel controlam o plano; update altera um item. Use só os parâmetros da ação escolhida.",
+      "Gerencia planos. action='create' cria rascunho por UMA de duas rotas exclusivas: (A) issues do GitHub/Plane ou tarefas diretas: envie APENAS { action: 'create', id, title, items } (sem spec, tickets, target nem plan); (B) spec formal com status=approved: envie APENAS { action: 'create', id, title, spec, tickets, target } (sem items nem plan). Demais ações: show (lista/mostra id), approve (lança prontos), pause/cancel (id), update (exige plan e item). Use só os parâmetros da ação escolhida.",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["create", "show", "approve", "pause", "cancel", "update"] },
-        id: { type: "string" },
-        plan: { type: "string" },
-        item: { type: "string" },
+        id: { type: "string", description: "Slug único do plano em create/show/approve/pause/cancel." },
+        plan: { type: "string", description: "Apenas para action='update': ID do plano (em create, use 'id')." },
+        item: { type: "string", description: "Apenas para action='update': ID do item no plano." },
         status: { type: "string", enum: [...ITEM_STATUSES] },
         task_id: { type: "string" },
         pr: { type: "string" },
@@ -481,10 +481,14 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
           },
           additionalProperties: false,
         },
-        title: { type: "string" },
-        spec: { type: "string", description: "Markdown da spec aprovada que vincula os tickets ao plano." },
+        title: { type: "string", description: "Título legível do plano (obrigatório em create)." },
+        spec: {
+          type: "string",
+          description: "Apenas para rota B (spec formal aprovada, sem items): markdown da spec com status=approved.",
+        },
         tickets: {
           type: "array",
+          description: "Apenas para rota B (com spec e target, sem items): rascunhos de tickets da spec.",
           items: {
             type: "object",
             properties: {
@@ -534,6 +538,7 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
         },
         target: {
           type: "object",
+          description: "Apenas para rota B (com spec e tickets, sem items): destino padrão dos workers.",
           properties: {
             project_path: { type: "string" },
             mode: { type: "string", enum: ["report", "direct-pr", "direct-push", "design"] },
@@ -545,6 +550,8 @@ function toolOrchPlan(ctx: OrchestratorToolContext) {
         },
         items: {
           type: "array",
+          description:
+            "Rota A recomendada para issues GitHub/Plane ou tarefas diretas (NÃO combine com spec/tickets/target).",
           items: {
             anyOf: [
               { type: "string" },
@@ -819,18 +826,26 @@ async function executeOrchPlan(ctx: OrchestratorToolContext, raw: Record<string,
 }
 function createOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknown>) {
   const { planStore } = ctx;
-  if (typeof raw.id !== "string" || typeof raw.title !== "string") throw new Error("create exige id e title");
-  const hasSpecRoute = raw.spec !== undefined || raw.tickets !== undefined || raw.target !== undefined;
+  if (typeof raw.id !== "string" || typeof raw.title !== "string") {
+    throw new Error("create exige id e title (não use 'plan' em create)");
+  }
+  const specKeys = (["spec", "tickets", "target"] as const).filter((k) => raw[k] !== undefined);
   let items: (string | ItemInput)[];
-  if (hasSpecRoute) {
-    if (raw.items !== undefined) throw new Error("items e spec/tickets/target são mutuamente exclusivos");
+  if (specKeys.length > 0) {
+    if (raw.items !== undefined) {
+      throw new Error(
+        `items e spec/tickets/target são mutuamente exclusivos (remova ${specKeys.join(", ")} para criar o plano com items)`,
+      );
+    }
     if (
       typeof raw.spec !== "string" ||
       !Array.isArray(raw.tickets) ||
       typeof raw.target !== "object" ||
       raw.target === null
     ) {
-      throw new Error("plano vinculado a spec exige spec, tickets e target");
+      throw new Error(
+        "plano vinculado a spec exige spec, tickets e target (para issues diretas sem spec formal aprovada, remova spec/tickets/target e envie apenas items)",
+      );
     }
     items = planItemsFromTickets(
       raw.spec,
@@ -838,7 +853,11 @@ function createOrchPlan(ctx: OrchestratorToolContext, raw: Record<string, unknow
       raw.target as Pick<PlanDelegate, "project_path" | "mode" | "role" | "model">,
     );
   } else {
-    if (!Array.isArray(raw.items)) throw new Error("forneça items ou o trio spec/tickets/target");
+    if (!Array.isArray(raw.items)) {
+      throw new Error(
+        "forneça items ou o trio spec/tickets/target (para issues/tarefas diretas envie { action: 'create', id, title, items })",
+      );
+    }
     items = raw.items as (string | ItemInput)[];
   }
   requireIssueSources(items);

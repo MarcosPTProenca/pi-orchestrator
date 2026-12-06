@@ -541,3 +541,38 @@ test("#308 E2E: aprovação única restringe o item lançado, grava ticket com a
     h.restore();
   }
 });
+
+test("orch_plan create orienta campos conflitantes e rota direta com items", async () => {
+  const h = setup();
+  try {
+    await assert.rejects(
+      h.f.call("orch_plan", {
+        action: "create",
+        id: "x",
+        title: "t",
+        items: [{ title: "a" }],
+        target: PLAN_TARGET,
+      }),
+      (err: Error) => /mutuamente exclusivos/.test(err.message) && /remova target/.test(err.message),
+    );
+    await assert.rejects(
+      h.f.call("orch_plan", {
+        action: "create",
+        plan: "meu-plano",
+        title: "t",
+      }),
+      (err: Error) => /create exige id e title/.test(err.message) && /plan/.test(err.message),
+    );
+    await assert.rejects(
+      h.f.call("orch_plan", {
+        action: "create",
+        id: "x",
+        title: "t",
+      }),
+      (err: Error) =>
+        /forneça items ou o trio spec\/tickets\/target/.test(err.message) && /action: 'create'/.test(err.message),
+    );
+  } finally {
+    h.restore();
+  }
+});
