@@ -13,15 +13,24 @@ const STATUS = `A new version of treehouse is available
 `;
 
 function fakeOps(
-  over: Partial<{ dirty: string; remoteContains: string; returned: string[] }> = {},
-): WorktreeOps & { returned: string[] } {
+  over: Partial<{ dirty: string; remoteContains: string; returned: string[]; failStash: boolean }> = {},
+): WorktreeOps & { returned: string[]; calls: string[][] } {
   const returned: string[] = [];
+  const calls: string[][] = [];
   return {
     returned,
+    calls,
     status: () => STATUS,
     git: (_path, args) => {
+      calls.push(args);
       if (args[0] === "status") return over.dirty ?? "";
-      if (args[0] === "branch") return over.remoteContains ?? "  origin/master";
+      if (args[0] === "branch" && args[1] === "-r") return over.remoteContains ?? "  origin/master";
+      if (args[0] === "branch") return "";
+      if (args[0] === "stash") {
+        if (over.failStash) throw new Error("stash falhou");
+        return "";
+      }
+      if (args[0] === "rev-parse") return "abc1234\n";
       throw new Error("git inesperado " + args.join(" "));
     },
     returnTree: (path) => {
@@ -60,21 +69,37 @@ test("devolve a worktree de uma tarefa limpa e já enviada", () => {
   assert.deepEqual(ops.returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
 });
 
-test("não devolve com alterações não commitadas e diz o caminho", () => {
+test("devolve árvore suja guardando as alterações em stash com a tarefa no nome", () => {
   const ops = fakeOps({ dirty: " M src/x.ts" });
   const note = releaseLease(ops, "/repo", "t-e19b2fae", "/home/u");
+  assert.equal(note.released, true);
+  assert.deepEqual(
+    ops.calls.find((c) => c[0] === "stash"),
+    ["stash", "push", "-u", "-m", "orch-wip t-e19b2fae"],
+  );
+  assert.match(note.message, /stash/);
+  assert.deepEqual(ops.returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
+});
+
+test("não devolve árvore suja se não conseguir guardar as alterações", () => {
+  const ops = fakeOps({ dirty: " M src/x.ts", failStash: true });
+  const note = releaseLease(ops, "/repo", "t-e19b2fae", "/home/u");
   assert.equal(note.released, false);
-  assert.match(note.message, /alterações não commitadas/);
+  assert.match(note.message, /stash/);
   assert.match(note.message, /\.treehouse\/al-0802e3\/1\/al/);
   assert.deepEqual(ops.returned, []);
 });
 
-test("não devolve commit que não existe em nenhum remoto", () => {
+test("devolve commit sem push guardando o HEAD numa branch wip/ antes de devolver", () => {
   const ops = fakeOps({ remoteContains: "" });
   const note = releaseLease(ops, "/repo", "t-e19b2fae", "/home/u");
-  assert.equal(note.released, false);
-  assert.match(note.message, /commit sem push/);
-  assert.deepEqual(ops.returned, []);
+  assert.equal(note.released, true);
+  assert.deepEqual(
+    ops.calls.find((c) => c[0] === "branch" && c[1] !== "-r"),
+    ["branch", "wip/t-e19b2fae-abc1234", "HEAD"],
+  );
+  assert.match(note.message, /wip\/t-e19b2fae-abc1234/);
+  assert.deepEqual(ops.returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
 });
 
 test("titular que não é a tarefa não é tocado", () => {
@@ -125,13 +150,23 @@ test("releaseLeaseAsync devolve worktree limpa e publicada sem bloquear (ops ass
   assert.deepEqual(returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
 });
 
-test("releaseLeaseAsync mantém worktree suja e diz o caminho", async () => {
+test("releaseLeaseAsync guarda árvore suja em stash e devolve", async () => {
   const { releaseLeaseAsync } = await import("../src/shared/worktrees.ts");
-  const { ops, returned } = asyncOps(" M a.ts");
+  const stashed: string[][] = [];
+  const returned: string[] = [];
+  const ops = {
+    status: () => Promise.resolve(STATUS),
+    git: (_p: string, args: string[]) => {
+      if (args[0] === "stash") stashed.push(args);
+      if (args[0] === "status") return Promise.resolve(" M a.ts");
+      return Promise.resolve(args[1] === "-r" ? "  origin/master" : args[0] === "rev-parse" ? "abc1234" : "");
+    },
+    returnTree: (p: string) => Promise.resolve(void returned.push(p)),
+  };
   const note = await releaseLeaseAsync(ops, "/repo", "t-e19b2fae", "/home/u");
-  assert.equal(note.released, false);
-  assert.match(note.message, /alterações não commitadas/);
-  assert.deepEqual(returned, []);
+  assert.equal(note.released, true);
+  assert.deepEqual(stashed[0], ["stash", "push", "-u", "-m", "orch-wip t-e19b2fae"]);
+  assert.deepEqual(returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
 });
 
 test("listLeases lê os arrendamentos de forma assíncrona", async () => {
@@ -180,20 +215,28 @@ test("releaseLease e releaseLeaseAsync limpam só .pi/typed-memory.json isolado 
     writeFileSync(join(wt, ".pi", "typed-memory.json"), "{}");
     writeFileSync(join(wt, "draft.ts"), "export const x = 1;\n");
     const returnedAsync: string[] = [];
+    const gitCalls: string[][] = [];
     const asyncRes = await releaseLeaseAsync(
       {
         status: () => Promise.resolve(statusLine),
-        git: (_p, args) =>
-          Promise.resolve(args[0] === "status" ? "?? .pi/typed-memory.json\n?? draft.ts\n" : "  origin/master\n"),
+        git: (_p, args) => {
+          gitCalls.push(args);
+          return Promise.resolve(
+            args[0] === "status" ? "?? .pi/typed-memory.json\n?? draft.ts\n" : "  origin/master\n",
+          );
+        },
         returnTree: (p) => Promise.resolve(void returnedAsync.push(p)),
       },
       root,
       "t-e19b2fae",
     );
-    assert.equal(asyncRes.released, false);
-    assert.deepEqual(returnedAsync, []);
-    assert.equal(existsSync(join(wt, ".pi", "typed-memory.json")), true);
-    assert.equal(existsSync(join(wt, "draft.ts")), true);
+    // keep: alteração de rascunho vai para stash (não é apagada) antes de devolver a árvore.
+    assert.equal(asyncRes.released, true);
+    assert.deepEqual(
+      gitCalls.find((c) => c[0] === "stash"),
+      ["stash", "push", "-u", "-m", "orch-wip t-e19b2fae"],
+    );
+    assert.deepEqual(returnedAsync, [wt]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -220,3 +220,15 @@ test("falha ao consultar a PR com painel sumido: não relança (falha fechada)",
   assert.equal(h.orch.get(t.task_id).relaunched_from ?? null, null);
   assert.equal(h.herdr.opsOf("prompt").length, 0);
 });
+
+test("orch_send com imagem: copia para a tarefa e o prompt cita o caminho local", async () => {
+  const h = makeHarness();
+  const t = await running(h);
+  const img = join(h.project, "captura.png");
+  writeFileSync(img, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  await h.orch.send(t.task_id, "veja o layout", undefined, undefined, { images: [img] });
+  const text = String(h.herdr.opsOf("prompt")[0].args && (h.herdr.opsOf("prompt")[0].args as { text: string }).text);
+  assert.match(text, /veja o layout/);
+  assert.match(text, /attachments[\\/]1-captura\.png/);
+  assert.match(text, /ferramenta read/);
+});

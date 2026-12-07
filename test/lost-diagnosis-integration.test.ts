@@ -124,7 +124,7 @@ test("1. pane sumido sem trabalho: nível none, com a worktree conferida e sem l
 });
 
 for (const withPublish of [true, false]) {
-  test(`2. commit local sem push (publish-state ${withPublish ? "presente" : "ausente"}): nível partial, cita o commit e preserva a worktree`, async () => {
+  test(`2. commit local sem push (publish-state ${withPublish ? "presente" : "ausente"}): nível partial, cita o commit e preserva o commit em branch wip/`, async () => {
     const s = setup();
     const w = await delegateWithWorktree(s, "a");
     const head = commitWork(w.clone);
@@ -134,8 +134,16 @@ for (const withPublish of [true, false]) {
     assert.equal(rec.diagnosis?.level, "partial");
     assert.ok(rec.diagnosis?.evidence.includes(`commit ${head.slice(0, 12)} criado na worktree, não publicado`));
     assert.ok(rec.error?.includes(`inspecione a worktree ${w.clone}`));
-    assert.deepEqual(s.returned, [], "worktree com commit sem push não é devolvida");
-    assert.ok(existsSync(w.clone));
+    // keep: a árvore volta ao pool, mas o commit fica numa branch wip/ do repositório; nada se perde.
+    assert.deepEqual(s.returned, [w.clone], "worktree com commit sem push é devolvida após guardar o commit");
+    const wip = execFileSync("git", ["-C", w.clone, "branch", "--list", "wip/*"], { encoding: "utf8" });
+    assert.match(wip, /wip\/t-aaaaaaa1-/);
+    assert.equal(
+      execFileSync("git", ["-C", w.clone, "rev-parse", "wip/" + wip.trim().replace(/^\*?\s*wip\//, "")], {
+        encoding: "utf8",
+      }).trim(),
+      head,
+    );
   });
 }
 

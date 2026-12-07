@@ -70,25 +70,58 @@ function resolveDirtyWorktree(worktreePath: string, rawStatus: string): { ok: tr
   return { ok: true };
 }
 
-function safety(ops: WorktreeOps, path: string): { ok: true } | { ok: false; reason: string } {
+// keep: nada some ao devolver a árvore. Alteração suja vai para stash e commit sem push ganha branch wip/; ambos ficam no repositório.
+type Saved = { ok: true; saved: string[] } | { ok: false; reason: string };
+
+function stashArgs(holder: string): string[] {
+  return ["stash", "push", "-u", "-m", `orch-wip ${holder}`];
+}
+
+function commitSaveFailed(err: unknown): Saved {
+  return { ok: false, reason: `não consegui guardar o commit sem push (${String(err).slice(0, 120)})` };
+}
+
+function wipBranchName(holder: string, shortHead: string): string {
+  return `wip/${holder}-${shortHead}`;
+}
+
+function safety(ops: WorktreeOps, path: string, holder: string): Saved {
   let dirty = "";
   try {
     dirty = ops.git(path, ["status", "--porcelain", "-uall"]);
   } catch (err) {
     return { ok: false, reason: `não consegui ler o estado do git (${String(err).slice(0, 120)})` };
   }
-  const clean = resolveDirtyWorktree(path, dirty);
-  if (!clean.ok) return clean;
-  const remotes = ops.git(path, ["branch", "-r", "--contains", "HEAD"]).trim();
-  if (remotes === "") return { ok: false, reason: "tem commit sem push (o HEAD não existe em nenhum remoto)" };
-  return { ok: true };
+  const saved: string[] = [];
+  if (!resolveDirtyWorktree(path, dirty).ok) {
+    try {
+      ops.git(path, stashArgs(holder));
+    } catch (err) {
+      return { ok: false, reason: `não consegui guardar as alterações em stash (${String(err).slice(0, 120)})` };
+    }
+    saved.push(`alterações guardadas em stash (orch-wip ${holder})`);
+  }
+  try {
+    const remotes = ops.git(path, ["branch", "-r", "--contains", "HEAD"]).trim();
+    if (remotes === "") {
+      const name = wipBranchName(holder, ops.git(path, ["rev-parse", "--short", "HEAD"]).trim());
+      ops.git(path, ["branch", name, "HEAD"]);
+      saved.push(`commit sem push guardado na branch ${name}`);
+    }
+  } catch (err) {
+    return commitSaveFailed(err);
+  }
+  return { ok: true, saved };
 }
 
 const listFailed = (err: unknown): ReleaseNote => ({
   released: false,
   message: `não consegui listar o treehouse (${String(err).slice(0, 120)}); worktree não tocada`,
 });
-const returnOk = (path: string): ReleaseNote => ({ released: true, message: `worktree devolvida ao pool: ${path}` });
+const returnOk = (path: string, saved: string[] = []): ReleaseNote => ({
+  released: true,
+  message: `worktree devolvida ao pool: ${path}${saved.length ? `. Preservado: ${saved.join("; ")}` : ""}`,
+});
 const returnFailed = (path: string, err: unknown): ReleaseNote => ({
   released: false,
   message: `treehouse recusou devolver ${path}: ${String(err).slice(0, 160)}`,
@@ -107,11 +140,11 @@ export function releaseLease(ops: WorktreeOps, repo: string, holder: string, hom
     return listFailed(err);
   }
   if (!lease) return NO_LEASE;
-  const safe = safety(ops, lease.path);
+  const safe = safety(ops, lease.path, holder);
   if (!safe.ok) return kept(lease.path, safe.reason);
   try {
     ops.returnTree(lease.path);
-    return returnOk(lease.path);
+    return returnOk(lease.path, safe.saved);
   } catch (err) {
     return returnFailed(lease.path, err);
   }
@@ -207,17 +240,28 @@ export async function listLeases(
   }
 }
 
-async function safetyAsync(ops: WorktreeOpsAsync, path: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+async function safetyAsync(ops: WorktreeOpsAsync, path: string, holder: string): Promise<Saved> {
+  const saved: string[] = [];
   try {
     const dirty = await ops.git(path, ["status", "--porcelain", "-uall"]);
-    const clean = resolveDirtyWorktree(path, dirty);
-    if (!clean.ok) return clean;
-    const remotes = (await ops.git(path, ["branch", "-r", "--contains", "HEAD"])).trim();
-    if (remotes === "") return { ok: false, reason: "tem commit sem push (o HEAD não existe em nenhum remoto)" };
+    if (!resolveDirtyWorktree(path, dirty).ok) {
+      await ops.git(path, stashArgs(holder));
+      saved.push(`alterações guardadas em stash (orch-wip ${holder})`);
+    }
   } catch (err) {
-    return { ok: false, reason: `não consegui ler o estado do git (${String(err).slice(0, 120)})` };
+    return { ok: false, reason: `não consegui guardar as alterações em stash (${String(err).slice(0, 120)})` };
   }
-  return { ok: true };
+  try {
+    const remotes = (await ops.git(path, ["branch", "-r", "--contains", "HEAD"])).trim();
+    if (remotes === "") {
+      const name = wipBranchName(holder, (await ops.git(path, ["rev-parse", "--short", "HEAD"])).trim());
+      await ops.git(path, ["branch", name, "HEAD"]);
+      saved.push(`commit sem push guardado na branch ${name}`);
+    }
+  } catch (err) {
+    return commitSaveFailed(err);
+  }
+  return { ok: true, saved };
 }
 
 export async function releaseLeaseAsync(
@@ -233,11 +277,11 @@ export async function releaseLeaseAsync(
     return listFailed(err);
   }
   if (!lease) return NO_LEASE;
-  const safe = await safetyAsync(ops, lease.path);
+  const safe = await safetyAsync(ops, lease.path, holder);
   if (!safe.ok) return kept(lease.path, safe.reason);
   try {
     await ops.returnTree(lease.path);
-    return returnOk(lease.path);
+    return returnOk(lease.path, safe.saved);
   } catch (err) {
     return returnFailed(lease.path, err);
   }
