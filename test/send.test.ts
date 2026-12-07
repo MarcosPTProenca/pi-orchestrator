@@ -150,16 +150,26 @@ test("orch.send interno com skipIssueScope envia review que cita outra issue, se
   assert.equal(h.herdr.opsOf("prompt").length, 1);
 });
 
-test("worker concluído sem painel com PR aberta: relança na mesma branch com a mensagem", async () => {
-  const h = makeHarness();
+function prStateHarness(state: string | Error): ReturnType<typeof makeHarness> {
+  const prState = (): Promise<{ state: string }> =>
+    state instanceof Error ? Promise.reject(state) : Promise.resolve({ state });
+  return makeHarness({ extra: { prState } });
+}
+
+async function deadPaneTask(h: Harness, status: "done" | "failed", result = "ok"): Promise<Running> {
   const t = await running(h);
-  await reportAndRefresh(h, t, { status: "done", result: "ok" });
+  await reportAndRefresh(h, t, { status, result });
   writePrOpen(t);
   h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
+  return t;
+}
+
+test("worker concluído sem painel com PR OPEN: relança na mesma branch com a mensagem", async () => {
+  const h = prStateHarness("OPEN");
+  const t = await deadPaneTask(h, "done");
   const next = await h.orch.send(t.task_id, "corrija os achados do review");
   assert.notEqual(next.task_id, t.task_id);
   assert.equal(next.relaunched_from, t.task_id);
-  assert.equal(h.orch.get(t.task_id).status, "done");
   const input = next.delegate_input as unknown as { constraints?: string[] };
   assert.ok(
     input.constraints?.some((c) => c.includes("corrija os achados do review")),
@@ -167,22 +177,46 @@ test("worker concluído sem painel com PR aberta: relança na mesma branch com a
   );
 });
 
-test("worker falho sem painel com PR aberta: relança na mesma branch", async () => {
-  const h = makeHarness();
-  const t = await running(h);
-  await reportAndRefresh(h, t, { status: "failed", result: "erro qualquer" });
-  writePrOpen(t);
-  h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
+test("worker falho sem painel com PR OPEN: relança na mesma branch", async () => {
+  const h = prStateHarness("OPEN");
+  const t = await deadPaneTask(h, "failed", "erro qualquer");
   const next = await h.orch.send(t.task_id, "retome a PR");
   assert.equal(next.relaunched_from, t.task_id);
 });
 
 test("sem painel e relançamento falho: erro explícito, nada enviado", async () => {
-  const h = makeHarness();
-  const t = await running(h);
-  await reportAndRefresh(h, t, { status: "failed", result: "quota" });
-  writePrOpen(t);
-  h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
+  const h = prStateHarness("OPEN");
+  const t = await deadPaneTask(h, "failed", "quota");
+  // keep: falha por cota exige modelo explícito; sem ele o relançamento recusa.
   await assert.rejects(h.orch.send(t.task_id, "oi"), /relançamento na mesma branch falhou/);
+  assert.equal(h.herdr.opsOf("prompt").length, 0);
+});
+
+test("PR já MERGED com painel sumido: não relança e recusa explicitamente", async () => {
+  const h = prStateHarness("MERGED");
+  const t = await deadPaneTask(h, "done");
+  await assert.rejects(
+    h.orch.send(t.task_id, "corrija"),
+    /está MERGED; o painel sumiu e não há o que relançar; nada foi enviado/,
+  );
+  assert.equal(h.orch.get(t.task_id).relaunched_from ?? null, null);
+  assert.equal(h.herdr.opsOf("prompt").length, 0);
+});
+
+test("PR já CLOSED com painel sumido: não relança e recusa explicitamente", async () => {
+  const h = prStateHarness("CLOSED");
+  const t = await deadPaneTask(h, "failed", "erro qualquer");
+  await assert.rejects(
+    h.orch.send(t.task_id, "corrija"),
+    /está CLOSED; o painel sumiu e não há o que relançar; nada foi enviado/,
+  );
+  assert.equal(h.herdr.opsOf("prompt").length, 0);
+});
+
+test("falha ao consultar a PR com painel sumido: não relança (falha fechada)", async () => {
+  const h = prStateHarness(new Error("gh api graphql falhou: rede"));
+  const t = await deadPaneTask(h, "done");
+  await assert.rejects(h.orch.send(t.task_id, "corrija"), /não consegui consultar a PR/);
+  assert.equal(h.orch.get(t.task_id).relaunched_from ?? null, null);
   assert.equal(h.herdr.opsOf("prompt").length, 0);
 });
