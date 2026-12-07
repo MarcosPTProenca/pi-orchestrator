@@ -1078,7 +1078,7 @@ class ExtensionRuntime {
       this.fixLoop.restore(t.task_id, previous);
       emitEvent(this.eventSink, EVENT_POLICY["send-failed"], {
         customType: "orch-event",
-        content: `${taskHeadline(t, source, `PR #${pr.number} reprovada pelo review`)} Não consegui enviar os achados ao worker: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual.`,
+        content: `${taskHeadline(t, source, `PR #${pr.number} reprovada pelo review`)} Não consegui enviar os achados ao worker nem relançá-lo na mesma branch: ${err instanceof Error ? err.message : String(err)}. Decida: orch_send manual ou orch_relaunch.`,
         display: true,
       });
     }

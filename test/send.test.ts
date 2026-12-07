@@ -15,6 +15,21 @@ function setPane(h: Harness, paneId: string, patch: Record<string, unknown>): vo
   h.herdr.panesList = h.herdr.panesList.map((p) => (p.pane_id === paneId ? { ...p, ...patch } : p));
 }
 
+function writePrOpen(t: Running): void {
+  writeFileSync(
+    join(t.task_dir, "publish-state.json"),
+    JSON.stringify({
+      task_id: t.task_id,
+      attempt_id: "a-1",
+      branch: "fix/x",
+      base_sha: "b0",
+      head_sha: "h1",
+      pushed_sha: "h1",
+      pr_url: "https://github.com/o/r/pull/9",
+    }),
+  );
+}
+
 async function reportAndRefresh(h: Harness, t: Running, body: Record<string, unknown>, stamp?: string): Promise<void> {
   writeReport(t.task_dir, t.task_id, body, stamp);
   await h.orch.refresh(t.task_id);
@@ -133,4 +148,41 @@ test("orch.send interno com skipIssueScope envia review que cita outra issue, se
   await assert.rejects(h.orch.send(t.task_id, "Veja #11 no review"), /troca de escopo recusada/);
   await h.orch.send(t.task_id, "Corrija review (cita #11)", undefined, undefined, { skipIssueScope: true });
   assert.equal(h.herdr.opsOf("prompt").length, 1);
+});
+
+test("worker concluído sem painel com PR aberta: relança na mesma branch com a mensagem", async () => {
+  const h = makeHarness();
+  const t = await running(h);
+  await reportAndRefresh(h, t, { status: "done", result: "ok" });
+  writePrOpen(t);
+  h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
+  const next = await h.orch.send(t.task_id, "corrija os achados do review");
+  assert.notEqual(next.task_id, t.task_id);
+  assert.equal(next.relaunched_from, t.task_id);
+  assert.equal(h.orch.get(t.task_id).status, "done");
+  const input = next.delegate_input as unknown as { constraints?: string[] };
+  assert.ok(
+    input.constraints?.some((c) => c.includes("corrija os achados do review")),
+    "a mensagem deve seguir no pedido do novo worker",
+  );
+});
+
+test("worker falho sem painel com PR aberta: relança na mesma branch", async () => {
+  const h = makeHarness();
+  const t = await running(h);
+  await reportAndRefresh(h, t, { status: "failed", result: "erro qualquer" });
+  writePrOpen(t);
+  h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
+  const next = await h.orch.send(t.task_id, "retome a PR");
+  assert.equal(next.relaunched_from, t.task_id);
+});
+
+test("sem painel e relançamento falho: erro explícito, nada enviado", async () => {
+  const h = makeHarness();
+  const t = await running(h);
+  await reportAndRefresh(h, t, { status: "failed", result: "quota" });
+  writePrOpen(t);
+  h.herdr.panesList = h.herdr.panesList.filter((p) => p.pane_id !== t.pane_id);
+  await assert.rejects(h.orch.send(t.task_id, "oi"), /relançamento na mesma branch falhou/);
+  assert.equal(h.herdr.opsOf("prompt").length, 0);
 });

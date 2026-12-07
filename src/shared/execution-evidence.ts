@@ -66,9 +66,40 @@ export interface Evidence {
   missing: string[];
 }
 
+function validRecord(seam: string, red: TddMark, green: TddMark, commands: CommandRecord[]): TddRecord | null {
+  if (green.command_index <= red.command_index) return null;
+  const r = commands[red.command_index];
+  const g = commands[green.command_index];
+  if (!r || !g || r.exit_code === null || r.exit_code === 0 || g.exit_code !== 0) return null;
+  return {
+    seam,
+    red: { command_index: red.command_index, command: r.command, exit_code: r.exit_code },
+    green: { command_index: green.command_index, command: g.command, exit_code: g.exit_code },
+  };
+}
+
+function latestValidPair(
+  seam: string,
+  reds: TddMark[],
+  greens: TddMark[],
+  commands: CommandRecord[],
+): TddRecord | null {
+  for (let gi = greens.length - 1; gi >= 0; gi--) {
+    for (let ri = reds.length - 1; ri >= 0; ri--) {
+      const match = validRecord(seam, reds[ri], greens[gi], commands);
+      if (match) return match;
+    }
+  }
+  return null;
+}
+
 function pairFor(seam: string, log: EvidenceLog, problems: string[]): TddRecord | null {
-  const red = log.marks.find((m) => m.seam === seam && m.phase === "red");
-  const green = log.marks.find((m) => m.seam === seam && m.phase === "green");
+  const reds = log.marks.filter((m) => m.seam === seam && m.phase === "red");
+  const greens = log.marks.filter((m) => m.seam === seam && m.phase === "green");
+  const valid = latestValidPair(seam, reds, greens, log.commands);
+  if (valid) return valid;
+  const red = reds.at(-1);
+  const green = greens.at(-1);
   if (!red) problems.push(`${seam}: sem red marcado`);
   if (!green) problems.push(`${seam}: sem green marcado`);
   if (!red || !green) return null;
@@ -83,13 +114,7 @@ function pairFor(seam: string, log: EvidenceLog, problems: string[]): TddRecord 
   if (g.exit_code === null) problems.push(`${seam}: green sem exit code conhecido`);
   else if (g.exit_code !== 0) problems.push(`${seam}: green não passou (exit ${g.exit_code})`);
   if (green.command_index <= red.command_index) problems.push(`${seam}: green antes de red`);
-  const ok = !problems.some((p) => p.startsWith(`${seam}:`));
-  if (!ok) return null;
-  return {
-    seam,
-    red: { command_index: red.command_index, command: r.command, exit_code: r.exit_code },
-    green: { command_index: green.command_index, command: g.command, exit_code: g.exit_code },
-  };
+  return null;
 }
 
 export function tddCheck(log: EvidenceLog, seams: string[]): { seams: TddRecord[]; problems: string[] } {
