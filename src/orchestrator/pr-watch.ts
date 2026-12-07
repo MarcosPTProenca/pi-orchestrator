@@ -29,10 +29,15 @@ export function mergedNoticeKey(taskId: string, prUrl: string, headSha: string):
   return `${taskId}|merged|${prUrl}|${headSha}`;
 }
 
+function canonicalPrUrl(url: string): string | null {
+  const m = url.match(/^(https:\/\/github\.com\/[^/\s#?]+\/[^/\s#?]+\/pull\/\d+)/);
+  return m ? m[1] : null;
+}
+
 export function prUrlOf(t: { source?: string | null; artifacts?: string[] }): string | null {
-  const isPr = (u: string) => /^https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(u);
-  if (t.source && isPr(t.source)) return t.source;
-  const prs = (t.artifacts ?? []).filter(isPr);
+  const fromSource = t.source ? canonicalPrUrl(t.source) : null;
+  if (fromSource) return fromSource;
+  const prs = (t.artifacts ?? []).map(canonicalPrUrl).filter((u): u is string => u !== null);
   const repo = t.source?.match(/^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+/)?.[1];
   return (repo && prs.find((u) => u.startsWith(`https://github.com/${repo}/pull/`))) ?? prs[0] ?? null;
 }

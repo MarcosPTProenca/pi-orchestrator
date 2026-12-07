@@ -16,15 +16,20 @@ export function taskHeadline(
   return `${title} (${projectLabel(t.project_id)}, tarefa ${t.task_id}): ${prUrl}.${about}`;
 }
 
-export function idleNoticeFor(idle: { task_id: string; project_id: string; status?: string }[]): string {
+export function idleNoticeFor(
+  idle: { task_id: string; project_id: string; status?: string; idle_reason?: string }[],
+): string {
   const items = idle
-    .map((s) =>
-      s.status && s.status !== "done"
-        ? `${s.task_id} (${projectLabel(s.project_id)}, ${s.status})`
-        : `${s.task_id} (${projectLabel(s.project_id)})`,
-    )
+    .map((s) => {
+      const details = [
+        projectLabel(s.project_id),
+        ...(s.status && s.status !== "done" ? [s.status] : []),
+        ...(s.idle_reason ? [s.idle_reason] : []),
+      ];
+      return `${s.task_id} (${details.join(", ")})`;
+    })
     .join(", ");
-  return `Workers encerrados com aba aberta (${idle.length}): ${items}. Não acumule abas sem trabalho: se nada depende da aba (PR aberta esperando CI/conflito/review ou inspeção imediata), feche com orch_close agora; se precisar manter, diga o motivo.`;
+  return `Workers encerrados com aba aberta (${idle.length}): ${items}. Não acumule chats parados: se houver PR pronta dê orch_merge, se precisar corrigir/delegar use orch_send, ou feche com orch_close; se precisar manter, diga o motivo.`;
 }
 
 export type OrphanLease = { path: string; holder: string; project: string };

@@ -1571,8 +1571,14 @@ export class Orchestrator {
   }
 
   // keep: askId liga a resposta à pergunta; a checagem roda sob a trava, então replay ou corrida não envia duas vezes.
-  async send(taskId: string, text: string, askId?: string, actionId?: string): Promise<TaskRecord> {
-    return this.withTaskLock(taskId, () => this.sendLocked(taskId, text, askId, actionId));
+  async send(
+    taskId: string,
+    text: string,
+    askId?: string,
+    actionId?: string,
+    opts?: { skipIssueScope?: boolean },
+  ): Promise<TaskRecord> {
+    return this.withTaskLock(taskId, () => this.sendLocked(taskId, text, askId, actionId, opts));
   }
 
   private handleExistingSendOutbox(t: TaskRecord, existing: OutboxEntry, askId?: string): TaskRecord | null {
@@ -1594,7 +1600,13 @@ export class Orchestrator {
     return null;
   }
 
-  private async sendLocked(taskId: string, text: string, askId?: string, actionId?: string): Promise<TaskRecord> {
+  private async sendLocked(
+    taskId: string,
+    text: string,
+    askId?: string,
+    actionId?: string,
+    opts?: { skipIssueScope?: boolean },
+  ): Promise<TaskRecord> {
     this.assertMine(taskId);
     const t = this.get(taskId);
     const resolvedActionId = actionId ?? sendActionId(taskId, askId, this.d.newHex());
@@ -1603,7 +1615,7 @@ export class Orchestrator {
       const recovered = this.handleExistingSendOutbox(t, existing, askId);
       if (recovered) return recovered;
     }
-    this.assertAcceptsMessage(t, text, askId);
+    this.assertAcceptsMessage(t, text, askId, opts);
     // keep: a orientação sai do orquestrador, que já a validou contra a spec, a VISION ou o pedido (#256).
     const body = formatSendBody(text, askId, actionId);
     await this.assertPaneOwner(t);
@@ -1612,13 +1624,15 @@ export class Orchestrator {
     return this.sendToPendingAsk(t, body, resolvedActionId);
   }
 
-  private assertAcceptsMessage(t: TaskRecord, text: string, askId?: string): void {
+  private assertAcceptsMessage(t: TaskRecord, text: string, askId?: string, opts?: { skipIssueScope?: boolean }): void {
     if (t.status !== "running" && t.status !== "blocked" && t.status !== "done")
       throw new Error(`tarefa ${t.task_id} não aceita mensagem (status: ${t.status}); ${proximoPasso(t.status)}`);
     if (text.trim() === "") throw new Error("mensagem vazia");
-    // keep: #240 troca de escopo recusada antes de painel ou estado; a tarefa segue como estava.
-    const scope = issueSendScope({ source: t.source, mode: t.mode }, text);
-    if (scope) throw new Error(scope);
+    if (!opts?.skipIssueScope) {
+      // keep: #240 troca de escopo recusada antes de painel ou estado; a tarefa segue como estava.
+      const scope = issueSendScope({ source: t.source, mode: t.mode }, text);
+      if (scope) throw new Error(scope);
+    }
     if (askId !== undefined) {
       if (t.last_answered_ask_id === askId) throw new Error(`pergunta ${askId} já foi respondida; nada foi enviado`);
       if (t.status !== "running" || t.pending_ask?.id !== askId)

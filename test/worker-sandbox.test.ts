@@ -91,3 +91,20 @@ test(
 test("worker sandbox refuses a task directory outside orchestrator state", () => {
   assert.throws(() => workerSandboxArgs("/tmp/state", "/tmp/task", ["true"]), /dentro do estado/);
 });
+
+test(
+  "worker sandbox runs ssh without failing on /etc/ssh/ssh_config.d ownership",
+  { skip: process.platform !== "linux" },
+  () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "orch-ssh-sandbox-"));
+    const taskDir = join(stateDir, "tasks", "t-ssh");
+    mkdirSync(taskDir, { recursive: true });
+    try {
+      const args = workerSandboxArgs(stateDir, taskDir, ["ssh", "-G", "github.com"]);
+      const out = execFileSync(args[0], args.slice(1), { encoding: "utf8", stdio: "pipe", timeout: 10_000 });
+      assert.match(out, /^hostname github\.com$/m);
+    } finally {
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  },
+);

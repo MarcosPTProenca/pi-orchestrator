@@ -71,8 +71,10 @@ test("papel mantém limites de autoridade: publicação só com pedido e decisã
 test("papel orienta fechar abas ociosas/falhas e cobrar workers travados mantendo concisão", () => {
   const prompt = rolePromptFromHook();
   assert.match(prompt, /orch_close/);
+  assert.match(prompt, /orch_merge/);
   assert.match(prompt, /abas encerradas\/falhas/i);
   assert.match(prompt, /workers travados/i);
+  assert.match(prompt, /read/i);
 });
 
 test("papel não duplica a injeção quando o prompt já contém o papel (issue #307)", () => {

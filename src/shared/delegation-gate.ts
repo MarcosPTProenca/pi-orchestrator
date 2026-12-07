@@ -27,8 +27,9 @@ const SELECTION =
   /\b(quais|qual|identific\w*|escolh\w*|selecion\w*|sele[cç]\w*|todas (as|os)|todos os|as issues|das issues|nas issues|issues? (visuais|pendentes|abertas|restantes))\b/i;
 const IMPLEMENT_CUE =
   /\b(implement\w*|resolv\w*|corrij\w*|public\w*|abr\w*|faç\w*|trabalh\w*|inclu\w*|reatribu\w*|passe a)\b/i;
-// keep: "PR #46" e URLs de pull não são issue; sem isso o fix de PR vermelha virava trabalho de issue.
-const NOT_ISSUE = /\bPRs?\s*#?\d+\b|https?:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/gi;
+// keep: "PR #46", URLs de pull (com âncora/aba) e fragmentos #issuecomment- não são issue; sem isso fix/review de PR falha como troca de escopo.
+const NOT_ISSUE =
+  /\bPRs?\s*#?\d+\b|https?:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+(?:[/?#][^\s)>]*)?|#(?:issuecomment|pullrequestreview|discussion_r)-\d+\b/gi;
 
 // keep: direct-pr concede commit, push e PR (GRANTS/acceptance); restrição do usuário que proíbe isso é conflito explícito, recusado antes do lançamento (#244).
 // keep: "não abra outro PR", "não feche PR", "não faça merge do PR" e "não force-push na base" são restrições legítimas de orch_fix_red_prs (prs.ts), não proibição de publicar; PR sem verbo de abrir não conta se fechar/merge/mesclar/outro vier entre a negação e o PR; abrir/criar PR continua recusado mesmo depois de merge ou fechar, desde que sem "outro" (#244, #253).

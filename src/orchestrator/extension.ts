@@ -73,7 +73,8 @@ import {
   treehouseOps,
   treehouseOpsAsync,
 } from "../shared/worktrees.ts";
-import { deadTabTaskIds, IdleWatch, idleSurfaces } from "./idle.ts";
+import { deadTabTaskIds, IdleWatch, idleSurfaces, prIdleMsFrom } from "./idle.ts";
+import { execGhMerge, mergePr, type OrchMergeInput } from "./merge.ts";
 import { PlanFailureWatch, writePlanFailure, type PlanFailure } from "./plan-failures.ts";
 import { StallWatch, stallNoticeFor } from "./stall.ts";
 import {
@@ -606,6 +607,30 @@ class ExtensionRuntime {
     if (verdict === "merged") return this.handleMergedPr(t, source, pr, s);
     await this.handleOpenPr(t, source, pr, remote, s, verdict);
   }
+  private async closeAfterMerge(
+    t: TaskRecord,
+    closeWorker: boolean,
+  ): Promise<{ closed: boolean; reason: string | null }> {
+    if (!closeWorker) return { closed: false, reason: null };
+    if (isActive(t.status))
+      return { closed: false, reason: `tarefa ${t.task_id} ainda está ${t.status}; não fechei a tab automaticamente` };
+    return this.orch.closeMerged(t.task_id);
+  }
+  private async finalizeMergedTask(
+    t: TaskRecord,
+    source: string,
+    pr: { owner: string; name: string; number: number },
+    closeWorker: boolean,
+  ): Promise<{ closed: boolean; reason: string | null; plan: string[] }> {
+    this.prWatch.forget(t.task_id);
+    this.fixLoop.apply(t.task_id, { type: "revoke", reason: "PR mergeada" });
+    const outcome = await this.closeAfterMerge(t, closeWorker);
+    const plan = this.planStore.markMerged(t.task_id).map((m) => `plano ${m.plan}, item ${m.item}`);
+    this.planStore.recordDelivery({ name: "merged", task_id: t.task_id, pr: source });
+    await this.planRunner.closeTrackerForTask(t.task_id, source, `PR #${pr.number} (${source}) mergeada e verificada`);
+    await this.advancePlans();
+    return { closed: outcome.closed, reason: outcome.reason, plan };
+  }
   private async handleMergedPr(
     t: TaskRecord,
     source: string,
@@ -615,26 +640,38 @@ class ExtensionRuntime {
     const noticeKey = mergedNoticeKey(t.task_id, source, s.headRefOid);
     if (!mergeNotices.claim(noticeKey)) return;
     try {
-      this.prWatch.forget(t.task_id);
-      this.fixLoop.apply(t.task_id, { type: "revoke", reason: "PR mergeada" });
-      const outcome = await this.orch.closeMerged(t.task_id);
-      const plan = this.planStore.markMerged(t.task_id).map((m) => `plano ${m.plan}, item ${m.item}`);
-      this.planStore.recordDelivery({ name: "merged", task_id: t.task_id, pr: source });
-      await this.planRunner.closeTrackerForTask(
-        t.task_id,
-        source,
-        `PR #${pr.number} (${source}) mergeada e verificada`,
-      );
-      await this.advancePlans();
-      const closed = outcome.closed ? "Fechei a aba do worker" : "A aba já não existia";
-      const planLine = plan.length > 0 ? ` Atualizei ${plan.join("; ")}.` : "";
+      const finalized = await this.finalizeMergedTask(t, source, pr, true);
+      const closed = finalized.closed ? "Fechei a aba do worker" : "A aba já não existia";
+      const planLine = finalized.plan.length > 0 ? ` Atualizei ${finalized.plan.join("; ")}.` : "";
       const headline = taskHeadline(t, source, `PR #${pr.number} mergeada`);
-      this.emitMergedNotice(headline, closed, planLine, plan.length > 0);
+      this.emitMergedNotice(headline, closed, planLine, finalized.plan.length > 0);
     } catch (err) {
       mergeNotices.release(noticeKey);
       throw err;
     }
     return;
+  }
+  private mergeByOrch(params: OrchMergeInput): Promise<Record<string, unknown>> {
+    return mergePr(
+      {
+        tasks: () => this.orch.list(),
+        fetchState: fetchPrState,
+        runMerge: execGhMerge,
+        originUrl,
+        onMerged: async (task, source, pr, headSha, closeWorker) => {
+          if (!task) return { closed: false, reason: null, plan: [] };
+          const noticeKey = mergedNoticeKey(task.task_id, source, headSha);
+          mergeNotices.claim(noticeKey);
+          try {
+            return await this.finalizeMergedTask(task, source, pr, closeWorker);
+          } catch (err) {
+            mergeNotices.release(noticeKey);
+            throw err;
+          }
+        },
+      },
+      params,
+    );
   }
   private async handleOpenPr(...args: OpenPrParams): Promise<void> {
     const [t, source, pr, remote, s, verdict] = args;
@@ -831,6 +868,7 @@ class ExtensionRuntime {
       startTask: (...args) => this.startTask(...args),
       launchReady: (...args) => this.launchReady(...args),
       scopeVerdict: (...args) => this.recordScopeVerdict(...args),
+      mergePr: (params) => this.mergeByOrch(params),
       usage: () => this.orchUsage,
     });
   }
@@ -881,7 +919,7 @@ class ExtensionRuntime {
     const text = this.prFixText(kind, source, red);
     const what = this.prFixDescription(kind, red);
     try {
-      await this.orch.send(t.task_id, text);
+      await this.orch.send(t.task_id, text, undefined, undefined, { skipIssueScope: true });
       this.prWatch.markActed(t.task_id, s.headRefOid, kind);
       emitEvent(this.eventSink, EVENT_POLICY["ci-action-sent"], {
         customType: "orch-event",
@@ -916,8 +954,12 @@ class ExtensionRuntime {
     for (const id of deadTabTaskIds(this.orch.owned(), live)) this.orch.forgetDeadTab(id);
   }
   private reportIdleSurfaces(live: { tabIds: Set<string>; panes: Awaited<ReturnType<HerdrCli["panes"]>> }): void {
-    const idle = idleSurfaces(this.orch.owned(), live);
-    if (this.idleWatch.observe(idle, Date.now(), IDLE_REMIND_MS))
+    const now = Date.now();
+    const idle = idleSurfaces(this.orch.owned(), live, {
+      now,
+      prIdleAfterMs: prIdleMsFrom(process.env.PI_ORCH_PR_IDLE_MIN),
+    });
+    if (this.idleWatch.observe(idle, now, IDLE_REMIND_MS))
       emitEvent(this.eventSink, EVENT_POLICY["idle-candidates"], {
         customType: "orch-event",
         content: idleNoticeFor(idle),
@@ -1029,7 +1071,9 @@ class ExtensionRuntime {
     previous: FixRecord | null,
   ): Promise<void> {
     try {
-      await this.orch.send(t.task_id, findingsText(source, head, review));
+      await this.orch.send(t.task_id, findingsText(source, head, review), undefined, undefined, {
+        skipIssueScope: true,
+      });
     } catch (err) {
       this.fixLoop.restore(t.task_id, previous);
       emitEvent(this.eventSink, EVENT_POLICY["send-failed"], {
@@ -1061,7 +1105,9 @@ class ExtensionRuntime {
   ): Promise<boolean> {
     if (route.kind !== "ask_worker") return false;
     try {
-      await this.orch.send(t.task_id, integrationFixText(source, head, route.reasons));
+      await this.orch.send(t.task_id, integrationFixText(source, head, route.reasons), undefined, undefined, {
+        skipIssueScope: true,
+      });
     } catch (err) {
       emitEvent(this.eventSink, EVENT_POLICY["send-failed"], {
         customType: "orch-event",

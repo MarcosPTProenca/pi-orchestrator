@@ -25,9 +25,12 @@ test("projeto vazio vira 'projeto não identificado', sem nome inventado", () =>
 test("aviso de ociosas leva o projeto de cada tarefa, inclusive com o mesmo número de issue", () => {
   const msg = idleNoticeFor([
     { task_id: "t-a1", project_id: "adaptative-learning" },
-    { task_id: "t-b2", project_id: "rko" },
+    { task_id: "t-b2", project_id: "rko", idle_reason: "PR aberta ociosa" },
   ]);
-  assert.match(msg, /t-a1 \(adaptative-learning\), t-b2 \(rko\)/);
+  assert.match(msg, /t-a1 \(adaptative-learning\), t-b2 \(rko, PR aberta ociosa\)/);
+  assert.match(msg, /orch_merge/);
+  assert.match(msg, /orch_send/);
+  assert.match(msg, /orch_close/);
 });
 
 test("aviso de worktrees arrendadas separa por projeto", () => {
