@@ -6,8 +6,8 @@ const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 const MAX_BYTES = 10 * 1024 * 1024;
 const DIR = "attachments";
 
-// keep: a imagem vai para a pasta da tarefa; o worker lê o caminho local, sem depender de /tmp do operador.
-export function stageImages(taskDir: string, paths: string[]): string[] {
+// keep: a imagem vai para a pasta da tarefa; `tag` é único por envio, então um segundo envio não sobrescreve o anterior.
+export function stageImages(taskDir: string, paths: string[], tag: string): string[] {
   const dest = join(taskDir, DIR);
   return paths.map((src, i) => {
     let st;
@@ -21,7 +21,7 @@ export function stageImages(taskDir: string, paths: string[]): string[] {
       throw new Error(`${basename(src)} não é imagem suportada (png, jpg, gif, webp)`);
     if (st.size > MAX_BYTES) throw new Error(`${basename(src)} passa de 10 MB`);
     mkdirSync(dest, { recursive: true });
-    const target = join(dest, `${i + 1}-${basename(src).replace(/[^A-Za-z0-9._-]/g, "_")}`);
+    const target = join(dest, `${tag}-${i + 1}-${basename(src).replace(/[^A-Za-z0-9._-]/g, "_")}`);
     copyFileSync(src, target);
     return target;
   });
