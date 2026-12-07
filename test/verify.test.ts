@@ -311,3 +311,43 @@ test("#343 report ignora URLs externas em artifacts sem falso bloqueio", async (
   );
   assert.equal(mixed.verdict, "approved");
 });
+
+test("validação aceita wrapper rtk e composição simples com && em exit 0", async () => {
+  for (const commands of [
+    [
+      { command: "rtk npm test", exit_code: 0 },
+      { command: "rtk npm run lint", exit_code: 0 },
+    ],
+    [
+      { command: "cd /repo && rtk npm test", exit_code: 0 },
+      { command: "npm run lint && echo ok", exit_code: 0 },
+    ],
+  ]) {
+    await withEvidence(async (taskDir) => {
+      const file = join(taskDir, "execution-evidence.json");
+      const evidence = readJson<EvidenceFixture>(file);
+      evidence.commands = commands;
+      writeFileSync(file, JSON.stringify(evidence));
+      assert.equal((await judgeDone("direct-pr", "done", [PR], { ...env(ok), taskDir })).verdict, "approved");
+    });
+  }
+});
+
+test("validação recusa mascaramento com ;, ||, echo, prefixo diferente ou wrapper com exit != 0", async () => {
+  for (const badCmd of ["npm test; true", "npm test || true", "echo npm test", "npm test-backend"]) {
+    await withEvidence(async (taskDir) => {
+      const file = join(taskDir, "execution-evidence.json");
+      const evidence = readJson<EvidenceFixture>(file);
+      evidence.commands[0] = { command: badCmd, exit_code: 0 };
+      writeFileSync(file, JSON.stringify(evidence));
+      assert.equal((await judgeDone("direct-pr", "done", [PR], { ...env(ok), taskDir })).verdict, "rejected", badCmd);
+    });
+  }
+  await withEvidence(async (taskDir) => {
+    const file = join(taskDir, "execution-evidence.json");
+    const evidence = readJson<EvidenceFixture>(file);
+    evidence.commands[0] = { command: "rtk npm test", exit_code: 1 };
+    writeFileSync(file, JSON.stringify(evidence));
+    assert.equal((await judgeDone("direct-pr", "done", [PR], { ...env(ok), taskDir })).verdict, "rejected");
+  });
+});

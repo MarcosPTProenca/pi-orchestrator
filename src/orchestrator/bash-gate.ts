@@ -32,6 +32,7 @@ const GIT_READ = new Set([
   "log",
   "diff",
   "show",
+  "branch",
   "blame",
   "ls-files",
   "rev-parse",
@@ -42,6 +43,40 @@ const GIT_READ = new Set([
   "grep",
   "cat-file",
   "ls-remote",
+]);
+const GIT_BRANCH_READ_FLAGS = new Set([
+  "--show-current",
+  "--all",
+  "--remotes",
+  "--verbose",
+  "-l",
+  "--list",
+  "--merged",
+  "--no-merged",
+  "--contains",
+  "--no-contains",
+  "--points-at",
+  "--color",
+  "--no-color",
+  "--column",
+  "--no-column",
+  "--ignore-case",
+  "--abbrev",
+  "--no-abbrev",
+  "--format",
+  "--sort",
+]);
+const GIT_BRANCH_VALUE_FLAGS = new Set([
+  "--contains",
+  "--no-contains",
+  "--merged",
+  "--no-merged",
+  "--points-at",
+  "--sort",
+  "--format",
+  "--abbrev",
+  "--color",
+  "--column",
 ]);
 const GH_AREAS: Record<string, readonly string[] | "any"> = {
   issue: ["create", "list", "view", "comment", "edit", "close", "reopen", "status"],
@@ -177,11 +212,28 @@ function areaOk(areas: Record<string, readonly string[] | "any">, w: Words): boo
 
 const flag = (args: Words, re: RegExp) => args.some((a) => re.test(a));
 
+function gitBranchReason(args: Words): string | null {
+  let skipValue = false;
+  for (const arg of args) {
+    if (skipValue) {
+      skipValue = false;
+      continue;
+    }
+    if (!arg.startsWith("-")) return "git branch altera";
+    const key = arg.includes("=") ? arg.slice(0, arg.indexOf("=")) : arg;
+    const isRead = GIT_BRANCH_READ_FLAGS.has(key) || /^-[arvi]+$/.test(arg);
+    if (!isRead) return "git branch altera";
+    skipValue = !arg.includes("=") && GIT_BRANCH_VALUE_FLAGS.has(key);
+  }
+  return null;
+}
+
 function gitReason(args: Words): string | null {
   const rest = args[0] === "-C" ? args.slice(2) : args;
   if (!rest[0] || !GIT_READ.has(rest[0])) return `git ${rest[0] ?? ""} não é leitura`;
   if (flag(rest, /^--ou/)) return "git --output grava arquivo";
   if (flag(rest, /^(-O|--open-files-in-pager|--upload-pack|--exec)/)) return "git executa programa externo";
+  if (rest[0] === "branch") return gitBranchReason(rest.slice(1));
   const remoteWrite = rest[0] === "remote" && rest.length > 1 && !["-v", "show", "get-url"].includes(rest[1]);
   return remoteWrite ? "git remote altera" : null;
 }

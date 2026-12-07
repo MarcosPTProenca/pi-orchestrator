@@ -20,6 +20,12 @@ test("bash de exploração é liberado", () => {
     "grep -rn 'a;b' src",
     "ls nope 2>/dev/null",
     "git log 2>&1 | head",
+    "git branch --show-current",
+    "git branch",
+    "git branch -a",
+    "git branch --list",
+    "git branch -v",
+    "git branch -r --contains HEAD",
   ])
     assert.equal(bash(cmd), null, cmd);
 });
@@ -77,6 +83,13 @@ test("bash que altera código é recusado", () => {
     "git grep -O'rm a' x",
     "git log --outp=a",
     "git ls-remote --upload-pack=x .",
+    "git branch feat",
+    "git branch -d feat",
+    "git branch -D feat",
+    "git branch -m a b",
+    "git branch --delete feat",
+    "git branch -f main HEAD",
+    "git branch -u origin/main",
   ])
     assert.ok(bash(cmd), cmd);
 });

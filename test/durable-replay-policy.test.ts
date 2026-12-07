@@ -27,6 +27,7 @@ test("#341 mutações, bash, orch_plan e tools desconhecidas falham fechado em r
     "orch_delegate",
     "orch_cancel",
     "orch_close",
+    "orch_merge",
     "orch_relaunch",
     "orch_plan",
     "orch_fix_red_prs",

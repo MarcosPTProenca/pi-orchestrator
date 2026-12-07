@@ -27,6 +27,7 @@ const ALWAYS_EXCLUDED = [
   "orch_plan",
   "orch_scope_verdict",
   "orch_close",
+  "orch_merge",
   "orch_usage",
   "orch_cancel",
   "orch_review_verdict",

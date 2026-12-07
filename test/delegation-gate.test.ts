@@ -164,6 +164,17 @@ test("issueSendScope não confunde número de PR com issue", () => {
     issueSendScope({ source: `${REPO}/issues/224`, mode: "direct-pr" }, "Confira o check da PR #230."),
     null,
   );
+  assert.equal(
+    issueSendScope(
+      { source: `${REPO}/issues/224`, mode: "direct-pr" },
+      `Veja ${REPO}/pull/230#issuecomment-7465858184 e #pullrequestreview-123.`,
+    ),
+    null,
+  );
+  assert.match(
+    issueSendScope({ source: `${REPO}/issues/224`, mode: "direct-pr" }, "Passe para ACME-225 agora.") ?? "",
+    /troca de escopo recusada/,
+  );
 });
 
 test("pesquisa pode investigar outra issue por send", () => {

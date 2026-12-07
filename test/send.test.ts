@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { makeHarness, writeReport } from "./fakes.ts";
 
 type Harness = ReturnType<typeof makeHarness>;
@@ -113,5 +115,22 @@ test("retoma worker concluído cujo painel está em done (estado que o Herdr rep
   setPane(h, t.pane_id, { agent: "pi", agent_status: "done" });
   await h.orch.send(t.task_id, "corrija o conflito da PR");
   assert.equal(h.orch.get(t.task_id).status, "running");
+  assert.equal(h.herdr.opsOf("prompt").length, 1);
+});
+
+test("orch.send interno com skipIssueScope envia review que cita outra issue, sem abrir exceção no send comum", async () => {
+  const h = makeHarness();
+  writeFileSync(join(h.project, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
+  const t = await h.orch.delegate({
+    project_path: h.project,
+    role: "a",
+    request: "x",
+    objective: "y",
+    mode: "direct-pr",
+    source: "https://github.com/acme/app/issues/10",
+    acceptance: ["critério 1 passa"],
+  });
+  await assert.rejects(h.orch.send(t.task_id, "Veja #11 no review"), /troca de escopo recusada/);
+  await h.orch.send(t.task_id, "Corrija review (cita #11)", undefined, undefined, { skipIssueScope: true });
   assert.equal(h.herdr.opsOf("prompt").length, 1);
 });

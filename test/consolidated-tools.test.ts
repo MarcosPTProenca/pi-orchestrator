@@ -29,7 +29,8 @@ function registeredTools(overrides: Partial<OrchestratorToolContext> = {}) {
 
 test("tools redundantes são consolidadas nos quatro contratos acordados", () => {
   const tools = registeredTools();
-  for (const name of ["orch_plan", "orch_send", "orch_status", "orch_close"]) assert.ok(tools.has(name), name);
+  for (const name of ["orch_plan", "orch_send", "orch_status", "orch_close", "orch_merge"])
+    assert.ok(tools.has(name), name);
   for (const name of [
     "orch_plan_create",
     "orch_plan_show",

@@ -52,10 +52,38 @@ function headerProblems(ticket: TicketShape, evidence: EvidenceShape): string[] 
   return problems;
 }
 
+const UNSAFE_CHAIN = /[;\n`]|\|\||\|(?!\|)|\$\(/;
+const WRAPPER_PREFIX = /^(?:rtk|command|exec)\s+/;
+
+function normalizeCmd(cmd: string): string {
+  return cmd.trim().replace(/\s+/g, " ");
+}
+
+function stripWrappers(cmd: string): string {
+  let current = normalizeCmd(cmd);
+  while (WRAPPER_PREFIX.test(current)) current = current.replace(WRAPPER_PREFIX, "");
+  return current;
+}
+
+function commandMatchesRequired(recorded: string, required: string): boolean {
+  const normRecorded = normalizeCmd(recorded);
+  const normRequired = normalizeCmd(required);
+  if (normRecorded === normRequired) return true;
+  if (UNSAFE_CHAIN.test(recorded)) return false;
+  const target = stripWrappers(normRequired);
+  return recorded.split("&&").some((segment) => stripWrappers(segment) === target);
+}
+
 function commandProblems(ticket: TicketShape, commands: EvidenceCommand[]): string[] {
   const expected = Array.isArray(ticket.validation?.commands) ? ticket.validation.commands : [];
   return expected
-    .filter((required) => !commands.some((entry) => entry.command === required && entry.exit_code === 0))
+    .filter((required) => {
+      const req = String(required);
+      return !commands.some(
+        (entry) =>
+          entry.exit_code === 0 && typeof entry.command === "string" && commandMatchesRequired(entry.command, req),
+      );
+    })
     .map((required) => `validação prescrita não executada com sucesso: ${String(required)}`);
 }
 

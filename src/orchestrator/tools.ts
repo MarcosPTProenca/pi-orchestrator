@@ -26,7 +26,8 @@ import { capError } from "../policy/cap.ts";
 import { summarizeUsage } from "./usage-report.ts";
 import { buildStatus, compactStatus, oldHoursFrom } from "./status.ts";
 import { tailLog } from "../shared/logs.ts";
-import { closeBlocker, idleReport } from "./idle.ts";
+import { closeBlocker, idleReport, prIdleMsFrom } from "./idle.ts";
+import type { OrchMergeInput } from "./merge.ts";
 import type { orchestratorUsage } from "../shared/usage.ts";
 import { asText, compactEvent, formatBrasilia, INBOX_MAX_ITEMS, projectLabel } from "./messages.ts";
 import { readVision } from "../shared/intake.ts";
@@ -45,6 +46,7 @@ export interface OrchestratorToolContext {
   startTask: (input: DelegateInput) => Promise<string>;
   launchReady: (planId: string) => Promise<void>;
   scopeVerdict: (taskId: string, raw: string) => Promise<string>;
+  mergePr?: (params: OrchMergeInput) => Promise<Record<string, unknown>>;
   usage: () => ReturnType<typeof orchestratorUsage> | null;
 }
 
@@ -297,7 +299,12 @@ function toolOrchStatus(ctx: OrchestratorToolContext) {
       if (params.idle === true) {
         const herdr = new HerdrCli();
         const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
-        return asText(idleReport(orch.owned(), live));
+        return asText(
+          idleReport(orch.owned(), live, {
+            now: Date.now(),
+            prIdleAfterMs: prIdleMsFrom(process.env.PI_ORCH_PR_IDLE_MIN),
+          }),
+        );
       }
       const detail = params.detail === true || params.task_id !== undefined;
       const groups = buildStatus(orch.list(), Date.now(), {
@@ -700,6 +707,42 @@ function toolOrchCancel(ctx: OrchestratorToolContext) {
   };
 }
 
+function mergeInputFrom(params: Record<string, unknown>): OrchMergeInput {
+  return {
+    ...(typeof params.task_id === "string" ? { task_id: params.task_id } : {}),
+    ...(typeof params.pr_url === "string" ? { pr_url: params.pr_url } : {}),
+    ...(typeof params.project_path === "string" ? { project_path: params.project_path } : {}),
+    ...(typeof params.method === "string" ? { method: params.method as OrchMergeInput["method"] } : {}),
+    ...(typeof params.close_worker === "boolean" ? { close_worker: params.close_worker } : {}),
+  };
+}
+
+function toolOrchMerge(ctx: OrchestratorToolContext) {
+  const { assertWritable } = ctx;
+  return {
+    name: "orch_merge",
+    label: "orch merge",
+    description:
+      "Faz merge de PR aberta no GitHub pelo orquestrador após validar OPEN, MERGEABLE, sem conflito, checks verdes e --match-head-commit (nunca usa --admin). Fecha o worker por padrão após o merge (close_worker=false mantém o painel aberto).",
+    parameters: {
+      type: "object",
+      properties: {
+        task_id: { type: "string", description: "Tarefa associada à PR (opcional se informar pr_url)." },
+        pr_url: { type: "string", description: "URL da PR no GitHub (opcional se task_id já tiver PR)." },
+        project_path: { type: "string", description: "Caminho do repo local (opcional)." },
+        method: { type: "string", enum: ["squash", "merge", "rebase"], description: "Padrão squash." },
+        close_worker: { type: "boolean", description: "Fecha a tab do worker após o merge (padrão true)." },
+      },
+      additionalProperties: false,
+    },
+    async execute(_id: string, params: Record<string, unknown>) {
+      assertWritable();
+      if (!ctx.mergePr) throw new Error("orch_merge indisponível neste contexto");
+      return asText(await ctx.mergePr(mergeInputFrom(params)));
+    },
+  };
+}
+
 export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToolContext): void {
   pi.registerTool(toolOrchDelegate(ctx));
   pi.registerTool(toolOrchFixRedPrs(ctx));
@@ -713,6 +756,7 @@ export function registerOrchestratorTools(pi: ExtensionAPI, ctx: OrchestratorToo
   pi.registerTool(toolOrchPlan(ctx));
   pi.registerTool(toolOrchScopeVerdict(ctx));
   pi.registerTool(toolOrchClose(ctx));
+  pi.registerTool(toolOrchMerge(ctx));
   pi.registerTool(toolOrchUsage(ctx));
   pi.registerTool(toolOrchCancel(ctx));
 }

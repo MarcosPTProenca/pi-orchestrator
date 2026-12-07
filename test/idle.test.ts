@@ -344,6 +344,49 @@ test("tarefa de issue cuja PR está nos artefatos aguarda o merge, não vira can
   assert.match(whyNotIdle(t, liveFor(t)) ?? "", /aguarda merge da PR/);
 });
 
+test("pane done com PR aberta e pi morto (unknown ou outro processo) vira candidata imediata", () => {
+  const t = task({
+    task_id: "t-dead-pr",
+    artifacts: ["https://github.com/o/r/pull/90"],
+    updated_at: "2026-12-06T20:00:00.000Z",
+  });
+  const deadUnknown: LiveSurfaces = {
+    tabIds: new Set([t.tab_id]),
+    panes: [{ pane_id: t.pane_id, terminal_id: t.terminal_id, cwd: null, agent: "pi", agent_status: "unknown" }],
+  };
+  const deadShell: LiveSurfaces = {
+    tabIds: new Set([t.tab_id]),
+    panes: [{ pane_id: t.pane_id, terminal_id: t.terminal_id, cwd: null, agent: "bash", agent_status: "idle" }],
+  };
+  const now = Date.parse("2026-12-06T20:01:00.000Z");
+  assert.equal(whyNotIdle(t, deadUnknown, { now, prIdleAfterMs: 600_000 }), null);
+  assert.equal(whyNotIdle(t, deadShell, { now, prIdleAfterMs: 600_000 }), null);
+  assert.equal(idleSurfaces([t], deadUnknown, { now, prIdleAfterMs: 600_000 })[0]?.idle_reason, "pane sem pi ativo");
+});
+
+test("tarefa done com PR aberta e pi vivo acorda só após prIdleAfterMs quando não está working", () => {
+  const t = task({
+    task_id: "t-idle-pr",
+    artifacts: ["https://github.com/o/r/pull/88"],
+    updated_at: "2026-12-06T20:00:00.000Z",
+  });
+  const idlePane: LiveSurfaces = {
+    tabIds: new Set([t.tab_id]),
+    panes: [{ pane_id: t.pane_id, terminal_id: t.terminal_id, cwd: null, agent: "pi", agent_status: "idle" }],
+  };
+  const workingPane: LiveSurfaces = {
+    tabIds: new Set([t.tab_id]),
+    panes: [{ pane_id: t.pane_id, terminal_id: t.terminal_id, cwd: null, agent: "pi", agent_status: "working" }],
+  };
+  const before = Date.parse("2026-12-06T20:05:00.000Z");
+  const after = Date.parse("2026-12-06T20:10:00.000Z");
+  assert.match(whyNotIdle(t, idlePane, { now: before, prIdleAfterMs: 600_000 }) ?? "", /aguarda merge da PR/);
+  assert.match(whyNotIdle(t, workingPane, { now: after, prIdleAfterMs: 600_000 }) ?? "", /ativo/i);
+  assert.equal(whyNotIdle(t, idlePane, { now: after, prIdleAfterMs: 600_000 }), null);
+  const surface = idleSurfaces([t], idlePane, { now: after, prIdleAfterMs: 600_000 })[0];
+  assert.equal(surface?.idle_reason, "PR aberta ociosa");
+});
+
 test("orch_close de tarefa terminal devolve a worktree ao pool junto com a aba", async () => {
   const { makeHarness, writeReport } = await import("./fakes.ts");
   const released: string[] = [];

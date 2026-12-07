@@ -27,6 +27,7 @@ test("padrão por denylist: report herda Pi global, desliga MCP e exclui ediçã
     "code_writer",
     "orch_delegate",
     "orch_plan",
+    "orch_merge",
     "orch_review_verdict",
     "mcp__*",
   ]) {
@@ -45,7 +46,7 @@ test("direct-pr mantém edit, write e ferramentas globais do Pi e continua sem M
   for (const kept of ["read", "bash", "edit", "write", "code_writer", "subagent", "web_search", "frontend_open"]) {
     assert.ok(!excluded.includes(kept), `${kept} deve continuar disponível no direct-pr`);
   }
-  for (const blocked of ["AskUserQuestion", "orch_delegate", "orch_review_verdict", "mcp__*"]) {
+  for (const blocked of ["AskUserQuestion", "orch_delegate", "orch_merge", "orch_review_verdict", "mcp__*"]) {
     assert.ok(excluded.includes(blocked), `${blocked} deve continuar bloqueada`);
   }
 });
@@ -80,6 +81,7 @@ test("toolCallBlockReason permite Pi global em direct-pr e bloqueia MCP, AskUser
   assert.match(mcpReason, /allowed_tools/);
   assert.ok(toolCallBlockReason("AskUserQuestion", policy));
   assert.ok(toolCallBlockReason("orch_delegate", policy));
+  assert.ok(toolCallBlockReason("orch_merge", policy));
   assert.ok(toolCallBlockReason("orch_review_verdict", policy));
 });
 

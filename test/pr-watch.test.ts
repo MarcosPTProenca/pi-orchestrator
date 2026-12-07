@@ -111,6 +111,12 @@ test("só acompanha tarefa concluída, já entregue ao usuário, com PR e aba", 
 test("PR da tarefa: a fonte se for PR, senão a PR entre os artefatos (tarefa de issue)", () => {
   const pr172 = "https://github.com/MarcosPTProenca/adaptative-learning/pull/172";
   assert.equal(prUrlOf({ source: pr172, artifacts: [] }), pr172);
+  assert.equal(prUrlOf({ source: `${pr172}#issuecomment-7465858184`, artifacts: [] }), pr172);
+  assert.equal(
+    prUrlOf({ source: "https://github.com/o/r/issues/118", artifacts: [`${pr172}/checks`, "/tmp/x"] }),
+    pr172,
+  );
+  assert.equal(prUrlOf({ source: "https://github.com/o/r/issues/118", artifacts: [`${pr172}/files`] }), pr172);
   assert.equal(prUrlOf({ source: "https://github.com/o/r/issues/118", artifacts: ["/tmp/x", pr172] }), pr172);
   assert.equal(prUrlOf({ source: "https://github.com/o/r/issues/118", artifacts: ["http://127.0.0.1:5173/"] }), null);
   assert.equal(prUrlOf({ source: null }), null);
