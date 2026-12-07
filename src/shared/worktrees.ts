@@ -81,8 +81,49 @@ function commitSaveFailed(err: unknown): Saved {
   return { ok: false, reason: `não consegui guardar o commit sem push (${String(err).slice(0, 120)})` };
 }
 
-function wipBranchName(holder: string, shortHead: string): string {
-  return `wip/${holder}-${shortHead}`;
+// keep: nunca sobrescreve branch alheia. Reutiliza o nome se já aponta para o HEAD; senão tenta o próximo sufixo.
+const WIP_ATTEMPTS = 9;
+
+function wipCandidates(holder: string, shortHead: string): string[] {
+  const base = `wip/${holder}-${shortHead}`;
+  return Array.from({ length: WIP_ATTEMPTS }, (_, i) => (i === 0 ? base : `${base}-${i + 1}`));
+}
+
+// keep: 7 caracteres é o padrão do `git rev-parse --short`; evita uma chamada extra ao git.
+const wipRefsArgs = (holder: string, head: string): string[] => [
+  "for-each-ref",
+  "--format=%(objectname) %(refname)",
+  `refs/heads/wip/${holder}-${head.slice(0, 7)}*`,
+];
+
+// keep: lê de uma vez as branches wip/ existentes (sha e nome) e escolhe o nome sem tocar em nenhuma.
+function pickWipName(holder: string, head: string, refs: string): { name: string; create: boolean } {
+  const taken = new Map<string, string>();
+  for (const line of refs.split("\n")) {
+    const [sha, ref] = line.trim().split(" ");
+    if (sha && ref) taken.set(ref.replace("refs/heads/", ""), sha);
+  }
+  for (const name of wipCandidates(holder, head.slice(0, 7))) {
+    const at = taken.get(name);
+    if (at === undefined) return { name, create: true };
+    if (at === head) return { name, create: false };
+  }
+  throw new Error("nenhum nome wip/ livre para o commit");
+}
+
+// keep: guarda o HEAD sem push numa branch wip/ e devolve a nota; nunca move branch existente.
+function wipCommitSync(ops: WorktreeOps, path: string, holder: string): string {
+  const head = ops.git(path, ["rev-parse", "HEAD"]).trim();
+  const pick = pickWipName(holder, head, ops.git(path, wipRefsArgs(holder, head)));
+  if (pick.create) ops.git(path, ["branch", pick.name, "HEAD"]);
+  return `commit sem push guardado na branch ${pick.name}`;
+}
+
+async function wipCommitAsync(ops: WorktreeOpsAsync, path: string, holder: string): Promise<string> {
+  const head = (await ops.git(path, ["rev-parse", "HEAD"])).trim();
+  const pick = pickWipName(holder, head, await ops.git(path, wipRefsArgs(holder, head)));
+  if (pick.create) await ops.git(path, ["branch", pick.name, "HEAD"]);
+  return `commit sem push guardado na branch ${pick.name}`;
 }
 
 function safety(ops: WorktreeOps, path: string, holder: string): Saved {
@@ -104,9 +145,7 @@ function safety(ops: WorktreeOps, path: string, holder: string): Saved {
   try {
     const remotes = ops.git(path, ["branch", "-r", "--contains", "HEAD"]).trim();
     if (remotes === "") {
-      const name = wipBranchName(holder, ops.git(path, ["rev-parse", "--short", "HEAD"]).trim());
-      ops.git(path, ["branch", name, "HEAD"]);
-      saved.push(`commit sem push guardado na branch ${name}`);
+      saved.push(wipCommitSync(ops, path, holder));
     }
   } catch (err) {
     return commitSaveFailed(err);
@@ -254,9 +293,7 @@ async function safetyAsync(ops: WorktreeOpsAsync, path: string, holder: string):
   try {
     const remotes = (await ops.git(path, ["branch", "-r", "--contains", "HEAD"])).trim();
     if (remotes === "") {
-      const name = wipBranchName(holder, (await ops.git(path, ["rev-parse", "--short", "HEAD"])).trim());
-      await ops.git(path, ["branch", name, "HEAD"]);
-      saved.push(`commit sem push guardado na branch ${name}`);
+      saved.push(await wipCommitAsync(ops, path, holder));
     }
   } catch (err) {
     return commitSaveFailed(err);

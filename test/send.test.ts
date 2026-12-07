@@ -229,6 +229,6 @@ test("orch_send com imagem: copia para a tarefa e o prompt cita o caminho local"
   await h.orch.send(t.task_id, "veja o layout", undefined, undefined, { images: [img] });
   const text = String(h.herdr.opsOf("prompt")[0].args && (h.herdr.opsOf("prompt")[0].args as { text: string }).text);
   assert.match(text, /veja o layout/);
-  assert.match(text, /attachments[\\/]1-captura\.png/);
+  assert.match(text, /attachments[\\/][0-9a-f]+-1-captura\.png/);
   assert.match(text, /ferramenta read/);
 });

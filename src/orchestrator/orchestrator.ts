@@ -1618,7 +1618,7 @@ export class Orchestrator {
     this.assertMine(taskId);
     const t = this.get(taskId);
     // keep: imagens são copiadas antes de qualquer envio; caminho inválido recusa a mensagem inteira.
-    const staged = opts?.images?.length ? stageImages(t.task_dir, opts.images) : [];
+    const staged = opts?.images?.length ? stageImages(t.task_dir, opts.images, this.d.newHex()) : [];
     const note = attachmentNote(staged);
     const text = note ? `${textIn}\n\n${note}` : textIn;
     const resolvedActionId = actionId ?? sendActionId(taskId, askId, this.d.newHex());

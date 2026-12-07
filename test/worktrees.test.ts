@@ -12,25 +12,58 @@ const STATUS = `A new version of treehouse is available
 3     leased       ~/.treehouse/al-0802e3/3/al  (held by implement-x)
 `;
 
+function forEachRef(branches: Record<string, string>, pattern: string): string {
+  const prefix = pattern.replace(/\*$/, "");
+  return Object.entries(branches)
+    .filter(([name]) => `refs/heads/${name}`.startsWith(prefix))
+    .map(([name, sha]) => `${sha} refs/heads/${name}`)
+    .join("\n");
+}
+
+function revParse(branches: Record<string, string>, args: string[]): string {
+  if (args[1] === "--verify") {
+    const ref = args[args.length - 1].replace("refs/heads/", "");
+    if (ref in branches) return `${branches[ref]}\n`;
+    throw new Error("fatal: Needed a single revision");
+  }
+  if (args[1] === "--short") return "abc1234\n";
+  return "abc1234def\n";
+}
+
 function fakeOps(
-  over: Partial<{ dirty: string; remoteContains: string; returned: string[]; failStash: boolean }> = {},
-): WorktreeOps & { returned: string[]; calls: string[][] } {
+  over: Partial<{
+    dirty: string;
+    remoteContains: string;
+    returned: string[];
+    failStash: boolean;
+    branches: Record<string, string>;
+  }> = {},
+): WorktreeOps & { returned: string[]; calls: string[][]; branches: Record<string, string> } {
   const returned: string[] = [];
   const calls: string[][] = [];
+  // keep: branches existentes (nome -> sha). Criar uma já existente falha, como o git real.
+  const branches: Record<string, string> = { ...(over.branches ?? {}) };
   return {
     returned,
     calls,
+    branches,
     status: () => STATUS,
     git: (_path, args) => {
       calls.push(args);
       if (args[0] === "status") return over.dirty ?? "";
       if (args[0] === "branch" && args[1] === "-r") return over.remoteContains ?? "  origin/master";
-      if (args[0] === "branch") return "";
+      if (args[0] === "branch") {
+        const name = args[1];
+        if (name in branches) throw new Error(`fatal: a branch '${name}' already exists`);
+        branches[name] = "abc1234def";
+        return "";
+      }
       if (args[0] === "stash") {
         if (over.failStash) throw new Error("stash falhou");
         return "";
       }
-      if (args[0] === "rev-parse") return "abc1234\n";
+      if (args[0] === "for-each-ref") return forEachRef(branches, args[2]);
+      if (args[0] === "rev-parse") return revParse(branches, args);
       throw new Error("git inesperado " + args.join(" "));
     },
     returnTree: (path) => {
@@ -240,4 +273,21 @@ test("releaseLease e releaseLeaseAsync limpam só .pi/typed-memory.json isolado 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("commit sem push reutiliza a branch wip/ quando ela já aponta para o mesmo HEAD", () => {
+  const ops = fakeOps({ remoteContains: "", branches: { "wip/t-e19b2fae-abc1234": "abc1234def" } });
+  const note = releaseLease(ops, "/repo", "t-e19b2fae", "/home/u");
+  assert.equal(note.released, true);
+  assert.match(note.message, /wip\/t-e19b2fae-abc1234(?!-)/);
+  assert.deepEqual(ops.returned, ["/home/u/.treehouse/al-0802e3/1/al"]);
+});
+
+test("commit sem push usa sufixo quando a branch wip/ já aponta para outro commit", () => {
+  const ops = fakeOps({ remoteContains: "", branches: { "wip/t-e19b2fae-abc1234": "ffff0000" } });
+  const note = releaseLease(ops, "/repo", "t-e19b2fae", "/home/u");
+  assert.equal(note.released, true);
+  assert.equal(ops.branches["wip/t-e19b2fae-abc1234-2"], "abc1234def");
+  assert.match(note.message, /wip\/t-e19b2fae-abc1234-2/);
+  assert.equal(ops.branches["wip/t-e19b2fae-abc1234"], "ffff0000", "a branch alheia não é sobrescrita");
 });
