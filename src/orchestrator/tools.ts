@@ -412,17 +412,28 @@ function toolOrchSend(ctx: OrchestratorToolContext) {
           type: "string",
           description: "Chave opcional de idempotência para correlacionar ack durável no worker.",
         },
+        images: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Caminhos locais de imagens (png, jpg, gif, webp) para o worker ver. São copiados para a pasta da tarefa; o worker abre cada uma com a ferramenta read.",
+        },
       },
       required: ["task_id", "text"],
       additionalProperties: false,
     },
-    async execute(_id: string, params: { task_id: string; text: string; ask_id?: string; action_id?: string }) {
+    async execute(
+      _id: string,
+      params: { task_id: string; text: string; ask_id?: string; action_id?: string; images?: string[] },
+    ) {
       assertWritable();
       if (orch.get(params.task_id).status === "done") {
         const full = capError(orch.activeCount(), 1, maxActive);
         if (full) throw new Error(full);
       }
-      const task = await orch.send(params.task_id, params.text, params.ask_id, params.action_id);
+      const task = await orch.send(params.task_id, params.text, params.ask_id, params.action_id, {
+        images: params.images,
+      });
       return asText({ task_id: task.task_id, status: task.status, delivered_after: "turno atual do worker" });
     },
   };

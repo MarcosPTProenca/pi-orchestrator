@@ -52,6 +52,7 @@ import {
 import type { Report } from "../shared/contract.ts";
 import { git } from "../shared/git.ts";
 import { fetchPrStateAt, ghEnvFor, prFromUrl } from "../shared/prs.ts";
+import { attachmentNote, stageImages } from "../shared/attachments.ts";
 import { readPublishState, type PublishState } from "../shared/publish.ts";
 import type { LeaseFacts } from "../shared/worktrees.ts";
 import { diagnoseLostTask, lostSummary, type ReportFact, type WorktreeFact } from "./lost-diagnosis.ts";
@@ -1583,7 +1584,7 @@ export class Orchestrator {
     text: string,
     askId?: string,
     actionId?: string,
-    opts?: { skipIssueScope?: boolean },
+    opts?: { skipIssueScope?: boolean; images?: string[] },
   ): Promise<TaskRecord> {
     return this.withTaskLock(taskId, () => this.sendLocked(taskId, text, askId, actionId, opts));
   }
@@ -1609,13 +1610,17 @@ export class Orchestrator {
 
   private async sendLocked(
     taskId: string,
-    text: string,
+    textIn: string,
     askId?: string,
     actionId?: string,
-    opts?: { skipIssueScope?: boolean },
+    opts?: { skipIssueScope?: boolean; images?: string[] },
   ): Promise<TaskRecord> {
     this.assertMine(taskId);
     const t = this.get(taskId);
+    // keep: imagens são copiadas antes de qualquer envio; caminho inválido recusa a mensagem inteira.
+    const staged = opts?.images?.length ? stageImages(t.task_dir, opts.images) : [];
+    const note = attachmentNote(staged);
+    const text = note ? `${textIn}\n\n${note}` : textIn;
     const resolvedActionId = actionId ?? sendActionId(taskId, askId, this.d.newHex());
     const existing = this.outboxLookup(resolvedActionId, taskId, askId);
     if (existing) {
