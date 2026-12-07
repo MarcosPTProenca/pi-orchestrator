@@ -35,7 +35,7 @@ test("relatório inválido não derruba tarefa ativa; o relatório válido segui
   assert.equal(h.orch.get(t.task_id).error, null);
 });
 
-test("continuação que encerra sem orch_report mantém o resultado anterior", async () => {
+test("continuação que encerra sem orch_report falha e informa o resultado anterior (item 2)", async () => {
   const h = makeHarness();
   const t = await started(h);
   markIdle(h, t.pane_id);
@@ -45,9 +45,10 @@ test("continuação que encerra sem orch_report mantém o resultado anterior", a
   writeFileSync(join(t.task_dir, "report.json"), JSON.stringify(fallbackReportFor(t.task_id, [], "2")));
   await h.orch.refresh(t.task_id);
   const after = h.orch.get(t.task_id);
-  assert.equal(after.status, "done");
-  assert.equal(after.result, "revisado");
-  assert.match(after.error ?? "", /resultado anterior mantido/);
+  assert.equal(after.status, "failed");
+  assert.match(after.result ?? "", /Encerrou o turno sem chamar orch_report/);
+  assert.match(after.error ?? "", /continuação encerrou sem orch_report/);
+  assert.match(after.error ?? "", /revisado/);
 });
 
 test("primeira execução sem orch_report continua falha", async () => {

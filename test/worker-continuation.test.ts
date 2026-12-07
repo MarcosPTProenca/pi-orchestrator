@@ -146,3 +146,21 @@ test("agent_settled depois da continuação concluída não regrava nem sobrescr
     await h.agent_settled({ aborted: false });
     assert.equal(readJson(join(dir, "report.json")).status, "done");
   }));
+
+test("nova mensagem do orquestrador (continuação) ganha seu próprio lembrete (item 1 do diagnóstico)", () =>
+  withWorker("t-c8", async (h, dir) => {
+    writeFileSync(join(dir, "brief.md"), "# pedido");
+    const turn = { prompt: "corrija", systemPrompt: "base", messageType: "user" };
+    await h.before_agent_start(turn);
+    await h.agent_end(silentEnd);
+    assert.ok(await h.agent_before_settle(settleEvent));
+    await h.agent_end(silentEnd);
+    assert.equal(readJson<{ status: string }>(join(dir, "report.json")).status, "failed");
+    // keep: o orquestrador arquiva o relatório antes de reenviar (sendToDone); sem isso o turno seguinte nem chega ao lembrete.
+    rmSync(join(dir, "report.json"));
+    await h.before_agent_start({ ...turn, prompt: "revise de novo" });
+    await h.agent_end(silentEnd);
+    const r = (await h.agent_before_settle(settleEvent)) as { continue: boolean; entries: { content?: string }[] };
+    assert.equal(r?.continue, true, "a continuação nova deve pedir o relatório de novo");
+    assert.ok(r.entries.some((e) => e.content === REPORT_REMINDER));
+  }));

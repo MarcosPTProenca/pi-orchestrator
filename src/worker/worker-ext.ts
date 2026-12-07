@@ -491,6 +491,8 @@ class WorkerRuntime {
   }
   private onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
     this.captureEntries(ctx);
+    // keep: cada mensagem nova (orch_send ou pedido inicial) abre um turno com direito a um lembrete de relatório; a continuação interna não passa por aqui.
+    if ("prompt" in event && typeof event.prompt === "string") this.reminded = false;
     this.recordPromptAck(event);
     const briefPath = join(this.taskDir!, "brief.md");
     if (!existsSync(briefPath))
