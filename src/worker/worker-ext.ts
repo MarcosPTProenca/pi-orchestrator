@@ -393,6 +393,7 @@ class WorkerRuntime {
   private deferredNoReport = false;
   private deferredInvalidReason: string | null = null;
   private deferredMessages: unknown[] | null = null;
+  private sessionEntries: (() => unknown[]) | null = null;
   private readonly taskId = process.env.PI_ORCH_TASK_ID;
   private readonly taskDir = process.env.PI_ORCH_TASK_DIR;
   private async finish(messages: unknown[], invalidReason: string | null): Promise<void> {
@@ -480,7 +481,16 @@ class WorkerRuntime {
     if (!markers.ask_id && !markers.action_id) return;
     appendAck(this.taskDir, { ...markers, received_at: new Date().toISOString() });
   }
+  private captureEntries(ctx: unknown): void {
+    const getEntries = (ctx as { sessionManager?: { getEntries?: () => unknown[] } } | undefined)?.sessionManager
+      ?.getEntries;
+    if (typeof getEntries === "function") {
+      const manager = (ctx as { sessionManager: { getEntries: () => unknown[] } }).sessionManager;
+      this.sessionEntries = () => manager.getEntries();
+    }
+  }
   private onBeforeAgentStart(event: BeforeAgentStartEvent, ctx: ExtensionContext) {
+    this.captureEntries(ctx);
     this.recordPromptAck(event);
     const briefPath = join(this.taskDir!, "brief.md");
     if (!existsSync(briefPath))
@@ -536,10 +546,12 @@ class WorkerRuntime {
     }
   }
   private onSessionStart(_event: SessionStartEvent, ctx: ExtensionContext) {
+    this.captureEntries(ctx);
     const file = ctx.sessionManager.getSessionFile();
     if (file) writeFileSync(join(this.taskDir!, SESSION_POINTER), file);
   }
   private async onAgentSettled(_event: AgentSettledEvent, ctx: ExtensionContext) {
+    this.captureEntries(ctx);
     this.syncWarm(ctx.sessionManager.getEntries());
     if (this.stallRetryPending) {
       // keep: agent_end ainda vê o agente processando; a retomada só entra com o agente ocioso.
@@ -551,6 +563,7 @@ class WorkerRuntime {
     await this.finish(this.deferredMessages, this.deferredInvalidReason);
   }
   private onAgentStart(_event: AgentStartEvent, ctx: ExtensionContext) {
+    this.captureEntries(ctx);
     this.askPending = false;
     this.replanPending = false;
     this.abortTurn = () => ctx.abort();
@@ -719,7 +732,7 @@ class WorkerRuntime {
       "Pergunta enviada ao orquestrador. Encerre o turno agora, sem chamar orch_report: a resposta chega como nova mensagem e a tarefa continua.";
     return Promise.resolve({ content: [{ type: "text" as const, text }], details: {} });
   }
-  private executeOrchReport(_toolCallId: string, params: Record<string, unknown>) {
+  private executeOrchReport(_toolCallId: string, params: Record<string, unknown>, toolCtx?: unknown) {
     return asPromise(() => {
       const report = validateReport(
         {
@@ -730,6 +743,12 @@ class WorkerRuntime {
         },
         this.taskId!,
       );
+      if (hasTicket(this.taskDir)) {
+        const ctxEntries = (
+          toolCtx as { sessionManager?: { getEntries?: () => unknown[] } } | undefined
+        )?.sessionManager?.getEntries?.();
+        writeEvidenceFor(this.taskDir, process.cwd(), ctxEntries ?? this.sessionEntries?.() ?? []);
+      }
       const file = join(this.taskDir!, "report.json");
       writeFileSync(`${file}.tmp`, JSON.stringify(report, null, 2));
       renameSync(`${file}.tmp`, file);
@@ -854,7 +873,7 @@ class WorkerRuntime {
         required: ["status", "result"],
         additionalProperties: false,
       },
-      execute: (_toolCallId, params) => this.executeOrchReport(_toolCallId, params),
+      execute: (_toolCallId, params, _signal, _onUpdate, ctx) => this.executeOrchReport(_toolCallId, params, ctx),
     });
   }
 }

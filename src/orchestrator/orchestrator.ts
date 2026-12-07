@@ -1083,11 +1083,12 @@ export class Orchestrator {
     return this.withTaskLock(taskId, () => this.relaunchLocked(taskId, model));
   }
 
-  private async relaunchLocked(taskId: string, model?: string): Promise<TaskRecord> {
+  // keep: message só chega aqui pelo envio a painel morto com PR aberta (done ou failed); relançamento comum exige failed.
+  private async relaunchLocked(taskId: string, model?: string, message?: string): Promise<TaskRecord> {
     this.assertMine(taskId);
     const old = this.get(taskId);
     if (isActive(old.status)) throw new Error(`tarefa ${taskId} ainda está ativa; use orch_cancel antes de relançar`);
-    if (old.status !== "failed")
+    if (old.status !== "failed" && !(message !== undefined && old.status === "done"))
       throw new Error(`só relança tarefa falha (status: ${old.status}); ${proximoPasso(old.status)}`);
     if (!old.delegate_input)
       throw new Error(`tarefa ${taskId} não tem o pedido guardado; lance de novo com orch_delegate`);
@@ -1103,15 +1104,18 @@ export class Orchestrator {
     if (kind === "auth" && model && old.model && model.split("/")[0] === old.model.split("/")[0]) {
       throw new Error(`credencial falhou no provedor ${old.model.split("/")[0]}; escolha modelo de outro provedor`);
     }
-    const notice = relaunchNotice({
-      taskId,
-      context: relaunchContext(previous),
-      kind,
-      reportPath: this.reportPath(old),
-      report,
-      branch: old.branch ?? null,
-      artifacts: old.artifacts,
-    });
+    const notice = [
+      relaunchNotice({
+        taskId,
+        context: relaunchContext(previous),
+        kind,
+        reportPath: this.reportPath(old),
+        report,
+        branch: old.branch ?? null,
+        artifacts: old.artifacts,
+      }),
+      ...(message === undefined ? [] : [`Mensagem do orquestrador para esta tentativa (mesma branch):\n${message}`]),
+    ].join("\n");
     const input = relaunchInput(old, model, notice);
     const task = await this.delegate(input, { forkSession: previous ?? undefined, briefRevised: true });
     this.update(task.task_id, (x) => {
@@ -1615,7 +1619,9 @@ export class Orchestrator {
       const recovered = this.handleExistingSendOutbox(t, existing, askId);
       if (recovered) return recovered;
     }
-    this.assertAcceptsMessage(t, text, askId, opts);
+    const deadPane = askId === undefined && (await this.deadPaneWithOpenPr(t));
+    this.assertAcceptsMessage(t, text, askId, opts, deadPane);
+    if (deadPane) return this.relaunchForMessage(t, text);
     // keep: a orientação sai do orquestrador, que já a validou contra a spec, a VISION ou o pedido (#256).
     const body = formatSendBody(text, askId, actionId);
     await this.assertPaneOwner(t);
@@ -1624,8 +1630,38 @@ export class Orchestrator {
     return this.sendToPendingAsk(t, body, resolvedActionId);
   }
 
-  private assertAcceptsMessage(t: TaskRecord, text: string, askId?: string, opts?: { skipIssueScope?: boolean }): void {
-    if (t.status !== "running" && t.status !== "blocked" && t.status !== "done")
+  // keep: pane morta com PR aberta não é falha do envio: a mesma branch segue com um worker novo que recebe a mensagem.
+  private async deadPaneWithOpenPr(t: TaskRecord): Promise<boolean> {
+    if (t.status !== "done" && t.status !== "failed") return false;
+    if ((await this.paneOwnership(t)).owner !== "missing") return false;
+    return !!this.publishFacts(t).publish?.pr_url;
+  }
+
+  private async relaunchForMessage(t: TaskRecord, text: string): Promise<TaskRecord> {
+    try {
+      return await this.relaunchLocked(t.task_id, undefined, text);
+    } catch (err) {
+      throw this.sendError(
+        t,
+        `o painel da tarefa não existe mais e o relançamento na mesma branch falhou (${errorMessage(err)}); nada foi enviado`,
+        "confira com orch_status; resolva a causa e use orch_relaunch.",
+      );
+    }
+  }
+
+  private assertAcceptsMessage(
+    t: TaskRecord,
+    text: string,
+    askId?: string,
+    opts?: { skipIssueScope?: boolean },
+    relaunching = false,
+  ): void {
+    if (
+      t.status !== "running" &&
+      t.status !== "blocked" &&
+      t.status !== "done" &&
+      !(relaunching && t.status === "failed")
+    )
       throw new Error(`tarefa ${t.task_id} não aceita mensagem (status: ${t.status}); ${proximoPasso(t.status)}`);
     if (text.trim() === "") throw new Error("mensagem vazia");
     if (!opts?.skipIssueScope) {

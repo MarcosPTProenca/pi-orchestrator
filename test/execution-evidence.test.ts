@@ -171,3 +171,18 @@ test("arquivos de evidência persistem na pasta da tarefa", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("TDD: par red->green válido posterior prevalece sobre tentativa red anterior inválida no mesmo seam", () => {
+  const log = logOf(
+    [cmd("node --test a.test.ts", 0), cmd("node --test a.test.ts", 1), cmd("node --test a.test.ts", 0)],
+    [
+      { seam: "S1", phase: "red", command_index: 0 },
+      { seam: "S1", phase: "red", command_index: 1 },
+      { seam: "S1", phase: "green", command_index: 2 },
+    ],
+  );
+  const r = tddCheck(log, ["S1"]);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.seams[0]?.red.command_index, 1);
+  assert.equal(r.seams[0]?.green.command_index, 2);
+});
