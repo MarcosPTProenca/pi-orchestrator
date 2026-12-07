@@ -51,7 +51,7 @@ import {
 } from "../shared/contract.ts";
 import type { Report } from "../shared/contract.ts";
 import { git } from "../shared/git.ts";
-import { ghEnvFor } from "../shared/prs.ts";
+import { fetchPrStateAt, ghEnvFor, prFromUrl } from "../shared/prs.ts";
 import { readPublishState, type PublishState } from "../shared/publish.ts";
 import type { LeaseFacts } from "../shared/worktrees.ts";
 import { diagnoseLostTask, lostSummary, type ReportFact, type WorktreeFact } from "./lost-diagnosis.ts";
@@ -84,6 +84,8 @@ export interface OrchDeps {
   hookToken?: string;
   onTerminal?: (taskId: string) => void;
   workerGhEnv?: (projectPath: string) => Record<string, string>;
+  // keep: consulta a PR na plataforma antes de relançar; padrão é o gh. Injetável só para teste.
+  prState?: (projectPath: string, pr: { owner: string; name: string; number: number }) => Promise<{ state: string }>;
 }
 
 // keep: resolve GH_TOKEN pessoal só pelo env da aba do worker, sem vazar em argv nem em repositórios de outra org.
@@ -1619,9 +1621,9 @@ export class Orchestrator {
       const recovered = this.handleExistingSendOutbox(t, existing, askId);
       if (recovered) return recovered;
     }
-    const deadPane = askId === undefined && (await this.deadPaneWithOpenPr(t));
-    this.assertAcceptsMessage(t, text, askId, opts, deadPane);
-    if (deadPane) return this.relaunchForMessage(t, text);
+    const deadPr = askId === undefined ? await this.deadPanePr(t) : null;
+    this.assertAcceptsMessage(t, text, askId, opts, deadPr !== null);
+    if (deadPr) return this.relaunchForMessage(t, text, deadPr);
     // keep: a orientação sai do orquestrador, que já a validou contra a spec, a VISION ou o pedido (#256).
     const body = formatSendBody(text, askId, actionId);
     await this.assertPaneOwner(t);
@@ -1631,13 +1633,36 @@ export class Orchestrator {
   }
 
   // keep: pane morta com PR aberta não é falha do envio: a mesma branch segue com um worker novo que recebe a mensagem.
-  private async deadPaneWithOpenPr(t: TaskRecord): Promise<boolean> {
-    if (t.status !== "done" && t.status !== "failed") return false;
-    if ((await this.paneOwnership(t)).owner !== "missing") return false;
-    return !!this.publishFacts(t).publish?.pr_url;
+  private async deadPanePr(t: TaskRecord): Promise<{ owner: string; name: string; number: number } | null> {
+    if (t.status !== "done" && t.status !== "failed") return null;
+    if ((await this.paneOwnership(t)).owner !== "missing") return null;
+    const url = this.publishFacts(t).publish?.pr_url;
+    return url ? prFromUrl(url) : null;
   }
 
-  private async relaunchForMessage(t: TaskRecord, text: string): Promise<TaskRecord> {
+  // keep: só relança se a PR segue OPEN na plataforma; estado guardado localmente pode estar velho. Falha de consulta recusa (falha fechada).
+  private async relaunchForMessage(
+    t: TaskRecord,
+    text: string,
+    pr: { owner: string; name: string; number: number },
+  ): Promise<TaskRecord> {
+    const label = `PR ${pr.owner}/${pr.name}#${pr.number}`;
+    let state: string;
+    try {
+      state = (await (this.d.prState ?? fetchPrStateAt)(t.project_path, pr)).state;
+    } catch (err) {
+      throw this.sendError(
+        t,
+        `não consegui consultar a ${label} para decidir o relançamento (${errorMessage(err)}); nada foi enviado`,
+        "confira com orch_status e a conexão com o GitHub; depois use orch_send de novo.",
+      );
+    }
+    if (state !== "OPEN")
+      throw this.sendError(
+        t,
+        `${label} está ${state}; o painel sumiu e não há o que relançar; nada foi enviado`,
+        "confira com orch_status; para trabalho novo use orch_delegate.",
+      );
     try {
       return await this.relaunchLocked(t.task_id, undefined, text);
     } catch (err) {
