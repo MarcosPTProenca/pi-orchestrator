@@ -775,14 +775,15 @@ export class Orchestrator {
     this.idleSince.delete(taskId);
     const previous = report.status === "failed" && isFallbackRaw(raw) ? this.lastArchivedDone(t) : null;
     if (previous) {
+      // keep: a continuação que não entrega relatório não é concluída; o resultado anterior fica registrado no erro para o operador decidir.
       this.update(taskId, (x) => {
-        x.status = "done";
-        x.result = previous.result;
+        x.status = "failed";
+        x.result = report.result;
         x.question = null;
         x.artifacts = previous.artifacts;
         x.last_report_key = key;
         x.notified = false;
-        x.error = `continuação encerrou sem orch_report; resultado anterior mantido. ${report.result}`;
+        x.error = `continuação encerrou sem orch_report; trabalho anterior registrado: ${previous.result ?? "(sem resultado)"}`;
       });
       this.d.onTerminal?.(taskId);
       return true;
