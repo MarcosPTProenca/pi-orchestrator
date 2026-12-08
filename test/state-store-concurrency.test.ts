@@ -120,3 +120,27 @@ test("PlanStore: updates concorrentes em itens diferentes do mesmo plano não se
     assert.ok(plan.items.find((i) => i.id === id)?.pr, `item ${id} perdeu a última escrita`);
   }
 });
+
+// keep: recordDelivery e update gravam o mesmo plano em paralelo; sem lock em recordDelivery a última escrita de um dos dois se perde.
+const deliveryScript = `
+  const { PlanStore } = await import(process.env.MOD);
+  const { existsSync } = await import("node:fs");
+  const [dir] = process.argv.slice(1);
+  const store = new PlanStore(dir);
+  while (!existsSync(process.env.GO)) await new Promise((r) => setTimeout(r, 1));
+  for (let i = 0; i < ${PER_WRITER}; i++) {
+    store.recordDelivery({ name: "review_pending", task_id: "t-abcd1234", head_sha: String(i).padStart(40, "0") });
+  }
+`;
+
+test("PlanStore: recordDelivery concorrente com update não perde escritas", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "plan-delivery-"));
+  const mod = new URL("../src/orchestrator/plans.ts", import.meta.url).href;
+  const setup = new PlanStore(dir);
+  setup.create("p-mix", "t", ["a", "b"]);
+  setup.update("p-mix", "2", { task_id: "t-abcd1234" });
+  await Promise.all([runParallel(deliveryScript, [[dir]], mod), runParallel(updateScript, [[dir, "p-mix", "1"]], mod)]);
+  const plan = new PlanStore(dir).show("p-mix");
+  assert.equal(plan.items[0].pr, `https://github.com/o/r/pull/${PER_WRITER - 1}`, "update perdido");
+  assert.equal(plan.items[1].delivery?.head_sha, String(PER_WRITER - 1).padStart(40, "0"), "recordDelivery perdido");
+});

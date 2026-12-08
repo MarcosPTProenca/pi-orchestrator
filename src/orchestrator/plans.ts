@@ -506,8 +506,11 @@ export class PlanStore {
       };
     });
     const plan: Plan = { id, title, created_at: at, state: "draft", auto_merge: autoMerge, items };
-    this.write(plan);
-    return plan;
+    return this.mutate(id, () => {
+      if (existsSync(this.file(id))) throw new Error(`plano ${id} já existe`);
+      this.write(plan);
+      return plan;
+    });
   }
 
   show(id: string): Plan {
@@ -550,19 +553,21 @@ export class PlanStore {
     operations?: PlanOperations,
     authorization?: PlanAuthorizationGrant,
   ): Plan {
-    const plan = this.show(planId);
-    plan.state = nextState(plan.state, action);
-    if (action === "approve") {
-      if (autoMerge !== undefined) plan.auto_merge = autoMerge;
-      if (operations !== undefined) applyOperations(plan, operations);
-      if (maxRisk !== undefined) {
-        if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
-        plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      plan.state = nextState(plan.state, action);
+      if (action === "approve") {
+        if (autoMerge !== undefined) plan.auto_merge = autoMerge;
+        if (operations !== undefined) applyOperations(plan, operations);
+        if (maxRisk !== undefined) {
+          if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
+          plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
+        }
+        if (authorization !== undefined) applyAuthorization(plan, authorization);
       }
-      if (authorization !== undefined) applyAuthorization(plan, authorization);
-    }
-    this.write(plan);
-    return plan;
+      this.write(plan);
+      return plan;
+    });
   }
   complete(planId: string): Plan {
     return this.mutate(planId, () => {
@@ -617,12 +622,14 @@ export class PlanStore {
 
   recordDelivery(ev: DeliveryEvent): void {
     for (const planId of this.list()) {
-      const plan = this.show(planId);
-      const changed = plan.items
-        .filter((item) => item.task_id === ev.task_id)
-        .map((item) => this.applyDelivery(item, ev))
-        .some((c) => c);
-      if (changed) this.write(plan);
+      this.mutate(planId, () => {
+        const plan = this.show(planId);
+        const changed = plan.items
+          .filter((item) => item.task_id === ev.task_id)
+          .map((item) => this.applyDelivery(item, ev))
+          .some((c) => c);
+        if (changed) this.write(plan);
+      });
     }
   }
 
@@ -696,21 +703,25 @@ export class PlanStore {
   ): { plan: string; item: string }[] {
     const touched: { plan: string; item: string }[] = [];
     for (const { plan, item } of this.planItemsForTask(taskId)) {
-      if (item.scope?.verdict !== "pending") continue;
-      const p = this.show(plan);
-      const target = p.items.find((i) => i.id === item.id);
-      if (!target) continue;
-      target.scope = {
-        ...item.scope,
-        verdict,
-        reason,
-        requested_at: item.scope.requested_at,
-        ...(remediation ? { remediation } : {}),
-      };
-      target.stage = "reviewed";
-      target.updated_at = this.now();
-      this.write(p);
-      touched.push({ plan, item: item.id });
+      const pending = item.scope;
+      if (pending?.verdict !== "pending") continue;
+      const found = this.mutate(plan, () => {
+        const p = this.show(plan);
+        const target = p.items.find((i) => i.id === item.id);
+        if (!target) return false;
+        target.scope = {
+          ...pending,
+          verdict,
+          reason,
+          requested_at: pending.requested_at,
+          ...(remediation ? { remediation } : {}),
+        };
+        target.stage = "reviewed";
+        target.updated_at = this.now();
+        this.write(p);
+        return true;
+      });
+      if (found) touched.push({ plan, item: item.id });
     }
     return touched;
   }
@@ -802,22 +813,23 @@ export class PlanStore {
     const touched: { plan: string; item: string }[] = [];
     for (const planId of this.list()) {
       try {
-        const plan = this.show(planId);
-        const hit: { plan: string; item: string }[] = [];
-        for (const item of plan.items) {
-          const matches = item.task_id === taskId && (from === "*" ? item.status !== to : item.status === from);
-          if (matches) {
-            item.status = to;
-            if (to !== "blocked" && to !== "blocked_by_dependency") clearBlockFields(item);
-            item.stage = inferStage(item);
-            item.updated_at = this.now();
-            hit.push({ plan: planId, item: item.id });
+        const hit = this.mutate(planId, () => {
+          const plan = this.show(planId);
+          const found: { plan: string; item: string }[] = [];
+          for (const item of plan.items) {
+            const matches = item.task_id === taskId && (from === "*" ? item.status !== to : item.status === from);
+            if (matches) {
+              item.status = to;
+              if (to !== "blocked" && to !== "blocked_by_dependency") clearBlockFields(item);
+              item.stage = inferStage(item);
+              item.updated_at = this.now();
+              found.push({ plan: planId, item: item.id });
+            }
           }
-        }
-        if (hit.length > 0) {
-          this.write(plan);
-          touched.push(...hit);
-        }
+          if (found.length > 0) this.write(plan);
+          return found;
+        });
+        touched.push(...hit);
       } catch {
         continue;
       }
