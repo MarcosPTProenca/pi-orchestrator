@@ -126,6 +126,22 @@ export function checkIssueDelegation(input: DelegateInput, originRepo: string | 
   return `delegação de implementação por issue recusada antes do lançamento: ${problems.join("; ")}.`;
 }
 
+// keep: #395, afirmar ao worker que o operador autorizou publicação sem citar a mensagem original transmite uma permissão que não existiu; a recusa não envia nada.
+// shortcut: lista fixa de padrões em português; uma afirmação parafraseada fora dela passa, e uma citação que não tenha número nem data pode ser recusada por engano. Subir para revisão independente (oracle) se um desses casos aparecer.
+const AUTHORIZATION_CLAIMS = [
+  /\bautoriza[çc][ãa]o operacional\b/i,
+  /\b(?:já|antes)\b[^.;\n]{0,60}\b(?:respondid\w*|autoriz\w*|aprovad\w*)\b[^.;\n]{0,60}\b(?:sim|commit|push|PR|pull request|merge)\b/i,
+  /\b(?:operador|usu[aá]rio|Marcos)\b[^.;\n]{0,40}\b(?:autorizou|aprovou|respondeu\s+['"“]?sim)\b[^.;\n]{0,80}\b(?:commit|push|PR|pull request|merge|publica\w*)\b/i,
+  /\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b[^.;\n]{0,80}\b(?:commit|push|PR|pull request|merge|publica\w*)\b|\b(?:commit|push|PR|pull request|merge|publica\w*)\b[^.;\n]{0,80}\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b/i,
+];
+const ORIGINAL_MESSAGE_CITED = /\b(?:mensagem|msg)\b[^.;\n]{0,40}\d/i;
+
+export function operatorAuthorizationClaim(text: string): string | null {
+  if (!AUTHORIZATION_CLAIMS.some((re) => re.test(text))) return null;
+  if (ORIGINAL_MESSAGE_CITED.test(text)) return null;
+  return "envio recusado: o texto afirma autorização do operador sem citar a mensagem original (id ou data). Autorização só vale se vier do operador; confirme com ele e reenvie citando a mensagem. Nada foi enviado.";
+}
+
 export function issueSendScope(
   task: { source: string | null | undefined; mode: string | null | undefined },
   text: string,
