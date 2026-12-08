@@ -1,15 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import orchestratorExtension, { type PrGateway } from "../src/orchestrator/extension.ts";
 import { prSessionFixture, recordingGateway, startPrSession, type CapturedTool } from "./fixtures/pr-session.ts";
-import { greenPr, recordingMergeGithub, withFakeGh } from "./fixtures/merge-gate-fakes.ts";
-import { recordReviewVerdict, type PrRef } from "../src/shared/review-verdict.ts";
-import { MergePolicyStore, defaultMergePolicy } from "../src/shared/merge-policy.ts";
+import { greenPr, recordingMergeGithub, seedApprovedAutoMerge, withFakeGh } from "./fixtures/merge-gate-fakes.ts";
+import type { PrRef } from "../src/shared/review-verdict.ts";
 import { Store } from "../src/shared/store.ts";
-import { reviewVerdictJson } from "./review-fixtures.ts";
 
 // keep: caracterização dos pontos de escrita da PR (573 merge gate e 666-667 orch_merge): o merge sai pelo gateway, com os argumentos certos, e nunca por um gh real.
 const HEAD = "a".repeat(40);
@@ -102,13 +100,8 @@ test("PR aprovada chega ao merge pelo gateway com argumentos corretos, sem gh re
       t.auto_merge = true;
       t.branch = "feat/x";
     });
-    writeFileSync(
-      join(stateDir, "tasks", "t-abcd1234", "implementation-plan.json"),
-      JSON.stringify({ task_id: "t-abcd1234", steps: [{ files: ["src/x.ts"] }] }),
-    );
-    // keep: política e revisão ficam no stateDir da sessão; o fake gh registra tudo, então um gh pr merge real apareceria no log.
-    new MergePolicyStore(join(stateDir, "merge-policy")).save({ ...defaultMergePolicy(REPO), auto_merge: true });
-    recordReviewVerdict(stateDir, PR, reviewVerdictJson(HEAD, "approve"), HEAD, false);
+    // keep: o fake gh registra tudo, então um gh pr merge real apareceria no log.
+    seedApprovedAutoMerge(stateDir, REPO, PR, HEAD);
   };
   await withMergeSession({ gateway, setup }, (ghLog) => {
     assert.ok(
