@@ -1,6 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckRunFact, MergeGithub, PrSnapshot } from "../../src/shared/merge-gate.ts";
+import { MergePolicyStore, defaultMergePolicy } from "../../src/shared/merge-policy.ts";
+import { recordReviewVerdict, type PrRef } from "../../src/shared/review-verdict.ts";
+import { reviewVerdictJson } from "../review-fixtures.ts";
 
 // keep: check "test" verde no head dado; é o contexto obrigatório da proteção de branch nos fakes de merge.
 export function greenCheckRun(head: string): CheckRunFact {
@@ -62,4 +65,14 @@ export function withFakeGh(logDir: string, prJson: string): { ghLog: string; res
       }
     },
   };
+}
+
+// keep: tarefa do fixture pronta para merge automático: plano cobrindo src/x.ts, política com auto_merge e review aprovado no head dado.
+export function seedApprovedAutoMerge(stateDir: string, repo: string, pr: PrRef, head: string): void {
+  writeFileSync(
+    join(stateDir, "tasks", "t-abcd1234", "implementation-plan.json"),
+    JSON.stringify({ task_id: "t-abcd1234", steps: [{ files: ["src/x.ts"] }] }),
+  );
+  new MergePolicyStore(join(stateDir, "merge-policy")).save({ ...defaultMergePolicy(repo), auto_merge: true });
+  recordReviewVerdict(stateDir, pr, reviewVerdictJson(head, "approve"), head, false);
 }

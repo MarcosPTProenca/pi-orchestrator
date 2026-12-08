@@ -49,6 +49,6 @@ test("status de tarefa vira conclusão só quando done", () => {
 
 test("nenhum envio fixa triggerTurn em código: todo ponto lê a tabela", async () => {
   const { readFileSync } = await import("node:fs");
-  const source = readFileSync(new URL("../src/orchestrator/extension.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/orchestrator/factory-core.ts", import.meta.url), "utf8");
   assert.doesNotMatch(source, /triggerTurn: (true|false)\b/);
 });

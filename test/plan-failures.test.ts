@@ -92,7 +92,7 @@ test("writePlanFailure grava uma linha JSON por registro", () => {
 });
 
 test("extensão não suprime falha de launchReady, advancePlans ou reconcilePlans", () => {
-  const source = readFileSync(new URL("../src/orchestrator/extension.ts", import.meta.url), "utf8");
+  const source = readFileSync(new URL("../src/orchestrator/factory-core.ts", import.meta.url), "utf8");
   for (const call of ["launchReady(planId).catch", "advancePlans().catch", "reconcilePlans().catch"]) {
     assert.ok(!source.includes(call), `supressão silenciosa ainda presente: ${call}`);
   }
