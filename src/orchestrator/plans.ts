@@ -703,12 +703,12 @@ export class PlanStore {
   ): { plan: string; item: string }[] {
     const touched: { plan: string; item: string }[] = [];
     for (const { plan, item } of this.planItemsForTask(taskId)) {
-      const pending = item.scope;
-      if (pending?.verdict !== "pending") continue;
       const found = this.mutate(plan, () => {
         const p = this.show(plan);
         const target = p.items.find((i) => i.id === item.id);
-        if (!target) return false;
+        // keep: o scope vem do plano lido dentro do lock; usar o snapshot de antes faria um escopo concorrente ser sobrescrito.
+        const pending = target?.scope;
+        if (!target || pending?.verdict !== "pending") return false;
         target.scope = {
           ...pending,
           verdict,
