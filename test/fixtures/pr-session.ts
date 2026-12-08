@@ -1,3 +1,5 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,4 +48,39 @@ export function prSessionFixture(prNumber = 200): { root: string; stateDir: stri
     s.tasks[task.task_id] = task;
   });
   return { root, stateDir, project };
+}
+
+type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
+
+// keep: sessão de extensão simulada: captura os handlers de evento e restaura o ambiente ao encerrar.
+export function startPrSession(stateDir: string): {
+  pi: ExtensionAPI;
+  startSession: (cwd: string) => Promise<void>;
+  endSession: () => Promise<void>;
+  restore: () => void;
+} {
+  const envBefore = { PI_ORCH_STATE_DIR: process.env.PI_ORCH_STATE_DIR, PATH: process.env.PATH };
+  process.env.PI_ORCH_STATE_DIR = stateDir;
+  process.env.PATH = `${resolve("test/fixtures/fake-gh")}:${process.env.PATH ?? ""}`;
+  const handlers = new Map<string, Handler[]>();
+  const pi = new Proxy({} as ExtensionAPI, {
+    get: (_t, prop) =>
+      prop === "on" ? (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]) : () => undefined,
+  });
+  return {
+    pi,
+    startSession: async (cwd: string) => {
+      for (const h of handlers.get("session_start") ?? [])
+        await h({}, { cwd, sessionManager: { getEntries: () => [] } });
+    },
+    endSession: async () => {
+      for (const h of handlers.get("session_shutdown") ?? []) await h({}, {});
+    },
+    restore: () => {
+      for (const [k, v] of Object.entries(envBefore)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    },
+  };
 }
