@@ -230,7 +230,7 @@ class ExtensionRuntime {
       const pr = input.source ? prFromUrl(input.source) : null;
       if (!pr) return input;
       try {
-        const state = await fetchPrStateAt(input.project_path, pr);
+        const state = await this.github.fetchPrStateAt(input.project_path, pr);
         const conflict = state.mergeStateStatus === "DIRTY" || state.mergeable === "CONFLICTING";
         const note = `${prStateLine(state)} Consultado agora, no lançamento.`;
         return {

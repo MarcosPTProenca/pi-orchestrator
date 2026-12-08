@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# keep: quota-axi falso para caracterização; sem provedores, então a escolha de modelo cai em kiro/auto sem depender da cota real.
+set -euo pipefail
+echo '{"providers":[]}'
