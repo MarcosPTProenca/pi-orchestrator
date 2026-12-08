@@ -1,3 +1,4 @@
+import { resolve, sep } from "node:path";
 import type { DelegateInput } from "./task.ts";
 
 // keep: gate determinístico do contrato de issue (#240). Confere forma do contrato e cues explícitos; ambiguidade semântica além disso não é pega aqui.
@@ -47,6 +48,27 @@ export function publicationConflict(input: Pick<DelegateInput, "mode" | "constra
   if (blocking.length === 0) return null;
   const required = input.mode === "direct-pr" ? "commit, push ou PR" : "commit ou push";
   return `delegação recusada antes do lançamento: a restrição "${blocking.join('", "')}" proíbe ${required}, mas o modo ${input.mode} exige publicação. Para manter a restrição, delegue em modo report (pesquisa, sem publicação); para publicar, remova a restrição. Nada foi lançado.`;
+}
+
+// keep: #385, publicar (direct-pr/direct-push) sobre config global do usuário ou clone de terceiro sai de qualquer plano; recusa antes do lançamento. Modo report continua livre.
+// shortcut: lista fixa de caminhos (home, ~/.pi, ~/.agents, ~/.pi/agent/git); um repositório legítimo fora dessas raízes passa sem checagem de origem.
+export function protectedCheckoutRefusal(
+  input: Pick<DelegateInput, "mode" | "project_path">,
+  home: string,
+): string | null {
+  if (input.mode !== "direct-pr" && input.mode !== "direct-push") return null;
+  const target = resolve(input.project_path);
+  const inside = (root: string) => target === root || target.startsWith(root + sep);
+  if (target === resolve(home)) {
+    return `delegação recusada antes do lançamento: project_path é o home do usuário (${target}), que contém config global; modo ${input.mode} não publica aí sem plano aprovado. Nada foi lançado.`;
+  }
+  if (inside(resolve(home, ".pi")) || inside(resolve(home, ".agents"))) {
+    const thirdParty = inside(resolve(home, ".pi", "agent", "git"));
+    return thirdParty
+      ? `delegação recusada antes do lançamento: ${target} é clone de dependência de terceiros (read-only para workers). Nada foi lançado.`
+      : `delegação recusada antes do lançamento: ${target} é config global do usuário; modo ${input.mode} não publica aí sem plano aprovado. Nada foi lançado.`;
+  }
+  return null;
 }
 
 export function issueNumberOf(source: string | null | undefined): number | string | null {
