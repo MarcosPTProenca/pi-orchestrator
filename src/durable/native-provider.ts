@@ -38,10 +38,12 @@ type NativeDurableRun = (request: NativeDurableRequest) => Promise<NativeDurable
 
 const EVENT_ID_RE = /\[event_id:([^\]]+)\]/;
 
-export function createNativeProviderStream(run: NativeDurableRun) {
+const MODEL_TURN_TIMEOUT_MS = 10 * 60_000;
+
+export function createNativeProviderStream(run: NativeDurableRun, turnTimeoutMs = MODEL_TURN_TIMEOUT_MS) {
   return (model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions = {}) => {
     const stream = createAssistantMessageEventStream();
-    void produce(stream, model, context, options, run);
+    void produce(stream, model, context, options, withTurnTimeout(run, turnTimeoutMs));
     return stream;
   };
 }
@@ -81,6 +83,16 @@ function pushToolCallsResponse(
   }
   message.stopReason = "toolUse";
   stream.push({ type: "done", reason: "toolUse", message });
+}
+
+function withTurnTimeout(run: NativeDurableRun, ms: number): NativeDurableRun {
+  return (request) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Turno do modelo sem resposta após ${ms} ms`)), ms);
+    });
+    return Promise.race([run(request), deadline]).finally(() => clearTimeout(timer));
+  };
 }
 
 async function produce(
