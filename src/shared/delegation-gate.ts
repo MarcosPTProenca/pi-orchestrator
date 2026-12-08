@@ -109,8 +109,8 @@ export function checkIssueDelegation(input: DelegateInput, originRepo: string | 
 const AUTHORIZATION_CLAIMS = [
   /\bautoriza[çc][ãa]o operacional\b/i,
   /\b(?:já|antes)\b[^.;\n]{0,60}\b(?:respondid\w*|autoriz\w*|aprovad\w*)\b[^.;\n]{0,60}\b(?:sim|commit|push|PR|pull request|merge)\b/i,
-  /\b(?:operador|usu[aá]rio|Marcos)\b[^.;\n]{0,40}\b(?:autorizou|aprovou|respondeu\s+['"“]?sim)\b/i,
-  /\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b/i,
+  /\b(?:operador|usu[aá]rio|Marcos)\b[^.;\n]{0,40}\b(?:autorizou|aprovou|respondeu\s+['"“]?sim)\b[^.;\n]{0,80}\b(?:commit|push|PR|pull request|merge|publica\w*)\b/i,
+  /\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b[^.;\n]{0,80}\b(?:commit|push|PR|pull request|merge|publica\w*)\b|\b(?:commit|push|PR|pull request|merge|publica\w*)\b[^.;\n]{0,80}\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b/i,
 ];
 const ORIGINAL_MESSAGE_CITED = /\b(?:mensagem|msg)\b[^.;\n]{0,40}\d/i;
 

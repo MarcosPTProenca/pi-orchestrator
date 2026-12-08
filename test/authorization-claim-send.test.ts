@@ -40,6 +40,16 @@ test("#395: aceita autorização que cita a mensagem original do operador", asyn
   );
 });
 
+test("#395: aprovação de spec pelo usuário, sem termo de publicação, não é afirmação de autorização", async () => {
+  const { h, t } = await runningTask();
+  await h.orch.send(t.task_id, "O usuário aprovou a spec. Siga para a próxima etapa do plano.");
+});
+
+test("#395: 'sem pedir confirmação' sem termo de publicação não é afirmação de autorização", async () => {
+  const { h, t } = await runningTask();
+  await h.orch.send(t.task_id, "Siga sem pedir confirmação nova ao mantenedor sobre o nome da variável.");
+});
+
 test("#395: instrução comum sem afirmação de autorização segue normalmente", async () => {
   const { h, t } = await runningTask();
   await h.orch.send(t.task_id, "Rode os testes da área alterada e reporte o resultado.");
