@@ -1,5 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { withFileLock, atomicWriteJson, readJsonOr } from "../shared/file-lock.ts";
 
 type FixState = "PR_OPEN" | "REVIEW_PENDING" | "FIXING" | "REVIEW_APPROVED" | "BLOCKED" | "REVOKED";
 
@@ -126,31 +125,31 @@ export class FixLoopStore {
     event: FixEvent,
     maxAttemptsOverride?: number,
   ): { action: FixAction; previous: FixRecord | null } {
-    const all = this.load();
-    const previous = all[taskId] ?? null;
-    const at = this.now();
-    const out = step(previous ?? freshRecord(taskId, at), event, maxAttemptsOverride ?? this.opts.maxAttempts, at);
-    all[taskId] = out.record;
-    this.save(all);
-    return { action: out.action, previous };
+    return withFileLock(this.file, () => {
+      const all = this.load();
+      const previous = all[taskId] ?? null;
+      const at = this.now();
+      const out = step(previous ?? freshRecord(taskId, at), event, maxAttemptsOverride ?? this.opts.maxAttempts, at);
+      all[taskId] = out.record;
+      this.save(all);
+      return { action: out.action, previous };
+    });
   }
 
   restore(taskId: string, previous: FixRecord | null): void {
-    const all = this.load();
-    if (previous) all[taskId] = previous;
-    else delete all[taskId];
-    this.save(all);
+    withFileLock(this.file, () => {
+      const all = this.load();
+      if (previous) all[taskId] = previous;
+      else delete all[taskId];
+      this.save(all);
+    });
   }
 
   private load(): Record<string, FixRecord> {
-    if (!existsSync(this.file)) return {};
-    return JSON.parse(readFileSync(this.file, "utf8")) as Record<string, FixRecord>;
+    return readJsonOr<Record<string, FixRecord>>(this.file, {});
   }
 
   private save(all: Record<string, FixRecord>): void {
-    mkdirSync(dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(all, null, 2)}\n`);
-    renameSync(tmp, this.file);
+    atomicWriteJson(this.file, all);
   }
 }
