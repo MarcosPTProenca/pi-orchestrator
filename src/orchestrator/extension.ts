@@ -501,7 +501,7 @@ class ExtensionRuntime {
     markPrChecked: (taskId) => {
       this.prChecked.set(taskId, Date.now());
     },
-    isPrMerged: async (task, pr) => prVerdict(await fetchPrStateAt(task.project_path, pr)) === "merged",
+    isPrMerged: async (task, pr) => prVerdict(await this.github.fetchPrStateAt(task.project_path, pr)) === "merged",
     requestScopeReview: (task, planId, item, binding, docs, uiGate) =>
       this.requestScopeReview(task, planId, item, binding, docs, uiGate),
     visionNote: (projectPath) => this.visionNote(projectPath),
