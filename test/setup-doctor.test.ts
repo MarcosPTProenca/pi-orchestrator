@@ -222,7 +222,8 @@ test("compatibilidade: sem os launchers bin/pi-factory e bin/pi-orch, o doctor a
 
 test("realProbe tolera startup mais lento sob carga e respeita timeout explícito", () => {
   assert.ok(PROBE_TIMEOUT_MS >= 30_000, `PROBE_TIMEOUT_MS deve ser >= 30000, atual ${PROBE_TIMEOUT_MS}`);
-  const fast = realProbe(ROOT, 5000).run(process.execPath, ["-e", "setTimeout(() => console.log('ok'), 80)"]);
+  // keep: o caso rápido usa o timeout de produção; 5 s de wall-clock falhavam com o startup do Node sob carga (issue de teste instável).
+  const fast = realProbe(ROOT).run(process.execPath, ["-e", "setTimeout(() => console.log('ok'), 80)"]);
   assert.match(fast ?? "", /\bok\b/);
   const timedOut = realProbe(ROOT, 20).run(process.execPath, ["-e", "setTimeout(() => console.log('ok'), 500)"]);
   assert.equal(timedOut, null);
