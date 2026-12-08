@@ -3,7 +3,7 @@ import { classifyFailure } from "../policy/failure.ts";
 
 // keep: #394, o último errorMessage da sessão do worker é o único lugar onde uma cota esgotada aparece; o orquestrador só o lê para classificar a falha.
 // shortcut: lê a sessão inteira a cada falha ociosa; sessões longas podem ser lentas. Subir para leitura incremental se isso aparecer.
-export function lastErrorInSession(file: string | null): string | null {
+function lastErrorInSession(file: string | null): string | null {
   if (!file) return null;
   let text: string;
   try {
