@@ -10,6 +10,7 @@ import {
   checkIssueDelegation,
   isIssueWork,
   issueSendScope,
+  operatorAuthorizationClaim,
   publicationConflict,
   repoFromRemote,
 } from "../shared/delegation-gate.ts";
@@ -1695,6 +1696,9 @@ export class Orchestrator {
     )
       throw new Error(`tarefa ${t.task_id} não aceita mensagem (status: ${t.status}); ${proximoPasso(t.status)}`);
     if (text.trim() === "") throw new Error("mensagem vazia");
+    // keep: #395, autorização do operador só chega ao worker com a mensagem original citada; afirmação solta é recusada antes de qualquer envio.
+    const claim = operatorAuthorizationClaim(text);
+    if (claim) throw new Error(claim);
     if (!opts?.skipIssueScope) {
       // keep: #240 troca de escopo recusada antes de painel ou estado; a tarefa segue como estava.
       const scope = issueSendScope({ source: t.source, mode: t.mode }, text);
