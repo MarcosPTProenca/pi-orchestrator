@@ -1,3 +1,4 @@
+import { resolve, sep } from "node:path";
 import type { DelegateInput } from "./task.ts";
 
 // keep: gate determinístico do contrato de issue (#240). Confere forma do contrato e cues explícitos; ambiguidade semântica além disso não é pega aqui.
@@ -47,6 +48,27 @@ export function publicationConflict(input: Pick<DelegateInput, "mode" | "constra
   if (blocking.length === 0) return null;
   const required = input.mode === "direct-pr" ? "commit, push ou PR" : "commit ou push";
   return `delegação recusada antes do lançamento: a restrição "${blocking.join('", "')}" proíbe ${required}, mas o modo ${input.mode} exige publicação. Para manter a restrição, delegue em modo report (pesquisa, sem publicação); para publicar, remova a restrição. Nada foi lançado.`;
+}
+
+// keep: #385, publicar (direct-pr/direct-push) sobre config global do usuário ou clone de terceiro sai de qualquer plano; recusa antes do lançamento. Modo report continua livre.
+// shortcut: lista fixa de caminhos (home, ~/.pi, ~/.agents, ~/.pi/agent/git); um repositório legítimo fora dessas raízes passa sem checagem de origem.
+export function protectedCheckoutRefusal(
+  input: Pick<DelegateInput, "mode" | "project_path">,
+  home: string,
+): string | null {
+  if (input.mode !== "direct-pr" && input.mode !== "direct-push") return null;
+  const target = resolve(input.project_path);
+  const inside = (root: string) => target === root || target.startsWith(root + sep);
+  if (target === resolve(home)) {
+    return `delegação recusada antes do lançamento: project_path é o home do usuário (${target}), que contém config global; modo ${input.mode} não publica aí sem plano aprovado. Nada foi lançado.`;
+  }
+  if (inside(resolve(home, ".pi")) || inside(resolve(home, ".agents"))) {
+    const thirdParty = inside(resolve(home, ".pi", "agent", "git"));
+    return thirdParty
+      ? `delegação recusada antes do lançamento: ${target} é clone de dependência de terceiros (read-only para workers). Nada foi lançado.`
+      : `delegação recusada antes do lançamento: ${target} é config global do usuário; modo ${input.mode} não publica aí sem plano aprovado. Nada foi lançado.`;
+  }
+  return null;
 }
 
 export function issueNumberOf(source: string | null | undefined): number | string | null {
@@ -102,6 +124,22 @@ export function checkIssueDelegation(input: DelegateInput, originRepo: string | 
     problems.push("critérios de aceite ausentes: informe acceptance com critérios verificáveis da issue");
   if (problems.length === 0) return null;
   return `delegação de implementação por issue recusada antes do lançamento: ${problems.join("; ")}.`;
+}
+
+// keep: #395, afirmar ao worker que o operador autorizou publicação sem citar a mensagem original transmite uma permissão que não existiu; a recusa não envia nada.
+// shortcut: lista fixa de padrões em português; uma afirmação parafraseada fora dela passa, e uma citação que não tenha número nem data pode ser recusada por engano. Subir para revisão independente (oracle) se um desses casos aparecer.
+const AUTHORIZATION_CLAIMS = [
+  /\bautoriza[çc][ãa]o operacional\b/i,
+  /\b(?:já|antes)\b[^.;\n]{0,60}\b(?:respondid\w*|autoriz\w*|aprovad\w*)\b[^.;\n]{0,60}\b(?:sim|commit|push|PR|pull request|merge)\b/i,
+  /\b(?:operador|usu[aá]rio|Marcos)\b[^.;\n]{0,40}\b(?:autorizou|aprovou|respondeu\s+['"“]?sim)\b[^.;\n]{0,80}\b(?:commit|push|PR|pull request|merge|publica\w*)\b/i,
+  /\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b[^.;\n]{0,80}\b(?:commit|push|PR|pull request|merge|publica\w*)\b|\b(?:commit|push|PR|pull request|merge|publica\w*)\b[^.;\n]{0,80}\bsem\s+pedir\s+(?:nova\s+)?confirma[çc][ãa]o\b/i,
+];
+const ORIGINAL_MESSAGE_CITED = /\b(?:mensagem|msg)\b[^.;\n]{0,40}\d/i;
+
+export function operatorAuthorizationClaim(text: string): string | null {
+  if (!AUTHORIZATION_CLAIMS.some((re) => re.test(text))) return null;
+  if (ORIGINAL_MESSAGE_CITED.test(text)) return null;
+  return "envio recusado: o texto afirma autorização do operador sem citar a mensagem original (id ou data). Autorização só vale se vier do operador; confirme com ele e reenvie citando a mensagem. Nada foi enviado.";
 }
 
 export function issueSendScope(

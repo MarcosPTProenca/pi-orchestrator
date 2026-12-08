@@ -3,13 +3,16 @@ import { resolveModel } from "../shared/models.ts";
 import { workerAgentName, workerTabName } from "../shared/label.ts";
 import { workerPresentation } from "../shared/presentation.ts";
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { toExecutionTicket, validationFromScripts, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
   checkIssueDelegation,
+  protectedCheckoutRefusal,
   isIssueWork,
   issueSendScope,
+  operatorAuthorizationClaim,
   publicationConflict,
   repoFromRemote,
 } from "../shared/delegation-gate.ts";
@@ -501,6 +504,8 @@ export class Orchestrator {
   private assertContract(input: DelegateInput): void {
     const conflict = publicationConflict(input);
     if (conflict) throw new Error(conflict);
+    const protectedRefusal = protectedCheckoutRefusal(input, homedir());
+    if (protectedRefusal) throw new Error(protectedRefusal);
     const origin = isIssueWork(input) ? this.originRepoOf(input.project_path) : null;
     const refusal = checkIssueDelegation(input, origin);
     if (refusal) throw new Error(refusal);
@@ -1695,6 +1700,9 @@ export class Orchestrator {
     )
       throw new Error(`tarefa ${t.task_id} não aceita mensagem (status: ${t.status}); ${proximoPasso(t.status)}`);
     if (text.trim() === "") throw new Error("mensagem vazia");
+    // keep: #395, autorização do operador só chega ao worker com a mensagem original citada; afirmação solta é recusada antes de qualquer envio.
+    const claim = operatorAuthorizationClaim(text);
+    if (claim) throw new Error(claim);
     if (!opts?.skipIssueScope) {
       // keep: #240 troca de escopo recusada antes de painel ou estado; a tarefa segue como estava.
       const scope = issueSendScope({ source: t.source, mode: t.mode }, text);
