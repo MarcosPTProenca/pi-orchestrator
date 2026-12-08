@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# keep: herdr falso para caracterização; mantém a aba da tarefa viva para que o tab_id não seja zerado.
+set -euo pipefail
+case "$*" in
+  "tab list"*) echo '{"result":{"tabs":[{"tab_id":"tab-1"}]}}' ;;
+  "api snapshot"*) echo '{"result":{"snapshot":{"panes":[{"pane_id":"pane-1","terminal_id":"term-1","cwd":null,"agent":null,"agent_status":null,"tab_id":"tab-1"}]}}}' ;;
+  *) echo '{"result":{}}' ;;
+esac
