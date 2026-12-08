@@ -379,7 +379,7 @@ test("reinício: reserva de item não se repete depois de reabrir o store (issue
     const now = () => "2026-11-30T00:00:00.000Z";
     const first = new PlanStore(dir, now);
     first.create("p-idem", "Plano", [{ title: "item A", delegate: DELEG }], false);
-    const [a] = first.act("p-idem", "approve", true, undefined, { items: [] }).items.map((i) => i.id);
+    const [a] = first.act("p-idem", "approve", true, undefined, {}).items.map((i) => i.id);
     first.reserve("p-idem", a);
     // keep: reabrir o store simula reinício do orquestrador; o estado vem só do disco.
     const reopened = new PlanStore(dir, now);
