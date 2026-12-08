@@ -21,7 +21,7 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
     const why =
       code === "ENOENT"
         ? "bwrap não está no PATH"
-        : (err as { killed?: boolean }).killed
+        : code === "ETIMEDOUT"
           ? "a sonda do bwrap estourou 30 s"
           : "a sonda do bwrap falhou";
     throw new Error(
