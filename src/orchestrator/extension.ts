@@ -45,7 +45,7 @@ import { readReview } from "../shared/review-verdict.ts";
 import { ReviewDispatcher } from "../pr-review/dispatcher.ts";
 import type { ReviewResult } from "../shared/review.ts";
 import { ghMergeGithub } from "../shared/merge-gate-github.ts";
-import { IntegrationStore } from "../shared/merge-gate.ts";
+import { IntegrationStore, type MergeGithub } from "../shared/merge-gate.ts";
 import { MergePolicyStore, type ReviewAssessment } from "../shared/merge-policy.ts";
 import { PlanStore, effectiveRecoveryBudget, type PlanItem, type ScopeBinding } from "./plans.ts";
 import { PlanDagRunner } from "./plan-dag-runner.ts";
@@ -159,9 +159,18 @@ function readFailedCheckLog(runId: number | undefined, cwd: string, remote: stri
 export interface PrGateway {
   fetchPrState: typeof fetchPrState;
   fetchPrStateAt: typeof fetchPrStateAt;
+  // keep: snapshot e merge do merge gate da PR passam pelo gateway; o padrão é o gh atual.
+  mergeGithub: (remote: string, cwd: string) => MergeGithub;
+  // keep: merge manual (orch_merge) executa o gh pr merge pelo gateway; o padrão é o execGhMerge atual.
+  runMerge: typeof execGhMerge;
 }
 
-export const defaultPrGateway: PrGateway = { fetchPrState, fetchPrStateAt };
+export const defaultPrGateway: PrGateway = {
+  fetchPrState,
+  fetchPrStateAt,
+  mergeGithub: ghMergeGithub,
+  runMerge: execGhMerge,
+};
 
 export default function orchestratorExtension(pi: ExtensionAPI, opts: { github?: PrGateway } = {}): void {
   new ExtensionRuntime(pi, opts.github ?? defaultPrGateway).wire();
@@ -570,7 +579,7 @@ class ExtensionRuntime {
         policyStore: this.mergePolicies,
         integrations: this.integrations,
         planStore: this.planStore,
-        github: ghMergeGithub(remote, t.project_path),
+        github: this.github.mergeGithub(remote, t.project_path),
         reviewNoticed: this.reviewNoticed,
       },
       {
@@ -663,8 +672,8 @@ class ExtensionRuntime {
     return mergePr(
       {
         tasks: () => this.orch.list(),
-        fetchState: fetchPrState,
-        runMerge: execGhMerge,
+        fetchState: this.github.fetchPrState,
+        runMerge: this.github.runMerge,
         originUrl,
         onMerged: async (task, source, pr, headSha, closeWorker) => {
           if (!task) return { closed: false, reason: null, plan: [] };

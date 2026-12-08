@@ -3,11 +3,13 @@ import { resolveModel } from "../shared/models.ts";
 import { workerAgentName, workerTabName } from "../shared/label.ts";
 import { workerPresentation } from "../shared/presentation.ts";
 import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { toExecutionTicket, validationFromScripts, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
   checkIssueDelegation,
+  protectedCheckoutRefusal,
   isIssueWork,
   issueSendScope,
   operatorAuthorizationClaim,
@@ -502,6 +504,8 @@ export class Orchestrator {
   private assertContract(input: DelegateInput): void {
     const conflict = publicationConflict(input);
     if (conflict) throw new Error(conflict);
+    const protectedRefusal = protectedCheckoutRefusal(input, homedir());
+    if (protectedRefusal) throw new Error(protectedRefusal);
     const origin = isIssueWork(input) ? this.originRepoOf(input.project_path) : null;
     const refusal = checkIssueDelegation(input, origin);
     if (refusal) throw new Error(refusal);
