@@ -1,14 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import orchestratorExtension from "../src/orchestrator/extension.ts";
-import { scopeKey } from "../src/shared/lock.ts";
-import { Store } from "../src/shared/store.ts";
-import type { TaskRecord } from "../src/shared/contract.ts";
+import { prSessionFixture } from "./fixtures/pr-session.ts";
 
 type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
 
@@ -30,50 +26,11 @@ function prFixture(number: number): string {
   });
 }
 
-function taskFixture(projectPath: string, taskDir: string): TaskRecord {
-  const now = new Date().toISOString();
-  return {
-    task_id: "t-abcd1234",
-    project_id: "p",
-    project_path: projectPath,
-    role: "worker",
-    worker_id: "w",
-    workspace_id: "ws",
-    tab_id: "tab-1",
-    pane_id: "pane-1",
-    terminal_id: "term-1",
-    status: "done",
-    task_dir: taskDir,
-    brief_path: join(taskDir, "brief.md"),
-    created_at: now,
-    updated_at: now,
-    deadline_at: null,
-    question: null,
-    result: "ok",
-    artifacts: ["https://github.com/acme/app/pull/200"],
-    last_report_key: null,
-    notified: true,
-    error: null,
-    source: "https://github.com/acme/app/issues/7",
-  } as unknown as TaskRecord;
-}
-
 test("CARACTERIZAÇÃO: tarefa com PR aberta é consultada no GitHub ao iniciar a sessão", async () => {
-  const root = mkdtempSync(join(tmpdir(), "char-pr-"));
-  const stateDir = join(root, "state");
-  const project = join(root, "project");
-  const taskDir = join(stateDir, "tasks", "t-abcd1234");
-  mkdirSync(project, { recursive: true });
-  mkdirSync(taskDir, { recursive: true });
-  execFileSync("git", ["init", "-q", project]);
-  execFileSync("git", ["-C", project, "remote", "add", "origin", "git@github.com:acme/app.git"]);
+  const { root, stateDir, project } = prSessionFixture(200);
   const prJson = join(root, "pr.json");
   const log = join(root, "gh.log");
   writeFileSync(prJson, prFixture(200));
-  // keep: owner_key = scopeKey(project) faz a tarefa pertencer a esta sessão (Orchestrator.mine).
-  new Store(join(stateDir, "state.json")).mutate((s) => {
-    s.tasks["t-abcd1234"] = { ...taskFixture(project, taskDir), owner_key: scopeKey(project) };
-  });
 
   const bin = resolve("test/fixtures/fake-gh");
   const overrides: Record<string, string> = {
