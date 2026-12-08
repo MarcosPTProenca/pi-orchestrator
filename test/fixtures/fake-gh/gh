@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# keep: gh falso para caracterização; registra toda chamada em $FAKE_GH_LOG e devolve o JSON de PR de $FAKE_GH_PR_JSON.
+set -euo pipefail
+echo "$*" >> "$FAKE_GH_LOG"
+case "$*" in
+  *"api graphql"*) cat "$FAKE_GH_PR_JSON" ;;
+  *"/merge"*|"pr merge"*) echo '{"merged":true}' ;;
+  *) echo "gh falso: comando não previsto: $*" >&2; exit 2 ;;
+esac
