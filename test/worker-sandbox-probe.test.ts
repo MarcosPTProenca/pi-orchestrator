@@ -50,3 +50,21 @@ test("CARACTERIZAÇÃO: sem bwrap no PATH, a sonda recusa com a mensagem de aus�
     rmSync(ws.root, { recursive: true, force: true });
   }
 });
+
+test("sonda que estoura o tempo diz 'estourou <timeout> s', não 'falhou'", () => {
+  const ws = workspace();
+  const bin = join(ws.root, "bin");
+  // keep: bwrap de teste dorme 3 s; com timeout de 200 ms a sonda estoura (ETIMEDOUT). Usa a fatia injetável da sonda.
+  fakeBwrap(bin, "sleep 3\nexit 0");
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try {
+    assert.throws(
+      () => workerSandboxArgs(ws.state, ws.task, ["pi"], { probeTimeoutMs: 200 }),
+      /bubblewrap \(bwrap\) é obrigatório.*estourou 0.2 s/,
+    );
+  } finally {
+    process.env.PATH = saved;
+    rmSync(ws.root, { recursive: true, force: true });
+  }
+});

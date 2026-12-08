@@ -4,7 +4,12 @@ import { resolve, sep } from "node:path";
 
 const SSH_CONFIG_DROPIN_DIR = "/etc/ssh/ssh_config.d";
 
-export function workerSandboxArgs(stateDir: string, taskDir: string, command: string[]): string[] {
+export function workerSandboxArgs(
+  stateDir: string,
+  taskDir: string,
+  command: string[],
+  opts: { probeTimeoutMs?: number } = {},
+): string[] {
   if (process.platform !== "linux") throw new Error("workers exigem isolamento de filesystem Linux (bubblewrap)");
   const state = resolve(stateDir);
   const task = resolve(taskDir);
@@ -12,9 +17,13 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
     throw new Error("a pasta da tarefa precisa ficar dentro do estado do orquestrador");
   if (!existsSync(state) || !existsSync(task))
     throw new Error("estado e pasta da tarefa precisam existir antes do isolamento");
+  const timeoutMs = opts.probeTimeoutMs ?? 30_000;
   try {
     // keep: a sonda só confirma que o bwrap responde; 30 s tolera máquina carregada, e 5 s dava falso negativo sob carga.
-    execFileSync("bwrap", ["--bind", "/", "/", "--", "true"], { stdio: "ignore", timeout: 30_000 });
+    execFileSync("bwrap", ["--bind", "/", "/", "--", "true"], {
+      stdio: "ignore",
+      timeout: timeoutMs,
+    });
   } catch (err) {
     // keep: a mensagem diz a causa real (ausente, ou sonda lenta), para não culpar a instalação por máquina carregada.
     const code = (err as NodeJS.ErrnoException).code;
@@ -22,7 +31,7 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
       code === "ENOENT"
         ? "bwrap não está no PATH"
         : code === "ETIMEDOUT"
-          ? "a sonda do bwrap estourou 30 s"
+          ? `a sonda do bwrap estourou ${timeoutMs / 1000} s`
           : "a sonda do bwrap falhou";
     throw new Error(
       `bubblewrap (bwrap) é obrigatório para iniciar workers com o estado do orquestrador protegido (${why})`,
