@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { mentionedUiPaths } from "./ui-files.ts";
+import { defaultStateDir } from "./store.ts";
 
 export const MODES = ["report", "direct-pr", "direct-push", "design"] as const;
 type Tracker = "github" | "plane" | "none";
@@ -220,7 +221,7 @@ export function renderBrief(
     "6. Não comente nem publique em PR ou issue, a menos que o pedido diga isso.",
     "7. Ao terminar: se não houver alterações nem commits sem push, devolva sua worktree com `treehouse return <caminho>`. Se houver trabalho não enviado, não devolva e informe o caminho no relatório.",
     "8. O campo result é texto para o ORQUESTRADOR ler e decidir como comunicar ao usuário. Nunca se dirija ao usuário em segunda pessoa dentro de result (ex.: 'você precisa decidir', 'cabe a você'). Pendência que depende de decisão humana vai no campo question com status blocked, não escrita dentro de result de status done.",
-    "9. Não grave nem edite nada em ~/.pi/orchestrator (state.json, ticket.json, planos, report.json). Esse estado é do orquestrador; o relatório sai só por orch_report.",
+    `9. Não grave nem edite nada em ${defaultStateDir()} (state.json, ticket.json, planos, report.json). Esse estado é do orquestrador; o relatório sai só por orch_report.`,
     "10. Ação recusada pelo ticket ou pelo guard é bloqueio definitivo: não repita o mesmo comando sem nova autorização, e relate todas as tentativas recusadas no relatório.",
     "",
     "## Relatório final",

@@ -23,7 +23,7 @@ function briefFor(mode: Mode): string {
 test("brief proíbe gravar diretamente no estado do orquestrador, em todos os modos (#386)", () => {
   for (const mode of MODES) {
     const brief = briefFor(mode);
-    assert.match(brief, /Não grave nem edite nada em ~\/\.pi\/orchestrator/, `modo ${mode}`);
+    assert.match(brief, /Não grave nem edite nada em \S+ \(state\.json/, `modo ${mode}`);
     assert.match(brief, /o relatório sai só por orch_report/, `modo ${mode}`);
   }
 });
@@ -37,5 +37,18 @@ test("brief diz que ação recusada não se repete e que toda tentativa recusada
       `modo ${mode}`,
     );
     assert.match(brief, /relate todas as tentativas recusadas no relatório/, `modo ${mode}`);
+  }
+});
+
+test("brief cita o diretório de estado resolvido, não um caminho fixo (#386)", () => {
+  const previous = process.env.PI_ORCH_STATE_DIR;
+  process.env.PI_ORCH_STATE_DIR = "/srv/orch-state-custom";
+  try {
+    const brief = briefFor("direct-pr");
+    assert.match(brief, /Não grave nem edite nada em \/srv\/orch-state-custom/);
+    assert.doesNotMatch(brief, /~\/\.pi\/orchestrator/);
+  } finally {
+    if (previous === undefined) delete process.env.PI_ORCH_STATE_DIR;
+    else process.env.PI_ORCH_STATE_DIR = previous;
   }
 });
