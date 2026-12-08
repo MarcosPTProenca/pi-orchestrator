@@ -68,7 +68,7 @@ Parallelism improves delivery throughput without authorizing speculative work ou
 
 The factory maintains a single persistent source of truth for plans, tasks, permissions, decisions, and execution outcomes.
 
-## 5. Specialized, reproducible, terminal-first
+## 5. Specialized, reproducible, terminal-first with a local read-only web view
 
 Pi Agent and Herdr are the native execution environment, and GitHub remains the integration platform.
 
@@ -78,11 +78,11 @@ The essential workflow, dependencies, permissions, and quality controls are repr
 
 Personal skills, hooks, and extensions may improve the experience but cannot replace essential product guarantees.
 
-The terminal remains the primary interface for interaction and execution.
+The terminal remains the primary interface for interaction and execution. A local web interface served on `127.0.0.1` may display plans, workers, dependencies, blockers, gates, and decision cards. It only reads the single source of truth; it never owns state and does not replace the terminal.
 
 Optional Herdr integrations and terminal user interfaces may visualize plans, workers, dependencies, blockers, and gates without introducing another source of truth.
 
-The factory does not require a dedicated web frontend, hosted backend, or additional infrastructure to operate.
+The factory does not require a dedicated web frontend, hosted backend, or additional infrastructure to operate. The local web view is optional and runs on the user's machine only.
 
 ## 6. Efficiency and evolution require evidence
 

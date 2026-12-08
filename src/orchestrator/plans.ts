@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { atomicWriteJson, withFileLock } from "../shared/file-lock.ts";
 import { join, resolve } from "node:path";
 import { MAX_AUTO_RELAUNCH } from "../policy/failure.ts";
 import type { DeliveryEvent, DeliveryName } from "./delivery.ts";
@@ -457,10 +458,18 @@ export class PlanStore {
 
   private write(plan: Plan): void {
     mkdirSync(this.dir, { recursive: true });
-    const path = this.file(plan.id);
-    const tmp = `${path}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(plan, null, 2)}\n`);
-    renameSync(tmp, path);
+    atomicWriteJson(this.file(plan.id), plan);
+  }
+
+  private itemOf(plan: Plan, itemId: string): PlanItem {
+    const item = plan.items.find((i) => i.id === itemId);
+    if (!item) throw new Error(`item ${itemId} não existe no plano ${plan.id}`);
+    return item;
+  }
+
+  // keep: read-modify-write de um plano sob lock; sem ele dois workers atualizando itens do mesmo plano perdem uma das escritas.
+  private mutate<T>(planId: string, fn: () => T): T {
+    return withFileLock(this.file(planId), fn);
   }
 
   create(id: string, title: string, rawItems: (string | ItemInput)[], autoMerge = false): Plan {
@@ -497,8 +506,11 @@ export class PlanStore {
       };
     });
     const plan: Plan = { id, title, created_at: at, state: "draft", auto_merge: autoMerge, items };
-    this.write(plan);
-    return plan;
+    return this.mutate(id, () => {
+      if (existsSync(this.file(id))) throw new Error(`plano ${id} já existe`);
+      this.write(plan);
+      return plan;
+    });
   }
 
   show(id: string): Plan {
@@ -541,26 +553,30 @@ export class PlanStore {
     operations?: PlanOperations,
     authorization?: PlanAuthorizationGrant,
   ): Plan {
-    const plan = this.show(planId);
-    plan.state = nextState(plan.state, action);
-    if (action === "approve") {
-      if (autoMerge !== undefined) plan.auto_merge = autoMerge;
-      if (operations !== undefined) applyOperations(plan, operations);
-      if (maxRisk !== undefined) {
-        if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
-        plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      plan.state = nextState(plan.state, action);
+      if (action === "approve") {
+        if (autoMerge !== undefined) plan.auto_merge = autoMerge;
+        if (operations !== undefined) applyOperations(plan, operations);
+        if (maxRisk !== undefined) {
+          if (!(RISK_LEVELS as readonly string[]).includes(maxRisk)) throw new Error(`max_risk inválido: ${maxRisk}`);
+          plan.max_risk = maxRisk as (typeof RISK_LEVELS)[number];
+        }
+        if (authorization !== undefined) applyAuthorization(plan, authorization);
       }
-      if (authorization !== undefined) applyAuthorization(plan, authorization);
-    }
-    this.write(plan);
-    return plan;
+      this.write(plan);
+      return plan;
+    });
   }
   complete(planId: string): Plan {
-    const plan = this.show(planId);
-    if (!isComplete(plan)) return plan;
-    plan.state = "completed";
-    this.write(plan);
-    return plan;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      if (!isComplete(plan)) return plan;
+      plan.state = "completed";
+      this.write(plan);
+      return plan;
+    });
   }
 
   // keep: true só na transição para concluído; varreduras seguintes do mesmo plano devolvem false, então o aviso sai uma vez.
@@ -570,46 +586,50 @@ export class PlanStore {
   }
 
   update(planId: string, itemId: string, fields: { status?: ItemStatus; task_id?: string; pr?: string }): PlanItem {
-    const plan = this.show(planId);
-    const item = plan.items.find((i) => i.id === itemId);
-    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    validateUpdateFields(fields);
-    if (fields.task_id !== undefined) assignItemTaskId(item, fields.task_id);
-    if (fields.status !== undefined) {
-      item.status = fields.status;
-      if (fields.status !== "blocked" && fields.status !== "blocked_by_dependency") clearBlockFields(item);
-    }
-    if (fields.pr !== undefined) item.pr = fields.pr;
-    item.stage = inferStage(item);
-    item.updated_at = this.now();
-    this.write(plan);
-    return item;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const item = this.itemOf(plan, itemId);
+      validateUpdateFields(fields);
+      if (fields.task_id !== undefined) assignItemTaskId(item, fields.task_id);
+      if (fields.status !== undefined) {
+        item.status = fields.status;
+        if (fields.status !== "blocked" && fields.status !== "blocked_by_dependency") clearBlockFields(item);
+      }
+      if (fields.pr !== undefined) item.pr = fields.pr;
+      item.stage = inferStage(item);
+      item.updated_at = this.now();
+      this.write(plan);
+      return item;
+    });
   }
 
   reserve(planId: string, itemId: string): PlanItem {
-    const plan = this.show(planId);
-    const item = plan.items.find((i) => i.id === itemId);
-    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    if (item.status !== "pending" || item.delegate === null)
-      throw new Error(`item ${itemId} não está disponível para reserva`);
-    const attempt = (item.launch_attempt ?? 0) + 1;
-    item.launch_attempt = attempt;
-    item.launch_key = makeLaunchKey(planId, itemId, attempt);
-    item.status = "in_progress";
-    item.stage = "reserved";
-    item.updated_at = this.now();
-    this.write(plan);
-    return item;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const item = this.itemOf(plan, itemId);
+      if (item.status !== "pending" || item.delegate === null)
+        throw new Error(`item ${itemId} não está disponível para reserva`);
+      const attempt = (item.launch_attempt ?? 0) + 1;
+      item.launch_attempt = attempt;
+      item.launch_key = makeLaunchKey(planId, itemId, attempt);
+      item.status = "in_progress";
+      item.stage = "reserved";
+      item.updated_at = this.now();
+      this.write(plan);
+      return item;
+    });
   }
 
   recordDelivery(ev: DeliveryEvent): void {
     for (const planId of this.list()) {
-      const plan = this.show(planId);
-      const changed = plan.items
-        .filter((item) => item.task_id === ev.task_id)
-        .map((item) => this.applyDelivery(item, ev))
-        .some((c) => c);
-      if (changed) this.write(plan);
+      this.mutate(planId, () => {
+        const plan = this.show(planId);
+        const changed = plan.items
+          .filter((item) => item.task_id === ev.task_id)
+          .map((item) => this.applyDelivery(item, ev))
+          .some((c) => c);
+        if (changed) this.write(plan);
+      });
     }
   }
 
@@ -638,24 +658,25 @@ export class PlanStore {
 
   // keep: só item ativo (in_progress ou pr_open) com tarefa associada entra na revisão; o parecer vincula entrega e head (#309).
   requestScope(planId: string, itemId: string, binding?: ScopeBinding): PlanItem {
-    const plan = this.show(planId);
-    const item = plan.items.find((i) => i.id === itemId);
-    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    if ((item.status !== "in_progress" && item.status !== "pr_open") || item.task_id === null)
-      throw new Error(`item ${itemId} não está em execução com tarefa; não há o que revisar`);
-    item.scope = {
-      verdict: "pending",
-      reason: null,
-      requested_at: this.now(),
-      ...(binding ? { task_id: binding.task_id ?? item.task_id } : {}),
-      ...(binding?.artifact !== undefined ? { artifact: binding.artifact } : {}),
-      ...(binding?.head_sha !== undefined ? { head_sha: binding.head_sha } : {}),
-      ...(binding?.docs_fingerprint !== undefined ? { docs_fingerprint: binding.docs_fingerprint } : {}),
-    };
-    item.stage = "verified";
-    item.updated_at = this.now();
-    this.write(plan);
-    return item;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const item = this.itemOf(plan, itemId);
+      if ((item.status !== "in_progress" && item.status !== "pr_open") || item.task_id === null)
+        throw new Error(`item ${itemId} não está em execução com tarefa; não há o que revisar`);
+      item.scope = {
+        verdict: "pending",
+        reason: null,
+        requested_at: this.now(),
+        ...(binding ? { task_id: binding.task_id ?? item.task_id } : {}),
+        ...(binding?.artifact !== undefined ? { artifact: binding.artifact } : {}),
+        ...(binding?.head_sha !== undefined ? { head_sha: binding.head_sha } : {}),
+        ...(binding?.docs_fingerprint !== undefined ? { docs_fingerprint: binding.docs_fingerprint } : {}),
+      };
+      item.stage = "verified";
+      item.updated_at = this.now();
+      this.write(plan);
+      return item;
+    });
   }
 
   planItemsForTask(taskId: string): { plan: string; item: PlanItem }[] {
@@ -682,45 +703,51 @@ export class PlanStore {
   ): { plan: string; item: string }[] {
     const touched: { plan: string; item: string }[] = [];
     for (const { plan, item } of this.planItemsForTask(taskId)) {
-      if (item.scope?.verdict !== "pending") continue;
-      const p = this.show(plan);
-      const target = p.items.find((i) => i.id === item.id);
-      if (!target) continue;
-      target.scope = {
-        ...item.scope,
-        verdict,
-        reason,
-        requested_at: item.scope.requested_at,
-        ...(remediation ? { remediation } : {}),
-      };
-      target.stage = "reviewed";
-      target.updated_at = this.now();
-      this.write(p);
-      touched.push({ plan, item: item.id });
+      const found = this.mutate(plan, () => {
+        const p = this.show(plan);
+        const target = p.items.find((i) => i.id === item.id);
+        // keep: o scope vem do plano lido dentro do lock; usar o snapshot de antes faria um escopo concorrente ser sobrescrito.
+        const pending = target?.scope;
+        if (!target || pending?.verdict !== "pending") return false;
+        target.scope = {
+          ...pending,
+          verdict,
+          reason,
+          requested_at: pending.requested_at,
+          ...(remediation ? { remediation } : {}),
+        };
+        target.stage = "reviewed";
+        target.updated_at = this.now();
+        this.write(p);
+        return true;
+      });
+      if (found) touched.push({ plan, item: item.id });
     }
     return touched;
   }
 
   recordTrackerClose(planId: string, itemId: string, record: ItemTrackerClose): PlanItem {
-    const plan = this.show(planId);
-    const item = plan.items.find((i) => i.id === itemId);
-    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    item.tracker_close = record;
-    item.updated_at = this.now();
-    this.write(plan);
-    return item;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const item = this.itemOf(plan, itemId);
+      item.tracker_close = record;
+      item.updated_at = this.now();
+      this.write(plan);
+      return item;
+    });
   }
 
   recordWorkerCleanup(planId: string, itemId: string, cleanedAt: string | null, note: string | null): PlanItem {
-    const plan = this.show(planId);
-    const item = plan.items.find((i) => i.id === itemId);
-    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    if ((item.worker_cleaned_at ?? null) === cleanedAt && (item.cleanup_note ?? null) === note) return item;
-    item.worker_cleaned_at = cleanedAt;
-    item.cleanup_note = note;
-    item.updated_at = this.now();
-    this.write(plan);
-    return item;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const item = this.itemOf(plan, itemId);
+      if ((item.worker_cleaned_at ?? null) === cleanedAt && (item.cleanup_note ?? null) === note) return item;
+      item.worker_cleaned_at = cleanedAt;
+      item.cleanup_note = note;
+      item.updated_at = this.now();
+      this.write(plan);
+      return item;
+    });
   }
 
   planForTask(taskId: string): Plan | null {
@@ -732,43 +759,46 @@ export class PlanStore {
   }
 
   blocked(planId: string, itemId: string, error: string): PlanItem {
-    const plan = this.show(planId);
-    const item = plan.items.find((i) => i.id === itemId);
-    if (!item) throw new Error(`item ${itemId} não existe no plano ${planId}`);
-    item.status = "blocked";
-    item.stage = "blocked";
-    item.blocked_by = null;
-    item.error = error;
-    item.updated_at = this.now();
-    this.write(plan);
-    return item;
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const item = this.itemOf(plan, itemId);
+      item.status = "blocked";
+      item.stage = "blocked";
+      item.blocked_by = null;
+      item.error = error;
+      item.updated_at = this.now();
+      this.write(plan);
+      return item;
+    });
   }
 
   propagateBlocks(planId: string): { item: string; blocked_by: string | null }[] {
-    const plan = this.show(planId);
-    const byId = new Map(plan.items.map((i) => [i.id, i]));
-    const touched: { item: string; blocked_by: string | null }[] = [];
-    for (const item of plan.items) {
-      if (item.status !== "pending" && item.status !== "blocked_by_dependency") continue;
-      const blocker = findRootBlocker(item, byId);
-      if (blocker && (item.status !== "blocked_by_dependency" || item.blocked_by !== blocker)) {
-        item.status = "blocked_by_dependency";
-        item.stage = "blocked_by_dependency";
-        item.blocked_by = blocker;
-        item.error = `bloqueado por dependência ${blocker}`;
-        item.updated_at = this.now();
-        touched.push({ item: item.id, blocked_by: blocker });
-      } else if (!blocker && item.status === "blocked_by_dependency") {
-        item.status = "pending";
-        item.stage = "pending";
-        item.blocked_by = null;
-        item.error = null;
-        item.updated_at = this.now();
-        touched.push({ item: item.id, blocked_by: null });
+    return this.mutate(planId, () => {
+      const plan = this.show(planId);
+      const byId = new Map(plan.items.map((i) => [i.id, i]));
+      const touched: { item: string; blocked_by: string | null }[] = [];
+      for (const item of plan.items) {
+        if (item.status !== "pending" && item.status !== "blocked_by_dependency") continue;
+        const blocker = findRootBlocker(item, byId);
+        if (blocker && (item.status !== "blocked_by_dependency" || item.blocked_by !== blocker)) {
+          item.status = "blocked_by_dependency";
+          item.stage = "blocked_by_dependency";
+          item.blocked_by = blocker;
+          item.error = `bloqueado por dependência ${blocker}`;
+          item.updated_at = this.now();
+          touched.push({ item: item.id, blocked_by: blocker });
+        } else if (!blocker && item.status === "blocked_by_dependency") {
+          item.status = "pending";
+          item.stage = "pending";
+          item.blocked_by = null;
+          item.error = null;
+          item.updated_at = this.now();
+          touched.push({ item: item.id, blocked_by: null });
+        }
       }
-    }
-    if (touched.length > 0) this.write(plan);
-    return touched;
+      if (touched.length > 0) this.write(plan);
+      return touched;
+    });
   }
 
   markTaskDone(taskId: string): { plan: string; item: string }[] {
@@ -783,22 +813,23 @@ export class PlanStore {
     const touched: { plan: string; item: string }[] = [];
     for (const planId of this.list()) {
       try {
-        const plan = this.show(planId);
-        const hit: { plan: string; item: string }[] = [];
-        for (const item of plan.items) {
-          const matches = item.task_id === taskId && (from === "*" ? item.status !== to : item.status === from);
-          if (matches) {
-            item.status = to;
-            if (to !== "blocked" && to !== "blocked_by_dependency") clearBlockFields(item);
-            item.stage = inferStage(item);
-            item.updated_at = this.now();
-            hit.push({ plan: planId, item: item.id });
+        const hit = this.mutate(planId, () => {
+          const plan = this.show(planId);
+          const found: { plan: string; item: string }[] = [];
+          for (const item of plan.items) {
+            const matches = item.task_id === taskId && (from === "*" ? item.status !== to : item.status === from);
+            if (matches) {
+              item.status = to;
+              if (to !== "blocked" && to !== "blocked_by_dependency") clearBlockFields(item);
+              item.stage = inferStage(item);
+              item.updated_at = this.now();
+              found.push({ plan: planId, item: item.id });
+            }
           }
-        }
-        if (hit.length > 0) {
-          this.write(plan);
-          touched.push(...hit);
-        }
+          if (found.length > 0) this.write(plan);
+          return found;
+        });
+        touched.push(...hit);
       } catch {
         continue;
       }
