@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import type { PrGateway } from "../src/orchestrator/extension.ts";
-import { prSessionFixture, startPrSession } from "./fixtures/pr-session.ts";
+import { noMergeWrites, prSessionFixture, startPrSession } from "./fixtures/pr-session.ts";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -31,6 +31,7 @@ test("CARACTERIZAÇÃO: a checagem de PR respeita o intervalo PR_CHECK_MS entre 
       calls.push(`fetchAt:${pr.number}`);
       return Promise.resolve(open(pr.number));
     },
+    ...noMergeWrites,
   };
   const session = startPrSession(stateDir);
   try {

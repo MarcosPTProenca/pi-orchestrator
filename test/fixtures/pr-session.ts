@@ -100,6 +100,14 @@ export function startPrSession(stateDir: string): {
   };
 }
 
+// keep: escrita de merge não prevista: se um teste de leitura a disparar, falha em vez de tocar o GitHub.
+export const noMergeWrites: Pick<PrGateway, "mergeGithub" | "runMerge"> = {
+  mergeGithub: () => {
+    throw new Error("merge não previsto neste teste");
+  },
+  runMerge: () => Promise.reject(new Error("merge não previsto neste teste")),
+};
+
 // keep: gateway de GitHub fake que registra cada consulta em `calls` ("fetch:N" ou "fetchAt:N") e devolve o estado de `stateOf`.
 export function recordingGateway(calls: string[], stateOf: (number: number) => Promise<PrState>): PrGateway {
   return {
@@ -111,5 +119,6 @@ export function recordingGateway(calls: string[], stateOf: (number: number) => P
       calls.push(`fetchAt:${pr.number}`);
       return stateOf(pr.number);
     },
+    ...noMergeWrites,
   };
 }

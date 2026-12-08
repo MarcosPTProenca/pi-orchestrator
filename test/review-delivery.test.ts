@@ -16,11 +16,11 @@ import {
   decideIntegration,
   IntegrationStore,
   requestIntegration,
-  type CheckRunFact,
   type MergeGithub,
   type PrSnapshot,
 } from "../src/shared/merge-gate.ts";
 import { MergePolicyStore, defaultMergePolicy, type ReviewAssessment } from "../src/shared/merge-policy.ts";
+import { greenPr, recordingMergeGithub } from "./fixtures/merge-gate-fakes.ts";
 
 const ASSESS: ReviewAssessment = {
   level: "L0",
@@ -132,46 +132,15 @@ test("novo head reabre o review; veredito antigo não vale no novo head", () => 
   assert.equal(fix.apply(T_A, { type: "head", head_sha: HEAD }).action.kind, "request_review");
 });
 
-const ciRun = (): CheckRunFact => ({
-  name: "test",
-  app_slug: "github-actions",
-  head_sha: HEAD,
-  status: "COMPLETED",
-  conclusion: "SUCCESS",
-});
-
-const pr = (): PrSnapshot => ({
-  repo: REPO,
-  number: 200,
-  state: "OPEN",
-  is_draft: false,
-  head_ref: "feat/x",
-  head_sha: HEAD,
-  base_ref: "master",
-  mergeable: "MERGEABLE",
-  merge_state_status: "CLEAN",
-  auto_merge_enabled: false,
-  linked_issue: 118,
-  changed_files: 1,
-  files: [{ path: "src/worker/fixture.ts", kind: "modified", additions: 3, deletions: 1 }],
-  check_runs: [ciRun()],
-});
+const pr = (): PrSnapshot =>
+  greenPr(REPO, 200, HEAD, {
+    linked_issue: 118,
+    files: [{ path: "src/worker/fixture.ts", kind: "modified", additions: 3, deletions: 1 }],
+  });
 
 function githubFake(snap: PrSnapshot | null = pr()) {
   const merges: string[][] = [];
-  const github: MergeGithub = {
-    snapshot: () =>
-      Promise.resolve({
-        pr: snap,
-        repo: { allow_auto_merge: true, default_branch: "master" },
-        protection: { status: "protected", required_contexts: ["test"] },
-      }),
-    merge: (args) => {
-      merges.push(args);
-      return Promise.resolve("ok");
-    },
-  };
-  return { github, merges };
+  return { github: recordingMergeGithub(snap, merges), merges };
 }
 
 const request = (
