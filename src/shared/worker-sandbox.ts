@@ -13,9 +13,20 @@ export function workerSandboxArgs(stateDir: string, taskDir: string, command: st
   if (!existsSync(state) || !existsSync(task))
     throw new Error("estado e pasta da tarefa precisam existir antes do isolamento");
   try {
-    execFileSync("bwrap", ["--bind", "/", "/", "--", "true"], { stdio: "ignore", timeout: 5_000 });
-  } catch {
-    throw new Error("bubblewrap (bwrap) é obrigatório para iniciar workers com o estado do orquestrador protegido");
+    // keep: a sonda só confirma que o bwrap responde; 30 s tolera máquina carregada, e 5 s dava falso negativo sob carga.
+    execFileSync("bwrap", ["--bind", "/", "/", "--", "true"], { stdio: "ignore", timeout: 30_000 });
+  } catch (err) {
+    // keep: a mensagem diz a causa real (ausente, ou sonda lenta), para não culpar a instalação por máquina carregada.
+    const code = (err as NodeJS.ErrnoException).code;
+    const why =
+      code === "ENOENT"
+        ? "bwrap não está no PATH"
+        : (err as { killed?: boolean }).killed
+          ? "a sonda do bwrap estourou 30 s"
+          : "a sonda do bwrap falhou";
+    throw new Error(
+      `bubblewrap (bwrap) é obrigatório para iniciar workers com o estado do orquestrador protegido (${why})`,
+    );
   }
 
   const ticket = resolve(task, "ticket.json");
