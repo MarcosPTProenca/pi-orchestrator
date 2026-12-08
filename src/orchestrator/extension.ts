@@ -155,8 +155,16 @@ function readFailedCheckLog(runId: number | undefined, cwd: string, remote: stri
   });
 }
 
-export default function orchestratorExtension(pi: ExtensionAPI): void {
-  new ExtensionRuntime(pi).wire();
+// keep: gateway de GitHub injetável; o padrão delega às funções atuais, então o comportamento não muda.
+export interface PrGateway {
+  fetchPrState: typeof fetchPrState;
+  fetchPrStateAt: typeof fetchPrStateAt;
+}
+
+export const defaultPrGateway: PrGateway = { fetchPrState, fetchPrStateAt };
+
+export default function orchestratorExtension(pi: ExtensionAPI, opts: { github?: PrGateway } = {}): void {
+  new ExtensionRuntime(pi, opts.github ?? defaultPrGateway).wire();
 }
 
 type OpenPrParams = [
@@ -355,7 +363,7 @@ class ExtensionRuntime {
   private async checkVerificationPr(task: TaskRecord, url: string): Promise<{ ok: boolean; line: string }> {
     const pr = prFromUrl(url);
     if (!pr) return { ok: false, line: `${url} não é PR` };
-    const state = await fetchPrStateAt(task.project_path, pr);
+    const state = await this.github.fetchPrStateAt(task.project_path, pr);
     return { ok: state.state === "MERGED" || verifyPr(state).length === 0, line: verificationLine(state) };
   }
   private checkVerificationBranch(
@@ -602,7 +610,7 @@ class ExtensionRuntime {
   }
   async checkPr(t: TaskRecord, source: string, pr: { owner: string; name: string; number: number }): Promise<void> {
     const remote = originUrl(t.project_path);
-    const s = await fetchPrState(remote, pr.number, pr.owner, pr.name, t.project_path);
+    const s = await this.github.fetchPrState(remote, pr.number, pr.owner, pr.name, t.project_path);
     const verdict = prVerdict(s);
     if (verdict === "merged") return this.handleMergedPr(t, source, pr, s);
     await this.handleOpenPr(t, source, pr, remote, s, verdict);
@@ -781,7 +789,10 @@ class ExtensionRuntime {
   }
   private orchUsage: ReturnType<typeof orchestratorUsage> | null = null;
 
-  constructor(pi: ExtensionAPI) {
+  constructor(
+    pi: ExtensionAPI,
+    private readonly github: PrGateway,
+  ) {
     this.pi = pi;
   }
 
