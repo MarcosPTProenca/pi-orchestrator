@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# keep: pi falso para caracterização; `pi --list-models` devolve só kiro/auto, para o teste não depender do pi instalado.
+set -euo pipefail
+case "$*" in
+  "--list-models") printf 'provider model\nkiro auto\n' ;;
+  *) echo "pi falso: comando não previsto: $*" >&2; exit 2 ;;
+esac
