@@ -1,3 +1,7 @@
+import type { PrGateway } from "../../src/orchestrator/extension.ts";
+import type { PrState } from "../../src/shared/prs.ts";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,4 +50,75 @@ export function prSessionFixture(prNumber = 200): { root: string; stateDir: stri
     s.tasks[task.task_id] = task;
   });
   return { root, stateDir, project };
+}
+
+type Handler = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
+// keep: ferramenta capturada no registerTool do pi simulado; execute recebe os parâmetros brutos da chamada.
+export interface CapturedTool {
+  name: string;
+  execute: (id: string, raw: Record<string, unknown>) => unknown;
+}
+
+// keep: sessão de extensão simulada: captura os handlers de evento e restaura o ambiente ao encerrar.
+export function startPrSession(stateDir: string): {
+  pi: ExtensionAPI;
+  startSession: (cwd: string) => Promise<void>;
+  endSession: () => Promise<void>;
+  restore: () => void;
+  tools: () => Map<string, CapturedTool>;
+} {
+  const envBefore = { PI_ORCH_STATE_DIR: process.env.PI_ORCH_STATE_DIR, PATH: process.env.PATH };
+  process.env.PI_ORCH_STATE_DIR = stateDir;
+  process.env.PATH = `${resolve("test/fixtures/fake-gh")}:${process.env.PATH ?? ""}`;
+  const handlers = new Map<string, Handler[]>();
+  const registered = new Map<string, CapturedTool>();
+  const pi = new Proxy({} as ExtensionAPI, {
+    get: (_t, prop) => {
+      if (prop === "on") return (e: string, h: Handler) => handlers.set(e, [...(handlers.get(e) ?? []), h]);
+      if (prop === "registerTool")
+        return (t: { name: string; execute: (id: string, raw: Record<string, unknown>) => unknown }) =>
+          registered.set(t.name, t);
+      return () => undefined;
+    },
+  });
+  return {
+    tools: () => registered,
+    pi,
+    startSession: async (cwd: string) => {
+      for (const h of handlers.get("session_start") ?? [])
+        await h({}, { cwd, sessionManager: { getEntries: () => [] } });
+    },
+    endSession: async () => {
+      for (const h of handlers.get("session_shutdown") ?? []) await h({}, {});
+    },
+    restore: () => {
+      for (const [k, v] of Object.entries(envBefore)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    },
+  };
+}
+
+// keep: escrita de merge não prevista: se um teste de leitura a disparar, falha em vez de tocar o GitHub.
+export const noMergeWrites: Pick<PrGateway, "mergeGithub" | "runMerge"> = {
+  mergeGithub: () => {
+    throw new Error("merge não previsto neste teste");
+  },
+  runMerge: () => Promise.reject(new Error("merge não previsto neste teste")),
+};
+
+// keep: gateway de GitHub fake que registra cada consulta em `calls` ("fetch:N" ou "fetchAt:N") e devolve o estado de `stateOf`.
+export function recordingGateway(calls: string[], stateOf: (number: number) => Promise<PrState>): PrGateway {
+  return {
+    fetchPrState: (_remote, number) => {
+      calls.push(`fetch:${number}`);
+      return stateOf(number);
+    },
+    fetchPrStateAt: (_projectPath, pr) => {
+      calls.push(`fetchAt:${pr.number}`);
+      return stateOf(pr.number);
+    },
+    ...noMergeWrites,
+  };
 }
