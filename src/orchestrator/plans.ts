@@ -371,6 +371,10 @@ function validateOperations(plan: Plan, operations: PlanOperations): void {
       operations.integration_platforms.some((platform) => !["github_pr", "direct_push"].includes(platform)))
   )
     throw new Error("operations.integration_platforms inválida");
+  // keep: #375, lista vazia cobria zero itens em delegateAuthority e zerava a autorização aprovada; a recusa acontece na aprovação, não na delegação.
+  // shortcut: lista vazia é recusada em vez de significar "todos"; omitir items cobre todos os itens aprovados.
+  if (operations.items !== undefined && operations.items.length === 0)
+    throw new Error("operations.items vazio: omita o campo para cobrir os itens aprovados, ou liste os ids");
   if (operations.items !== undefined && !operations.items.every((item) => typeof item === "string"))
     throw new Error("operations.items precisa ser lista de ids de item");
   const known = new Set(plan.items.map((item) => item.id));
