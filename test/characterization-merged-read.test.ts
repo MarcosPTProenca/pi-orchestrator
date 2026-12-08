@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import orchestratorExtension, { type PrGateway } from "../src/orchestrator/extension.ts";
 import { PlanStore } from "../src/orchestrator/plans.ts";
-import { prSessionFixture, startPrSession } from "./fixtures/pr-session.ts";
+import { noMergeWrites, prSessionFixture, startPrSession } from "./fixtures/pr-session.ts";
 import { Store } from "../src/shared/store.ts";
 
 // keep: caracterização do 504 (isPrMerged) numa tarefa sem aba; sem tab_id, checkWatchedPrs não consulta a PR e só o reconcile lê.
@@ -39,6 +39,7 @@ test("CARACTERIZAÇÃO: reconcile de plano sem aba consulta a PR pelo gateway (i
       calls.push(`fetchAt:${pr.number}`);
       return Promise.resolve(state(pr.number, "MERGED"));
     },
+    ...noMergeWrites,
   };
 
   const session = startPrSession(stateDir);
