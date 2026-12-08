@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import orchestratorExtension, { type PrGateway } from "../src/orchestrator/extension.ts";
-import { prSessionFixture, startPrSession } from "./fixtures/pr-session.ts";
+import { prSessionFixture, recordingGateway, startPrSession } from "./fixtures/pr-session.ts";
 
 // keep: RED do gateway de GitHub: com um gateway injetado, a consulta de PR deve usar o gateway e não o gh do PATH.
 test("gateway injetado substitui o gh na consulta de PR da sessão", async () => {
@@ -18,16 +18,7 @@ test("gateway injetado substitui o gh na consulta de PR da sessão", async () =>
       headRefOid: "a".repeat(40),
       checks: [],
     });
-  const gateway: PrGateway = {
-    fetchPrState: (_remote, number) => {
-      calls.push(`fetch:${number}`);
-      return stateOf(number);
-    },
-    fetchPrStateAt: (_projectPath, pr) => {
-      calls.push(`fetchAt:${pr.number}`);
-      return stateOf(pr.number);
-    },
-  };
+  const gateway: PrGateway = recordingGateway(calls, stateOf);
 
   // keep: herdr falso mantém a aba viva; sem ele forgetDeadTabs zera o tab_id e a PR nunca é consultada.
   const session = startPrSession(stateDir);
