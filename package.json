@@ -34,7 +34,8 @@
   "dependencies": {
     "@earendil-works/chord": "1.7.0",
     "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-durable": "1.7.0"
+    "@earendil-works/pi-durable": "1.7.0",
+    "tsx": "4.23.15"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",
@@ -44,7 +45,6 @@
     "jscpd": "5.4.3",
     "knip": "6.47.0",
     "prettier": "3.10.1",
-    "tsx": "4.23.15",
     "typescript": "5.9.3",
     "typescript-eslint": "8.73.0"
   }

@@ -1,33 +1,17 @@
+import { connect } from "node:net";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connect } from "node:net";
 import { HeadlessShim } from "../src/worker/headless-shim.ts";
+import { sendToShim } from "./fixtures/shim-client.ts";
 
 // keep: RED da sobrevivência (passo 3 da F1): o shim mantém o pi vivo quando o cliente (orquestrador) cai, e um novo cliente reconecta no mesmo socket.
 // keep: o pi real roda aqui (sem bwrap); o teste mede o protocolo e o ciclo de vida, não o isolamento.
 // keep: a resposta do pi tem success; o tipo mínimo basta para a asserção sem any.
 function parseResponse(line: string): { success: boolean } {
   return JSON.parse(line) as { success: boolean };
-}
-
-function clientSend(sock: string, record: object): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const c = connect(sock);
-    let buf = "";
-    c.on("connect", () => c.write(JSON.stringify(record) + "\n"));
-    c.on("data", (d) => {
-      buf += d.toString("utf8");
-      const i = buf.indexOf("\n");
-      if (i >= 0) {
-        c.end();
-        resolve(buf.slice(0, i));
-      }
-    });
-    c.on("error", reject);
-  });
 }
 
 test("o pi sobrevive à queda do cliente e responde a um cliente novo no mesmo socket", async () => {
@@ -37,13 +21,13 @@ test("o pi sobrevive à queda do cliente e responde a um cliente novo no mesmo s
   try {
     await shim.start();
     // keep: primeiro cliente pede estado e some (simula queda do orquestrador).
-    const first = parseResponse(await clientSend(sock, { id: "a", type: "get_state" }));
+    const first = parseResponse(await sendToShim(sock, { id: "a", type: "get_state" }));
     assert.equal(first.success, true);
     // keep: o pi continua vivo mesmo sem cliente.
     await new Promise((r) => setTimeout(r, 1500));
     assert.equal(shim.piAlive(), true, "o pi não pode morrer com a queda do cliente");
     // keep: segundo cliente reconecta e o pi ainda responde.
-    const second = parseResponse(await clientSend(sock, { id: "b", type: "get_state" }));
+    const second = parseResponse(await sendToShim(sock, { id: "b", type: "get_state" }));
     assert.equal(second.success, true, "reconexão no mesmo socket deve funcionar");
   } finally {
     await shim.stop();
@@ -63,7 +47,7 @@ test("linha não JSON enviada ao socket não derruba o shim", async () => {
       c.on("connect", () => c.end("isto não é json\n", () => resolve()));
       c.on("error", reject);
     });
-    const ok = parseResponse(await clientSend(sock, { id: "c", type: "get_state" }));
+    const ok = parseResponse(await sendToShim(sock, { id: "c", type: "get_state" }));
     assert.equal(ok.success, true, "o shim segue respondendo depois de uma linha inválida");
   } finally {
     await shim.stop();

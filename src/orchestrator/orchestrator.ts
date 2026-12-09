@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { headlessEnvArgs } from "./worker-env.ts";
 import { toExecutionTicket, validationFromScripts, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
   checkIssueDelegation,
@@ -286,15 +287,29 @@ interface LaunchParts {
 
 // keep: a lista de argumentos do pi é a mesma para o Herdr e para o headless; só o embrulho de isolamento muda.
 // keep: comando do worker headless: o bwrap embrulha o runner do shim; o pi nasce dentro do sandbox.
-function headlessLaunchCommand(p: {
+export function headlessLaunchCommand(p: {
   taskId: string;
   taskDir: string;
   worktree: string;
   piArgs: string[];
   stateDir: string;
+  toolPolicy: string;
 }): string[] {
   const socket = join(p.taskDir, "worker.sock");
-  return workerSandboxArgs(p.stateDir, p.taskDir, ["node", headlessRunnerPath(), socket, "pi", ...p.piArgs]);
+  // keep: o worker headless leva a identidade da tarefa no ambiente, como o caminho Herdr; sem ela a extensão não grava ack.
+  const env = headlessEnvArgs({ taskId: p.taskId, taskDir: p.taskDir, stateDir: p.stateDir, toolPolicy: p.toolPolicy });
+  // keep: o runner é TypeScript; o node puro não carrega .ts (ERR_UNKNOWN_FILE_EXTENSION), então o tsx fixado no projeto entra como loader.
+  return workerSandboxArgs(p.stateDir, p.taskDir, [
+    "env",
+    ...env,
+    "node",
+    "--import",
+    "tsx",
+    headlessRunnerPath(),
+    socket,
+    "pi",
+    ...p.piArgs,
+  ]);
 }
 
 // keep: o runner fica no mesmo pacote; resolve pelo módulo atual, como o worker-ext.
@@ -757,6 +772,7 @@ export class Orchestrator {
             taskId,
             taskDir,
             worktree,
+            toolPolicy,
             piArgs: piLaunchArgs({
               taskId,
               taskDir,
