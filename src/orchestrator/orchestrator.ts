@@ -26,7 +26,8 @@ import {
   TICKET_FILE,
 } from "../shared/plan.ts";
 import { workerSandboxArgs } from "../shared/worker-sandbox.ts";
-import { HerdrWorkerBackend, type WorkerHandle } from "./worker-backend.ts";
+import { HerdrWorkerBackend } from "./worker-backend.ts";
+import type { WorkerHandle } from "../shared/always-on-contracts.ts";
 import { latestAsk } from "../shared/ask.ts";
 import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
 import { launchActionId, sendActionId, stableEventId, type OutboxEntry, type OutboxStatus } from "../shared/outbox.ts";
@@ -321,10 +322,10 @@ export class Orchestrator {
   private handleOf(t: TaskRecord): WorkerHandle {
     return {
       backend: "herdr",
-      pane_id: t.pane_id,
-      tab_id: t.tab_id,
-      terminal_id: t.terminal_id,
-      workspace_id: t.workspace_id,
+      task_id: t.task_id,
+      pid: null,
+      proc_start_ticks: null,
+      pane: { pane_id: t.pane_id, tab_id: t.tab_id, terminal_id: t.terminal_id },
     };
   }
 

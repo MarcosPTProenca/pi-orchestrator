@@ -43,6 +43,8 @@ export function workerSandboxArgs(
   mkdirSync(reviews, { recursive: true });
   return [
     "bwrap",
+    // keep: o bwrap morre com o orquestrador; sem isso um worker órfão continua rodando após reinício.
+    "--die-with-parent",
     "--bind",
     "/",
     "/",

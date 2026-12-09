@@ -1,18 +1,14 @@
 import type { HerdrPort } from "../shared/herdr.ts";
+import type { WorkerHandle } from "../shared/always-on-contracts.ts";
 
-export interface WorkerHandle {
-  backend: "herdr";
-  pane_id: string;
-  tab_id: string;
-  terminal_id: string;
-  workspace_id: string;
-}
+export type { WorkerHandle };
 
 export interface OpenWorkerInput {
   cwd: string;
   label: string;
   projected: boolean;
   workspaceId: string;
+  taskId: string;
 }
 
 // keep: porta do worker. HerdrWorkerBackend preserva o comportamento atual; o headless entra em fatia própria.
@@ -28,14 +24,15 @@ export class HerdrWorkerBackend {
     });
     return {
       backend: "herdr",
-      pane_id: tab.pane_id,
-      tab_id: tab.tab_id,
-      terminal_id: tab.terminal_id,
-      workspace_id: input.workspaceId,
+      task_id: input.taskId,
+      pid: null,
+      proc_start_ticks: null,
+      pane: { pane_id: tab.pane_id, tab_id: tab.tab_id, terminal_id: tab.terminal_id },
     };
   }
 
   send(handle: WorkerHandle, text: string): Promise<void> {
-    return this.herdr.prompt(handle.pane_id, text);
+    if (!handle.pane) throw new Error("handle herdr sem pane");
+    return this.herdr.prompt(handle.pane.pane_id, text);
   }
 }

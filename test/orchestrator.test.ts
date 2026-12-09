@@ -83,7 +83,7 @@ test("delegate cria workspace do projeto, tab da tarefa e inicia o worker na tab
   assert.equal(t.tab_id.startsWith(`${t.workspace_id}:`), true);
   const run = h.herdr.opsOf("runInPane")[0].args as { paneId: string; command: string };
   assert.equal(run.paneId, t.pane_id);
-  assert.match(run.command, /^bwrap --bind \/ \/ /);
+  assert.match(run.command, /^bwrap --die-with-parent --bind \/ \/ /);
   assert.match(run.command, /-- pi -e \/fake\/worker-ext\.ts -e \S*pr-review\/hook\.ts /);
   assert.match(run.command, /chame orch_report\.'?$/);
   assert.match(readFileSync(t.brief_path, "utf8"), /## O que fazer/);

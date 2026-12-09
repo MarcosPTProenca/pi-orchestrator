@@ -27,11 +27,13 @@ export interface MediaAttachment {
   readonly role: "chat" | "before" | "after";
 }
 
+// keep: handle único do worker. headless guarda pid e proc_start_ticks para reconhecer o processo após reinício; herdr guarda o pane.
 export interface WorkerHandle {
   readonly backend: "headless" | "herdr";
   readonly task_id: string;
   readonly pid: number | null;
   readonly proc_start_ticks: string | null;
+  readonly pane: { readonly pane_id: string; readonly tab_id: string; readonly terminal_id: string } | null;
 }
 
 export type DaemonEvent =

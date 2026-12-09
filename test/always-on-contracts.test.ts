@@ -36,7 +36,7 @@ test("contratos da F0 têm a forma usada pelo daemon (Wake, MediaAttachment, Wor
     created_at: "2026-12-08T00:00:00Z",
   };
   const media: MediaAttachment = { sha256: "a".repeat(64), mime: "image/png", bytes: 10, role: "before" };
-  const handle: WorkerHandle = { backend: "headless", task_id: "t", pid: 1, proc_start_ticks: "123" };
+  const handle: WorkerHandle = { backend: "headless", task_id: "t", pid: 1, proc_start_ticks: "123", pane: null };
   const events: DaemonEvent[] = [
     { type: "wake", wake },
     { type: "worker", handle },
