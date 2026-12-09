@@ -7,6 +7,15 @@ export interface HeadlessShimOptions {
   piArgs: string[];
 }
 
+function parseRecord(line: string): { id?: unknown; type?: unknown } | null {
+  try {
+    const v: unknown = JSON.parse(line);
+    return typeof v === "object" && v !== null ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 // keep: o shim é o dono do pi: mantém o stdin do pi aberto enquanto o socket existe, para o pi não sair com a queda do cliente.
 // keep: o pi responde a comandos JSONL; o shim devolve cada resposta ao cliente que enviou o comando, pelo id.
 export class HeadlessShim {
@@ -40,8 +49,10 @@ export class HeadlessShim {
         const line = cbuf.slice(0, i).replace(/\r$/, "");
         cbuf = cbuf.slice(i + 1);
         if (!line) continue;
-        const cmd = JSON.parse(line) as { id?: string };
-        if (cmd.id) this.clients.set(cmd.id, client);
+        // keep: linha inválida de um cliente é descartada; um JSON.parse sem guarda derrubaria o shim e o pi com ele.
+        const cmd = parseRecord(line);
+        if (!cmd) continue;
+        if (typeof cmd.id === "string") this.clients.set(cmd.id, client);
         this.pi?.stdin.write(`${line}\n`);
       }
     });
@@ -55,8 +66,9 @@ export class HeadlessShim {
       const line = this.buf.slice(0, i).replace(/\r$/, "");
       this.buf = this.buf.slice(i + 1);
       if (!line) continue;
-      const rec = JSON.parse(line) as { id?: string; type?: string };
-      if (rec.type === "response" && rec.id) {
+      // keep: saída do pi que não é JSON (log solto) não pode derrubar o shim.
+      const rec = parseRecord(line);
+      if (rec?.type === "response" && typeof rec.id === "string") {
         const client = this.clients.get(rec.id);
         this.clients.delete(rec.id);
         client?.write(`${line}\n`);

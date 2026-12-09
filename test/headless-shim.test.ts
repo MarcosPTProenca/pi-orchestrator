@@ -50,3 +50,23 @@ test("o pi sobrevive à queda do cliente e responde a um cliente novo no mesmo s
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// keep: uma linha inválida de um cliente não pode derrubar o processo do shim (o worker morreria com ele).
+test("linha não JSON enviada ao socket não derruba o shim", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shim-bad-"));
+  const sock = join(dir, "worker.sock");
+  const shim = new HeadlessShim({ socketPath: sock, piArgs: ["--mode", "rpc", "--no-session"] });
+  try {
+    await shim.start();
+    await new Promise<void>((resolve, reject) => {
+      const c = connect(sock);
+      c.on("connect", () => c.end("isto não é json\n", () => resolve()));
+      c.on("error", reject);
+    });
+    const ok = parseResponse(await clientSend(sock, { id: "c", type: "get_state" }));
+    assert.equal(ok.success, true, "o shim segue respondendo depois de uma linha inválida");
+  } finally {
+    await shim.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
