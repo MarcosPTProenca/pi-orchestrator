@@ -43,10 +43,16 @@ function samePr(left: { owner: string; name: string; number: number }, url: stri
   return parsed !== null && parsed.owner === left.owner && parsed.name === left.name && parsed.number === left.number;
 }
 
+// keep: tarefa headless não tem aba por definição; a aba só conta como sinal para tarefa Herdr.
+function isLive(t: TaskRecord): boolean {
+  return t.backend === "headless" ? true : t.tab_id !== "";
+}
+
 function pickLatestPrTask(tasks: TaskRecord[], pr: { owner: string; name: string; number: number }): TaskRecord | null {
   const matches = tasks.filter((t) => samePr(pr, prUrlOf(t)));
   matches.sort((a, b) => {
-    const tabDiff = Number(b.tab_id !== "") - Number(a.tab_id !== "");
+    // keep: aba viva só desempata tarefa Herdr; headless nunca tem aba, então não perde por isso. Herdr sem aba está fechada e perde para uma com aba.
+    const tabDiff = Number(isLive(b)) - Number(isLive(a));
     return tabDiff !== 0 ? tabDiff : String(b.updated_at).localeCompare(String(a.updated_at));
   });
   return matches[0] ?? null;

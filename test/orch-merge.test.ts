@@ -154,3 +154,17 @@ test("orch_merge por pr_url prefere tarefa com tab aberta e updated_at mais rece
   assert.equal(out.task_id, "t-live-new");
   assert.deepEqual(mergedCallbacks, [{ taskId: "t-live-new", closeWorker: true }]);
 });
+
+test("orch_merge por pr_url escolhe a tarefa headless mais recente, mesmo sem aba", async () => {
+  const herdrOld = taskFixture({ task_id: "t-old", tab_id: "w1", updated_at: "2026-12-01T00:00:00.000Z" });
+  const headlessNew = taskFixture({
+    task_id: "t-new",
+    tab_id: "",
+    updated_at: "2026-12-09T00:00:00.000Z",
+    backend: "headless",
+  });
+  const { deps, mergedCallbacks } = makeDeps(stateFixture(), [herdrOld, headlessNew]);
+  const out = await mergePr(deps, { pr_url: "https://github.com/acme/app/pull/88" });
+  assert.equal(out.task_id, "t-new", "atualização mais recente decide; tarefa headless não perde por não ter aba");
+  assert.deepEqual(mergedCallbacks, [{ taskId: "t-new", closeWorker: true }]);
+});

@@ -116,14 +116,14 @@ export async function runIdlePass<TLive>(opts: {
   onLive: (live: TLive) => void;
   steps: (() => Promise<void>)[];
 }): Promise<void> {
-  let live: TLive;
+  // keep: a falha do Herdr é reportada, mas não cancela os passos que não leem superfície (PR, planos); só onLive, que precisa das abas, fica de fora.
+  let live: TLive | undefined;
   try {
     live = await opts.readLive();
   } catch {
     opts.onHerdrFailure();
-    return;
   }
-  opts.onLive(live);
+  if (live !== undefined) opts.onLive(live);
   for (const step of opts.steps) await step().catch(() => undefined);
 }
 const IDLE_CHECK_MS = envPositive(process.env.PI_ORCH_IDLE_MS, 60_000);
@@ -207,6 +207,8 @@ export class FactoryCore {
   }
   private readonly queue: { fix?: FixQueue<DelegateInput> } = {};
   // keep: backend do worker lido do ambiente uma vez; herdr é o padrão da F1.
+  // keep: um cliente Herdr por núcleo; checkIdle e o orquestrador usam o mesmo, e um teste pode trocá-lo.
+  private readonly herdr: HerdrCli;
   private readonly workerBackendName: "herdr" | "headless";
   private readonly headlessBackend: WorkerBackend | undefined = undefined;
   private readonly orch: Orchestrator;
@@ -720,7 +722,7 @@ export class FactoryCore {
 
   async checkIdle(): Promise<void> {
     if (this.dryRun) return;
-    const herdr = new HerdrCli();
+    const herdr = this.herdr;
     let running: TaskRecord[] = [];
     await runIdlePass({
       readLive: async () => ({ tabIds: await herdr.tabIds(), panes: await herdr.panes() }),
@@ -748,8 +750,9 @@ export class FactoryCore {
   constructor(
     sink: EventSink,
     private readonly github: PrGateway,
-    workers: { backend?: "herdr" | "headless"; headless?: WorkerBackend } = {},
+    workers: { backend?: "herdr" | "headless"; headless?: WorkerBackend; herdr?: HerdrCli } = {},
   ) {
+    this.herdr = workers.herdr ?? new HerdrCli();
     this.eventSink = this.lifecycle.guardSink(sink);
     this.workerBackendName = workers.backend ?? "herdr";
     this.orch = new Orchestrator({
@@ -758,7 +761,7 @@ export class FactoryCore {
       scopeHasLiveOwner: (key) => hasLiveOwner(scopeOwnerDir(this.stateDir, key)),
       releaseWorktree: (t) => releaseLease(treehouseOps, t.project_path, t.task_id).message,
       inspectWorktree: (t) => inspectLease(treehouseOps, t.project_path, t.task_id),
-      herdr: new HerdrCli(),
+      herdr: this.herdr,
       presentationSpaces: process.env.PI_ORCH_PRESENTATION_SPACES === "1",
       store: this.store,
       tasksDir: join(this.stateDir, "tasks"),
@@ -859,6 +862,7 @@ export class FactoryCore {
   toolContext(): OrchestratorToolContext {
     return {
       orch: this.orch,
+      herdr: this.herdr,
       planStore: this.planStore,
       eventSink: this.eventSink,
       dryRun: this.dryRun,

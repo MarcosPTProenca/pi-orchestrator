@@ -36,6 +36,8 @@ import { MAX_AUTO_RELAUNCH } from "../policy/failure.ts";
 
 export interface OrchestratorToolContext {
   orch: Orchestrator;
+  // keep: cliente Herdr do núcleo, usado para ler abas em idle; ausente em teste sem Herdr.
+  herdr?: HerdrCli;
   planStore: PlanStore;
   eventSink: EventSink;
   dryRun: boolean;
@@ -297,7 +299,7 @@ function toolOrchStatus(ctx: OrchestratorToolContext) {
       },
     ) {
       if (params.idle === true) {
-        const herdr = new HerdrCli();
+        const herdr = ctx.herdr ?? new HerdrCli();
         const live = { tabIds: await herdr.tabIds(), panes: await herdr.panes() };
         return asText(
           idleReport(orch.owned(), live, {
