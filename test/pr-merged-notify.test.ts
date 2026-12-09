@@ -41,3 +41,10 @@ test("closeMerged fecha a aba da PR mergeada antes de limpar tab_id", async () =
   assert.equal(outcome.closed, true);
   assert.equal(h.herdr.opsOf("closeTab").at(-1)?.args, t.tab_id);
 });
+
+test("fechar tarefa ativa não encerra o acompanhamento da PR (pr_watch_done só em tarefa terminal)", async () => {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  await h.orch.closeOutcome(t.task_id);
+  assert.notEqual(h.orch.get(t.task_id).pr_watch_done, true, "tarefa ativa fechada segue sem encerramento");
+});
