@@ -88,6 +88,7 @@ test("tarefa starting órfã antiga (sem pane e fora da janela de boot) continua
 
 test("checkIdle isola falha em reconciliação/PRs para não acusar falso erro do Herdr", async () => {
   let herdrErrors = 0;
+  let ranAfterHerdr = false;
   let ranPlans = false;
   await runIdlePass({
     readLive: () => Promise.resolve({ tabIds: new Set(["t1"]), panes: [] }),
@@ -114,11 +115,14 @@ test("checkIdle isola falha em reconciliação/PRs para não acusar falso erro d
     onLive: () => {
       assert.fail("não deveria processar live");
     },
+    // keep: contrato novo do passo 4: sem Herdr, PR e planos continuam; só a leitura de abas (onLive) fica de fora.
     steps: [
       () => {
-        assert.fail("não deveria rodar steps após erro real do Herdr");
+        ranAfterHerdr = true;
+        return Promise.resolve();
       },
     ],
   });
   assert.equal(herdrErrors, 1);
+  assert.equal(ranAfterHerdr, true, "PR e planos não param por falta de Herdr");
 });

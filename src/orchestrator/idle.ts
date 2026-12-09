@@ -71,12 +71,25 @@ function idleReasonFor(t: TaskRecord, pane: PaneInfo | null): string | undefined
 
 const STALE_SURFACE_REASON = "tab ou pane não confere mais com a tarefa no Herdr";
 
+// keep: sem pane para checar agente, a PR ociosa segue o mesmo critério de tempo desde a última atualização.
+function prIdleReasonHeadless(t: TaskRecord, opts?: IdleOptions): string | null {
+  if (opts?.prIdleAfterMs === undefined)
+    return "aguarda merge da PR; o orquestrador fecha o worker quando ela for mergeada";
+  const updated = Date.parse(t.updated_at);
+  const now = opts.now ?? Date.now();
+  if (Number.isFinite(updated) && now - updated >= opts.prIdleAfterMs) return null;
+  return "aguarda merge da PR; o orquestrador fecha o worker quando ela for mergeada";
+}
+
 export function whyNotIdle(t: TaskRecord, live: LiveSurfaces, opts?: IdleOptions): string | null {
   if (t.status === "blocked") return "aguarda decisão";
   if (isActive(t.status)) return `ainda em andamento (${t.status})`;
   if (t.status === "planned") return "ainda não iniciada";
   if (t.status === "cancelled") return "cancelada (a tab já foi fechada pelo cancelamento)";
   if (!t.notified) return "resultado ainda não entregue ao usuário";
+  // keep: worker headless não tem aba no Herdr; a avaliação de PR aberta não depende de superfície, só de a tarefa estar done com PR.
+  if (t.backend === "headless")
+    return t.status === "done" && prUrlOf(t) !== null ? prIdleReasonHeadless(t, opts) : null;
   if (!t.tab_id) return "sem tab registrada";
   const pane = findConfirmedPane(t, live);
   if (!pane) return STALE_SURFACE_REASON;
