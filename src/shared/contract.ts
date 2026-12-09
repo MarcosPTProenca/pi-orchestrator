@@ -62,6 +62,10 @@ export interface TaskRecord {
   tab_id: string;
   pane_id: string;
   terminal_id: string;
+  // keep: backend do worker; ausente em tarefa antiga significa herdr (padrão da F1).
+  backend?: "herdr" | "headless";
+  // keep: pid do pi quando o backend é headless; o daemon (F3a) usa para acompanhar o processo.
+  worker_pid?: number | null;
   status: TaskStatus;
   task_dir: string;
   brief_path: string;

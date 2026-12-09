@@ -6,18 +6,25 @@ import { UI_ENTRY } from "../policy/event-policy.ts";
 import { registerOrchestratorTools } from "./tools.ts";
 import { ORCHESTRATOR_ROLE } from "./prompts.ts";
 import { FactoryCore, defaultPrGateway, type PrGateway } from "./factory-core.ts";
+import type { WorkerBackend } from "../shared/always-on-contracts.ts";
 
 export * from "./factory-core.ts";
 export { ORCHESTRATOR_ROLE } from "./prompts.ts";
 
 // keep: adaptador do Pi: registra eventos e ferramentas e delega tudo ao FactoryCore, que não recebe o ExtensionAPI.
-export default function orchestratorExtension(pi: ExtensionAPI, opts: { github?: PrGateway } = {}): void {
+export default function orchestratorExtension(
+  pi: ExtensionAPI,
+  opts: { github?: PrGateway; workers?: { backend: "herdr" | "headless"; headless?: WorkerBackend } } = {},
+): void {
+  // keep: a montagem do backend concreto fica na borda de composição (src/index.ts), fora de orchestrator/.
+  const workers = opts.workers ?? { backend: "herdr" as const };
   const core = new FactoryCore(
     {
       sendMessage: (msg, o) => pi.sendMessage(msg, o),
       appendEntry: (type, data) => pi.appendEntry(type, data),
     },
     opts.github ?? defaultPrGateway,
+    workers,
   );
   pi.registerEntryRenderer(UI_ENTRY, (entry) => {
     const text = (entry.data as { content?: string } | undefined)?.content ?? "";

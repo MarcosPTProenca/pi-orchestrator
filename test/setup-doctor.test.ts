@@ -39,6 +39,7 @@ function fakeProbe(f: Fixture = {}): Probe {
     herdr: "herdr 0.9.5",
     treehouse: "v3.1.8",
     gh: "gh version 2.98.0 (2026-08-20)",
+    bwrap: "bubblewrap 0.9.0",
     ...f.versions,
   };
   const files: Record<string, string> = {
@@ -145,13 +146,21 @@ test("pi em versão diferente da fixada: missing com versões no detalhe", () =>
   assert.match(pi.detail, /1\.6\.0.*1\.7\.0/);
 });
 
-test("herdr abaixo do mínimo: missing; herdr ausente: missing", () => {
-  assert.equal(
-    byId(runDoctor(manifest, fakeProbe({ versions: { herdr: "herdr 0.8.0" } }), "minimal"), "herdr").status,
-    "missing",
-  );
+test("Herdr é opcional no perfil minimal: ausente vira optional, não missing", () => {
   assert.equal(
     byId(runDoctor(manifest, fakeProbe({ versions: { herdr: null } }), "minimal"), "herdr").status,
+    "optional",
+  );
+});
+
+test("bwrap é obrigatório no perfil minimal: ausente vira missing com correção", () => {
+  const report = runDoctor(manifest, fakeProbe({ versions: { bwrap: null } }), "minimal");
+  assert.equal(byId(report, "bwrap").status, "missing");
+});
+
+test("herdr abaixo do mínimo: missing (versão ruim é erro mesmo sendo opcional)", () => {
+  assert.equal(
+    byId(runDoctor(manifest, fakeProbe({ versions: { herdr: "herdr 0.8.0" } }), "minimal"), "herdr").status,
     "missing",
   );
 });

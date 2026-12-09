@@ -7,6 +7,7 @@
     "src/durable-ext.ts",
     "src/worker-ext.ts",
     "src/pr-review/reviewer-ext.ts",
-    "scripts/check-staged-comments.mjs"
+    "scripts/check-staged-comments.mjs",
+    "src/worker/headless-runner.ts"
   ]
 }
