@@ -1,6 +1,6 @@
 import { isActive, type TaskRecord } from "../shared/contract.ts";
 import type { PaneInfo } from "../shared/herdr.ts";
-import { prUrlOf } from "./pr-watch.ts";
+import { isPrWatched, prUrlOf } from "./pr-watch.ts";
 
 export interface IdleSurface {
   task_id: string;
@@ -88,8 +88,9 @@ export function whyNotIdle(t: TaskRecord, live: LiveSurfaces, opts?: IdleOptions
   if (t.status === "cancelled") return "cancelada (a tab já foi fechada pelo cancelamento)";
   if (!t.notified) return "resultado ainda não entregue ao usuário";
   // keep: worker headless não tem aba no Herdr; a avaliação de PR aberta não depende de superfície, só de a tarefa estar done com PR.
+  // keep: sem PR a acompanhar (mergeada, fechada, failed, lost) não há o que cobrar de worker headless; senão o aviso repetiria para sempre.
   if (t.backend === "headless")
-    return t.status === "done" && prUrlOf(t) !== null ? prIdleReasonHeadless(t, opts) : null;
+    return isPrWatched(t) ? prIdleReasonHeadless(t, opts) : "sem PR aberta para acompanhar (worker headless, sem aba)";
   if (!t.tab_id) return "sem tab registrada";
   const pane = findConfirmedPane(t, live);
   if (!pane) return STALE_SURFACE_REASON;
