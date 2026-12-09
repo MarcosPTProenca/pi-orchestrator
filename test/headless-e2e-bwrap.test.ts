@@ -35,7 +35,12 @@ test(
       await backend.launch({ taskId: "t-e2e", taskDir: task, command: cmd, piArgs: [] });
       for (let i = 0; i < 80 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 250));
       const st = JSON.parse(await sendToShim(sock, { id: "g1", type: "get_state" })) as { success: boolean };
-      assert.equal(st.success, true, "o pi dentro do bwrap responde get_state");
+      if (st.success !== true) {
+        const log = existsSync(join(task, "runner.log"))
+          ? readFileSync(join(task, "runner.log"), "utf8")
+          : "(sem runner.log)";
+        throw new Error(`get_state falhou; runner.log:\n${log.slice(-1500)}`);
+      }
       // keep: o cliente desconecta; o pi precisa continuar vivo e responder no mesmo socket.
       const again = JSON.parse(await sendToShim(sock, { id: "g2", type: "get_state" })) as { success: boolean };
       assert.equal(again.success, true, "reconexão no mesmo socket");
