@@ -47,7 +47,7 @@ export const UI_ENTRY = "orch-ui";
 
 export type EventMessage = { customType: string; content: string; display: boolean; details?: unknown };
 export type EventSink = {
-  sendMessage(msg: EventMessage, opts: { triggerTurn: boolean; deliverAs: "followUp" }): void;
+  sendMessage(msg: EventMessage, opts: { triggerTurn: boolean; deliverAs: "steer" | "followUp" }): void;
   appendEntry(customType: string, data: { content: string }): void;
 };
 
@@ -58,4 +58,9 @@ export function emitEvent(sink: EventSink, kind: EventKind, msg: EventMessage): 
     return;
   }
   sink.sendMessage(msg, { triggerTurn: wakesLlm(kind), deliverAs: "followUp" });
+}
+
+// keep: #384, bloqueio de worker é decisão urgente: entra com steer, como o pi entrega mensagens durante um turno; o resto segue followUp.
+export function deliveryModeFor(batch: readonly { status: string }[]): "steer" | "followUp" {
+  return batch.some((b) => b.status === "blocked") ? "steer" : "followUp";
 }
