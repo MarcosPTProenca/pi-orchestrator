@@ -109,6 +109,10 @@ export interface TaskRecord {
   last_answered_ask_id?: string | null;
   // keep: PR já mergeada ou fechada; encerra o acompanhamento sem depender da aba do Herdr.
   pr_watch_done?: boolean;
+  // keep: backend que hospeda o worker; ausente em tarefa antiga, que é herdr. headless guarda pid e proc_start_ticks.
+  worker_backend?: "herdr" | "headless";
+  worker_pid?: number | null;
+  worker_proc_start_ticks?: string | null;
   source?: string | null;
   branch?: string | null;
   verification?: { verdict: "approved" | "rejected" | "not_applicable" | "unverified"; reason: string } | null;

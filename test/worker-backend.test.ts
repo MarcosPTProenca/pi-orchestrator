@@ -1,14 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeadlessWorkerBackend } from "../src/orchestrator/headless-worker-backend.ts";
-import { makeHarness, writeReport } from "./fakes.ts";
 import { HerdrWorkerBackend } from "../src/orchestrator/worker-backend.ts";
 import type { WorkerHandle } from "../src/shared/always-on-contracts.ts";
-import { FakeHerdr } from "./fakes.ts";
+import { Store } from "../src/shared/store.ts";
+import { FakeHerdr, makeHarness, writeReport } from "./fakes.ts";
 
 async function openHerdr() {
   const herdr = new FakeHerdr();
@@ -111,4 +111,55 @@ test("HeadlessWorkerBackend.close encerra o processo do worker e o pid gravado �
   await backend.close(handle);
   await new Promise((r) => setTimeout(r, 1000));
   assert.throws(() => process.kill(handle.pid!, 0), "processo do worker deve sair no close");
+});
+
+// keep: monta uma tarefa com backend headless e pid informados, direto no registro, como o lançamento headless gravará.
+async function headlessTask(pid: number, procStartTicks: string | null) {
+  const h = makeHarness();
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  new Store(join(h.stateDir, "state.json")).mutate((s) => {
+    const x = s.tasks[t.task_id];
+    x.worker_backend = "headless";
+    x.worker_pid = pid;
+    x.worker_proc_start_ticks = procStartTicks;
+  });
+  return { h, t };
+}
+
+test("tarefa headless viva não vira lost no refresh, mesmo sem pane no Herdr (fatia 2b)", async () => {
+  const { h, t } = await headlessTask(process.pid, null);
+  h.herdr.panesList = [];
+  h.clock.ms += 5 * 60_000;
+  await h.orch.refresh(t.task_id);
+  assert.notEqual(h.orch.get(t.task_id).status, "lost", "worker headless vivo não é lost");
+});
+
+test("tarefa headless com processo morto vira lost no refresh (fatia 2b)", async () => {
+  const { h, t } = await headlessTask(2_147_483_646, null);
+  h.herdr.panesList = [];
+  h.clock.ms += 5 * 60_000;
+  await h.orch.refresh(t.task_id);
+  assert.equal(h.orch.get(t.task_id).status, "lost", "processo headless morto é lost");
+});
+
+test("pid reaproveitado por outro processo não conta como worker vivo (proc_start_ticks, fatia 2b)", async () => {
+  const { h, t } = await headlessTask(process.pid, "0");
+  h.herdr.panesList = [];
+  h.clock.ms += 5 * 60_000;
+  await h.orch.refresh(t.task_id);
+  assert.equal(h.orch.get(t.task_id).status, "lost", "pid vivo com start_ticks diferente é outro processo");
+});
+
+test("cancelar tarefa headless viva encerra o processo do worker (fatia 2b)", async () => {
+  const child = spawn("sleep", ["60"], { stdio: "ignore" });
+  const { h, t } = await headlessTask(child.pid ?? 0, null);
+  await h.orch.cancel(t.task_id);
+  await new Promise((r) => setTimeout(r, 300));
+  let alive = true;
+  try {
+    process.kill(child.pid!, 0);
+  } catch {
+    alive = false;
+  }
+  assert.equal(alive, false, "processo do worker deve ter sido encerrado pelo cancel");
 });

@@ -307,6 +307,34 @@ function launchCommand(p: LaunchParts): string[] {
   ]);
 }
 
+// keep: sinal 0 só testa se o processo existe; pid ausente ou ESRCH é processo morto.
+function processAlive(pid: number | null | undefined): boolean {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// keep: o pid pode ser reaproveitado; o início do processo (campo 22 de /proc/<pid>/stat) identifica o worker original.
+function procStartTicks(pid: number): string | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const after = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return after[19] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function headlessAlive(t: TaskRecord): boolean {
+  if (!processAlive(t.worker_pid)) return false;
+  if (!t.worker_proc_start_ticks) return true;
+  return procStartTicks(t.worker_pid as number) === t.worker_proc_start_ticks;
+}
+
 export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
@@ -499,6 +527,11 @@ export class Orchestrator {
   }
 
   private async closeSurface(t: TaskRecord): Promise<void> {
+    // keep: worker headless não tem aba; encerrar é matar o pi registrado (o bwrap sai junto por --die-with-parent).
+    if (t.worker_backend === "headless") {
+      if (t.worker_pid && processAlive(t.worker_pid)) process.kill(t.worker_pid, "SIGTERM");
+      return;
+    }
     if (t.projected) await this.d.herdr.closeWorkspace(t.workspace_id);
     else await this.d.herdr.closeTab(t.tab_id);
   }
@@ -1931,6 +1964,10 @@ export class Orchestrator {
   private async paneOwnership(
     t: TaskRecord,
   ): Promise<{ owner: "owned" | "missing" | "mismatch"; pane: PaneInfo | null }> {
+    // keep: worker headless não tem pane; a vida vem do processo registrado (pid), não do Herdr.
+    if (t.worker_backend === "headless") {
+      return { owner: headlessAlive(t) ? "owned" : "missing", pane: null };
+    }
     const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id) ?? null;
     if (!pane) return { owner: "missing", pane: null };
     return { owner: pane.terminal_id === t.terminal_id ? "owned" : "mismatch", pane };
