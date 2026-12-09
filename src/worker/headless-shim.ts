@@ -1,5 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server, type Socket } from "node:net";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
 import { existsSync, rmSync } from "node:fs";
 
 export interface HeadlessShimOptions {
@@ -18,6 +20,13 @@ function parseRecord(line: string): { id?: unknown; type?: unknown } | null {
 
 // keep: o shim é o dono do pi: mantém o stdin do pi aberto enquanto o socket existe, para o pi não sair com a queda do cliente.
 // keep: o pi responde a comandos JSONL; o shim devolve cada resposta ao cliente que enviou o comando, pelo id.
+// keep: o pi do projeto (fixado em devDependencies) vale primeiro; sem ele, cai para o pi do PATH, como o launcher faz.
+export function piBinary(): string {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const local = resolve(here, "../../node_modules/.bin/pi");
+  return existsSync(local) ? local : "pi";
+}
+
 export class HeadlessShim {
   private pi: ChildProcessWithoutNullStreams | null = null;
   private server: Server | null = null;
@@ -28,7 +37,7 @@ export class HeadlessShim {
 
   async start(): Promise<void> {
     if (existsSync(this.opts.socketPath)) rmSync(this.opts.socketPath);
-    this.pi = spawn("pi", this.opts.piArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    this.pi = spawn(piBinary(), this.opts.piArgs, { stdio: ["pipe", "pipe", "pipe"] });
     this.pi.stdout.setEncoding("utf8");
     this.pi.stdout.on("data", (d: string) => this.onPiData(d));
     this.pi.stderr.resume();
