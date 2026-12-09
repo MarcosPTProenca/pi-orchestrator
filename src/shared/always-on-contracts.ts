@@ -53,3 +53,8 @@ export function isCard(value: unknown): value is Card {
     c.offer_id.length > 0
   );
 }
+
+// keep: contrato do backend do worker; o orquestrador depende só desta interface, e a implementação (herdr ou headless) é injetada pela borda.
+export interface WorkerBackend {
+  launch(launch: { taskId: string; taskDir: string; command: string[]; piArgs: string[] }): Promise<WorkerHandle>;
+}

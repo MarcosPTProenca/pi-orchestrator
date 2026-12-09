@@ -86,17 +86,24 @@ function parseJson(text: string | undefined): Record<string, unknown> {
   }
 }
 
-function checkBinary(c: Extract<Check, { type: "binary" }>, probe: Probe): { ok: boolean; detail: string } {
+function checkBinary(
+  c: Extract<Check, { type: "binary" }>,
+  probe: Probe,
+): { ok: boolean; detail: string; present: boolean } {
   const out = probe.run(c.command, c.args);
-  if (out === null) return { ok: false, detail: "não executa (ausente no PATH ou erro)" };
+  if (out === null) return { ok: false, present: false, detail: "não executa (ausente no PATH ou erro)" };
   const v = versionOf(out);
   if (c.exactVersion !== undefined)
-    return { ok: v === c.exactVersion, detail: `versão ${v ?? "desconhecida"}, esperada ${c.exactVersion}` };
+    return {
+      ok: v === c.exactVersion,
+      present: true,
+      detail: `versão ${v ?? "desconhecida"}, esperada ${c.exactVersion}`,
+    };
   if (c.minVersion !== undefined) {
     const ok = v !== undefined && compareVersions(v, c.minVersion) >= 0;
-    return { ok, detail: `versão ${v ?? "desconhecida"}, mínimo ${c.minVersion}` };
+    return { ok, present: true, detail: `versão ${v ?? "desconhecida"}, mínimo ${c.minVersion}` };
   }
-  return { ok: true, detail: v ? `presente (versão ${v})` : "presente" };
+  return { ok: true, present: true, detail: v ? `presente (versão ${v})` : "presente" };
 }
 
 function checkPinnedPackage(
@@ -134,7 +141,7 @@ function checkLocalInstall(probe: Probe): { ok: boolean; detail: string } {
   };
 }
 
-function evaluate(dep: Dependency, probe: Probe): { ok: boolean; detail: string } {
+function evaluate(dep: Dependency, probe: Probe): { ok: boolean; detail: string; present?: boolean } {
   const c = dep.check;
   switch (c.type) {
     case "node": {
@@ -164,9 +171,10 @@ export function runDoctor(
   profile: Profile,
 ): { results: Result[]; env: Result[]; missing: number; platform: string } {
   const results = manifest.dependencies.map((dep): Result => {
-    const { ok, detail } = evaluate(dep, probe);
+    const { ok, detail, present } = evaluate(dep, probe);
     const required = dep.requiredIn.includes(profile);
-    const status: Status = ok ? "ready" : required ? "missing" : "optional";
+    // keep: ausente em perfil opcional é optional; presente com versão ruim é missing, mesmo opcional (senão um Herdr velho passa em silêncio).
+    const status: Status = ok ? "ready" : required || present ? "missing" : "optional";
     return { id: dep.id, label: dep.label, status, detail, fix: dep.fix };
   });
   const env = manifest.optionalEnv.map((e): Result => {

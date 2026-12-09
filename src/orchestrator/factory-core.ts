@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import type { WorkerBackend } from "../shared/always-on-contracts.ts";
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -205,55 +206,10 @@ export class FactoryCore {
     return { model: picked.model, reason: picked.reason };
   }
   private readonly queue: { fix?: FixQueue<DelegateInput> } = {};
-  private readonly orch = new Orchestrator({
-    leaseWorktree: (projectPath, taskId) => leaseTreehouse(projectPath, taskId),
-    scopeHasLiveOwner: (key) => hasLiveOwner(scopeOwnerDir(this.stateDir, key)),
-    releaseWorktree: (t) => releaseLease(treehouseOps, t.project_path, t.task_id).message,
-    inspectWorktree: (t) => inspectLease(treehouseOps, t.project_path, t.task_id),
-    herdr: new HerdrCli(),
-    presentationSpaces: process.env.PI_ORCH_PRESENTATION_SPACES === "1",
-    store: this.store,
-    tasksDir: join(this.stateDir, "tasks"),
-    workerExtPath: process.env.PI_ORCH_WORKER_EXT ?? resolve(here, "../worker/worker-ext.ts"),
-    prReviewHookPath: process.env.PI_ORCH_PR_REVIEW_EXT ?? resolve(here, "../pr-review/hook.ts"),
-    now: () => Date.now(),
-    newHex: () => randomBytes(4).toString("hex"),
-    availableModels,
-    dryRun: this.dryRun,
-    chooseModel: (...args) => this.chooseModel(...args),
-    enrichSource: async (input: DelegateInput) => {
-      const pr = input.source ? prFromUrl(input.source) : null;
-      if (!pr) return input;
-      try {
-        const state = await this.github.fetchPrStateAt(input.project_path, pr);
-        const conflict = state.mergeStateStatus === "DIRTY" || state.mergeable === "CONFLICTING";
-        const note = `${prStateLine(state)} Consultado agora, no lançamento.`;
-        return {
-          ...input,
-          constraints: [
-            ...(input.constraints ?? []),
-            note,
-            ...(conflict
-              ? [
-                  `A PR está com conflito com a base agora: resolva o conflito no branch da PR antes de corrigir os checks.`,
-                ]
-              : []),
-          ],
-        };
-      } catch (e) {
-        return {
-          ...input,
-          constraints: [
-            ...(input.constraints ?? []),
-            `Não consegui consultar o estado da PR agora (${String(e).slice(0, 160)}). Consulte o estado de merge antes de editar.`,
-          ],
-        };
-      }
-    },
-    onTerminal: (taskId: string) => {
-      void this.queue.fix?.settle(taskId).then(() => this.queue.fix?.pump());
-    },
-  });
+  // keep: backend do worker lido do ambiente uma vez; herdr é o padrão da F1.
+  private readonly workerBackendName: "herdr" | "headless";
+  private readonly headlessBackend: WorkerBackend | undefined = undefined;
+  private readonly orch: Orchestrator;
   private readonly hookToken = randomBytes(24).toString("hex");
   private readonly supervisor = new OrchestratorSupervisor({
     dryRun: this.dryRun,
@@ -784,11 +740,69 @@ export class FactoryCore {
   }
   private orchUsage: ReturnType<typeof orchestratorUsage> | null = null;
 
+  // keep: o backend escolhido por PI_ORCH_WORKER_BACKEND; exposto para diagnóstico e para o doctor.
+  workerBackend(): "herdr" | "headless" {
+    return this.workerBackendName;
+  }
+
   constructor(
     sink: EventSink,
     private readonly github: PrGateway,
+    workers: { backend?: "herdr" | "headless"; headless?: WorkerBackend } = {},
   ) {
     this.eventSink = this.lifecycle.guardSink(sink);
+    this.workerBackendName = workers.backend ?? "herdr";
+    this.orch = new Orchestrator({
+      workerBackend: workers.backend ?? "herdr",
+      headlessBackend: workers.headless,
+      leaseWorktree: (projectPath, taskId) => leaseTreehouse(projectPath, taskId),
+      scopeHasLiveOwner: (key) => hasLiveOwner(scopeOwnerDir(this.stateDir, key)),
+      releaseWorktree: (t) => releaseLease(treehouseOps, t.project_path, t.task_id).message,
+      inspectWorktree: (t) => inspectLease(treehouseOps, t.project_path, t.task_id),
+      herdr: new HerdrCli(),
+      presentationSpaces: process.env.PI_ORCH_PRESENTATION_SPACES === "1",
+      store: this.store,
+      tasksDir: join(this.stateDir, "tasks"),
+      workerExtPath: process.env.PI_ORCH_WORKER_EXT ?? resolve(here, "../worker/worker-ext.ts"),
+      prReviewHookPath: process.env.PI_ORCH_PR_REVIEW_EXT ?? resolve(here, "../pr-review/hook.ts"),
+      now: () => Date.now(),
+      newHex: () => randomBytes(4).toString("hex"),
+      availableModels,
+      dryRun: this.dryRun,
+      chooseModel: (...args) => this.chooseModel(...args),
+      enrichSource: async (input: DelegateInput) => {
+        const pr = input.source ? prFromUrl(input.source) : null;
+        if (!pr) return input;
+        try {
+          const state = await this.github.fetchPrStateAt(input.project_path, pr);
+          const conflict = state.mergeStateStatus === "DIRTY" || state.mergeable === "CONFLICTING";
+          const note = `${prStateLine(state)} Consultado agora, no lançamento.`;
+          return {
+            ...input,
+            constraints: [
+              ...(input.constraints ?? []),
+              note,
+              ...(conflict
+                ? [
+                    `A PR está com conflito com a base agora: resolva o conflito no branch da PR antes de corrigir os checks.`,
+                  ]
+                : []),
+            ],
+          };
+        } catch (e) {
+          return {
+            ...input,
+            constraints: [
+              ...(input.constraints ?? []),
+              `Não consegui consultar o estado da PR agora (${String(e).slice(0, 160)}). Consulte o estado de merge antes de editar.`,
+            ],
+          };
+        }
+      },
+      onTerminal: (taskId: string) => {
+        void this.queue.fix?.settle(taskId).then(() => this.queue.fix?.pump());
+      },
+    });
   }
 
   // keep: uso do orquestrador recalculado no início da sessão e no fim de cada turno.

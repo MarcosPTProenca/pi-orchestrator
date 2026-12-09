@@ -5,7 +5,8 @@ import { workerPresentation } from "../shared/presentation.ts";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { toExecutionTicket, validationFromScripts, type ExecutionTicket } from "../shared/execution-ticket.ts";
 import {
   checkIssueDelegation,
@@ -74,6 +75,9 @@ export interface OrchDeps {
   inspectWorktree?: (task: TaskRecord) => LeaseFacts | null;
   herdr: HerdrPort;
   presentationSpaces?: boolean;
+  // keep: backend do worker (PI_ORCH_WORKER_BACKEND); herdr é o padrão, headless sobe o pi num shim sem painel.
+  workerBackend?: "herdr" | "headless";
+  headlessBackend?: WorkerBackend;
   store: Store;
   tasksDir: string;
   workerExtPath: string;
@@ -113,6 +117,7 @@ const DRY_RUN_WORKTREE = "(worktree arrendada no lançamento real)";
 export { MODES } from "../shared/intake.ts";
 import { buildIntake, renderBrief } from "../shared/intake.ts";
 import { launchMessage } from "../shared/launch.ts";
+import type { WorkerBackend } from "../shared/always-on-contracts.ts";
 import type { DelegateInput, WatchEvent } from "../shared/task.ts";
 export type { DelegateInput, WatchEvent } from "../shared/task.ts";
 
@@ -279,7 +284,26 @@ interface LaunchParts {
   prReviewHookPath: string | undefined;
 }
 
-function launchCommand(p: LaunchParts): string[] {
+// keep: a lista de argumentos do pi é a mesma para o Herdr e para o headless; só o embrulho de isolamento muda.
+// keep: comando do worker headless: o bwrap embrulha o runner do shim; o pi nasce dentro do sandbox.
+function headlessLaunchCommand(p: {
+  taskId: string;
+  taskDir: string;
+  worktree: string;
+  piArgs: string[];
+  stateDir: string;
+}): string[] {
+  const socket = join(p.taskDir, "worker.sock");
+  return workerSandboxArgs(p.stateDir, p.taskDir, ["node", headlessRunnerPath(), socket, "pi", ...p.piArgs]);
+}
+
+// keep: o runner fica no mesmo pacote; resolve pelo módulo atual, como o worker-ext.
+const here = dirname(fileURLToPath(import.meta.url));
+function headlessRunnerPath(): string {
+  return resolve(here, "../worker/headless-runner.ts");
+}
+
+function piLaunchArgs(p: LaunchParts): string[] {
   // keep: o Herdr recusa texto multilinha em argumento; o brief completo chega pela extensão do worker.
   // keep: herda o Pi global com --exclude-tools + --no-mcp para preservar ferramentas do usuário sem liberar coordenação/MCP por padrão.
   // keep: o hook pr-review da Factory roda no worker e é o único disparador de review (um por PR/head).
@@ -287,7 +311,11 @@ function launchCommand(p: LaunchParts): string[] {
   if (p.forkSession) piArgs.push("--fork", p.forkSession);
   if (p.model) piArgs.push("--model", p.model);
   piArgs.push(launchMessage(join(p.taskDir, "brief.md"), p.forkSession !== undefined, p.mode, p.briefRevised === true));
-  const launch = ["pi", ...piArgs];
+  return piArgs;
+}
+
+function launchCommand(p: LaunchParts): string[] {
+  const launch = ["pi", ...piLaunchArgs(p)];
   const stateDir = dirname(dirname(p.taskDir));
   if (!p.projected) return workerSandboxArgs(stateDir, p.taskDir, launch);
   // keep: o token do webhook fica fora do pane; qualquer leitura do pane o exporia.
@@ -305,6 +333,12 @@ function launchCommand(p: LaunchParts): string[] {
 export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
+
+  // keep: o backend headless é obrigatório quando workerBackend é headless; sem ele, o lançamento falha antes de criar a tarefa.
+  private requireHeadless(): WorkerBackend {
+    if (!this.d.headlessBackend) throw new Error("backend headless não configurado");
+    return this.d.headlessBackend;
+  }
 
   constructor(deps: OrchDeps) {
     this.d = deps;
@@ -717,6 +751,35 @@ export class Orchestrator {
       let tabId: string | undefined;
       let spaceId: string | undefined;
       try {
+        if (this.d.workerBackend === "headless") {
+          // keep: headless não cria aba nem pane; o worker nasce no bwrap, com o shim no socket da tarefa.
+          const cmd = headlessLaunchCommand({
+            taskId,
+            taskDir,
+            worktree,
+            piArgs: piLaunchArgs({
+              taskId,
+              taskDir,
+              toolPolicy,
+              projected: false,
+              forkSession: opts.forkSession,
+              briefRevised: opts.briefRevised,
+              model,
+              mode: intake.mode,
+              releases,
+              workerExtPath: this.d.workerExtPath,
+              prReviewHookPath: this.d.prReviewHookPath,
+            }),
+            stateDir: dirname(this.d.tasksDir),
+          });
+          const handle = await this.requireHeadless().launch({ taskId, taskDir, piArgs: cmd, command: cmd });
+          this.update(taskId, (t) => {
+            t.backend = "headless";
+            t.worker_pid = handle.pid;
+            t.status = "running";
+          });
+          return this.get(taskId);
+        }
         const surface = await this.openSurface({ input, projected, projectId, worktree, taskId, taskDir, toolPolicy });
         const { ws, tab } = surface;
         spaceId = surface.spaceId;

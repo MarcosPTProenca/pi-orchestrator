@@ -8,7 +8,10 @@
     {
       "id": "node",
       "label": "Node.js",
-      "check": { "type": "node", "minVersion": "22.18.0" },
+      "check": {
+        "type": "node",
+        "minVersion": "22.18.0"
+      },
       "requiredIn": ["minimal", "complete"],
       "origin": "https://nodejs.org (engines do package.json: >=22.18; verificado localmente em 22.22.1)",
       "fix": "instale Node.js 22.18 ou mais (nvm, fnm ou pacote oficial) e confirme com `node -v`"
@@ -16,7 +19,11 @@
     {
       "id": "git",
       "label": "git",
-      "check": { "type": "binary", "command": "git", "args": ["--version"] },
+      "check": {
+        "type": "binary",
+        "command": "git",
+        "args": ["--version"]
+      },
       "requiredIn": ["minimal", "complete"],
       "origin": "pacote do sistema (apt install git)",
       "fix": "instale git pelo gerenciador de pacotes do sistema"
@@ -24,7 +31,12 @@
     {
       "id": "pi",
       "label": "Pi (CLI)",
-      "check": { "type": "binary", "command": "pi", "args": ["--version"], "exactVersion": "1.7.0" },
+      "check": {
+        "type": "binary",
+        "command": "pi",
+        "args": ["--version"],
+        "exactVersion": "1.7.0"
+      },
       "requiredIn": ["minimal", "complete"],
       "origin": "npm:@earendil-works/pi-coding-agent@1.7.0 (fixado em devDependencies)",
       "license": "verificar no pacote antes de redistribuir; o repo não redistribui o Pi",
@@ -33,15 +45,36 @@
     {
       "id": "herdr",
       "label": "Herdr",
-      "check": { "type": "binary", "command": "herdr", "args": ["--version"], "minVersion": "0.9.0" },
+      "check": {
+        "type": "binary",
+        "command": "herdr",
+        "args": ["--version"],
+        "minVersion": "0.9.0"
+      },
+      "requiredIn": ["complete"],
+      "origin": "opcional a partir da F1: o worker pode rodar sem Herdr (PI_ORCH_WORKER_BACKEND=headless). Origem: instalação oficial do Herdr (NOT VERIFIED: URL e licença não conferidas nesta auditoria)",
+      "fix": "opcional: instale o Herdr 0.9.x pela documentação oficial se quiser o worker em painel; confirme com `herdr --version`"
+    },
+    {
+      "id": "bwrap",
+      "label": "bubblewrap (bwrap)",
+      "check": {
+        "type": "binary",
+        "command": "bwrap",
+        "args": ["--version"]
+      },
       "requiredIn": ["minimal", "complete"],
-      "origin": "instalação oficial do Herdr (NOT VERIFIED: URL e licença não conferidas nesta auditoria)",
-      "fix": "instale o Herdr 0.9.x pela documentação oficial e confirme com `herdr --version`"
+      "origin": "pacote do sistema (apt install bubblewrap); o isolamento do worker depende dele",
+      "fix": "instale bubblewrap pelo gerenciador de pacotes do sistema (apt install bubblewrap) e confirme com `bwrap --version`"
     },
     {
       "id": "treehouse",
       "label": "Treehouse (worktrees)",
-      "check": { "type": "binary", "command": "treehouse", "args": ["--version"] },
+      "check": {
+        "type": "binary",
+        "command": "treehouse",
+        "args": ["--version"]
+      },
       "requiredIn": ["minimal", "complete"],
       "origin": "instalação oficial do Treehouse (NOT VERIFIED: URL e licença não conferidas nesta auditoria; versão local observada 3.1.8)",
       "fix": "instale o treehouse pela documentação oficial e confirme com `treehouse --version`"
@@ -49,7 +82,11 @@
     {
       "id": "gh",
       "label": "GitHub CLI (gh)",
-      "check": { "type": "binary", "command": "gh", "args": ["--version"] },
+      "check": {
+        "type": "binary",
+        "command": "gh",
+        "args": ["--version"]
+      },
       "requiredIn": ["complete"],
       "origin": "https://cli.github.com (versão local observada 2.98.0; NOT VERIFIED quanto a licença)",
       "fix": "instale gh e autentique manualmente com `gh auth login` na conta certa; o doctor não testa autenticação"
@@ -71,7 +108,10 @@
     {
       "id": "skill-implement",
       "label": "skill implement (pessoal)",
-      "check": { "type": "file", "path": ".pi/agent/skills/implement/SKILL.md" },
+      "check": {
+        "type": "file",
+        "path": ".pi/agent/skills/implement/SKILL.md"
+      },
       "requiredIn": [],
       "origin": "skill pessoal opcional em ~/.pi/agent/skills (origem sem pin; NOT VERIFIED)",
       "fix": "opcional: instale a skill implement no seu ~/.pi/agent/skills"
@@ -79,7 +119,10 @@
     {
       "id": "skills-matt-pocock",
       "label": "skills Matt Pocock (pessoais)",
-      "check": { "type": "file", "path": ".pi/agent/skills/tdd/SKILL.md" },
+      "check": {
+        "type": "file",
+        "path": ".pi/agent/skills/tdd/SKILL.md"
+      },
       "requiredIn": [],
       "origin": "skill pessoal opcional (origem sem pin; NOT VERIFIED)",
       "fix": "opcional: instale as skills a partir de uma origem pinada e com licença verificada"
@@ -87,7 +130,10 @@
     {
       "id": "reviewer-pr",
       "label": "hook de review de PR (pr-review, versionado no repo)",
-      "check": { "type": "file", "path": "src/pr-review/hook.ts" },
+      "check": {
+        "type": "file",
+        "path": "src/pr-review/hook.ts"
+      },
       "requiredIn": ["complete"],
       "origin": "versionado no repo (#257); carregado pela Factory por -e nos workers",
       "fix": "o hook vem do repo; restaure src/pr-review/hook.ts (git checkout) se o arquivo sumir"
@@ -95,7 +141,9 @@
     {
       "id": "local-install",
       "label": "dependências locais (node_modules = package-lock.json)",
-      "check": { "type": "local-install" },
+      "check": {
+        "type": "local-install"
+      },
       "requiredIn": ["minimal", "complete"],
       "origin": "npm ci a partir do package-lock.json versionado",
       "fix": "npm run bootstrap"
@@ -113,11 +161,26 @@
     }
   ],
   "optionalEnv": [
-    { "name": "HERDR_ENV", "why": "definido pelo Herdr dentro do pane; o launcher exige 1" },
-    { "name": "HERDR_PANE_ID", "why": "definido pelo Herdr dentro do pane; o launcher exige a variável" },
-    { "name": "PI_ORCH_NOTIFY", "why": "0 desliga notificações do Herdr" },
-    { "name": "PI_ORCH_NO_SYNC", "why": "1 desliga o sync com master no launcher" },
-    { "name": "PI_ORCH_RUNTIME", "why": "durable (padrão) ou legacy (rollback imediato)" },
+    {
+      "name": "HERDR_ENV",
+      "why": "definido pelo Herdr dentro do pane; o launcher exige 1"
+    },
+    {
+      "name": "HERDR_PANE_ID",
+      "why": "definido pelo Herdr dentro do pane; o launcher exige a variável"
+    },
+    {
+      "name": "PI_ORCH_NOTIFY",
+      "why": "0 desliga notificações do Herdr"
+    },
+    {
+      "name": "PI_ORCH_NO_SYNC",
+      "why": "1 desliga o sync com master no launcher"
+    },
+    {
+      "name": "PI_ORCH_RUNTIME",
+      "why": "durable (padrão) ou legacy (rollback imediato)"
+    },
     {
       "name": "PI_ORCH_APPROVER_ID",
       "why": "identidade do aprovador humano em orch_plan approve (padrão: $USER no launcher)"
