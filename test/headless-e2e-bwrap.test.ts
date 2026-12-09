@@ -48,8 +48,8 @@ test(
         await sendToShim(sock, { id: "p1", type: "prompt", message: "[action_id:act-reg-1] confirme" }),
       ) as {
         success: boolean;
-      };
-      assert.equal(p.success, true);
+      } & { error?: string; data?: unknown };
+      assert.equal(p.success, true, `prompt recusado: ${JSON.stringify(p).slice(0, 400)}`);
       let acks = "";
       for (let i = 0; i < 40 && !acks; i++) {
         await new Promise((r) => setTimeout(r, 500));
