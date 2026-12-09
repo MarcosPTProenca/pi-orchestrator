@@ -1,4 +1,5 @@
 import { workerSessionFile } from "../shared/session-file.ts";
+import { quotaReasonFromSession } from "../shared/worker-session-error.ts";
 import { resolveModel } from "../shared/models.ts";
 import { workerAgentName, workerTabName } from "../shared/label.ts";
 import { workerPresentation } from "../shared/presentation.ts";
@@ -2007,9 +2008,13 @@ export class Orchestrator {
     this.idleSince.delete(taskId);
     const min = Math.round(IDLE_NO_REPORT_MS / 60_000);
     const ask = this.get(taskId).pending_ask;
-    const error = ask
-      ? `worker ficou ocioso por ${min} min aguardando resposta à pergunta "${ask.question.slice(0, 160)}"; a resposta não chegou. Responda com orch_send ou relance se necessário.`
-      : `worker ficou ocioso por ${min} min sem chamar orch_report; a tarefa não entregou relatório. Veja orch_logs e relance se necessário.`;
+    // keep: #394, cota esgotada não aparece no pane: o motivo real está no errorMessage da sessão do worker, então o erro de cota substitui a mensagem genérica de ociosidade.
+    const quota = quotaReasonFromSession(workerSessionFile(this.get(taskId).task_dir));
+    const error = quota
+      ? `worker parou por cota: ${quota.slice(0, 240)}. Relance com outro modelo (orch_relaunch).`
+      : ask
+        ? `worker ficou ocioso por ${min} min aguardando resposta à pergunta "${ask.question.slice(0, 160)}"; a resposta não chegou. Responda com orch_send ou relance se necessário.`
+        : `worker ficou ocioso por ${min} min sem chamar orch_report; a tarefa não entregou relatório. Veja orch_logs e relance se necessário.`;
     return this.setTerminal(taskId, "failed", error);
   }
 
