@@ -37,6 +37,7 @@ function fakeProbe(f: Fixture = {}): Probe {
     git: "git version 2.43.0",
     pi: "1.7.0",
     herdr: "herdr 0.9.5",
+    bwrap: "bubblewrap 0.9.0",
     treehouse: "v3.1.8",
     gh: "gh version 2.98.0 (2026-08-20)",
     ...f.versions,
@@ -145,15 +146,19 @@ test("pi em versão diferente da fixada: missing com versões no detalhe", () =>
   assert.match(pi.detail, /1\.6\.0.*1\.7\.0/);
 });
 
-test("herdr abaixo do mínimo: missing; herdr ausente: missing", () => {
-  assert.equal(
-    byId(runDoctor(manifest, fakeProbe({ versions: { herdr: "herdr 0.8.0" } }), "minimal"), "herdr").status,
-    "missing",
-  );
-  assert.equal(
-    byId(runDoctor(manifest, fakeProbe({ versions: { herdr: null } }), "minimal"), "herdr").status,
-    "missing",
-  );
+test("herdr é opcional: ausente ou abaixo do mínimo não bloqueia o perfil minimal", () => {
+  const absent = runDoctor(manifest, fakeProbe({ versions: { herdr: null } }), "minimal");
+  assert.equal(byId(absent, "herdr").status, "optional");
+  assert.equal(absent.missing, 0);
+  const old = runDoctor(manifest, fakeProbe({ versions: { herdr: "herdr 0.8.0" } }), "minimal");
+  assert.equal(byId(old, "herdr").status, "optional");
+  assert.equal(old.missing, 0);
+});
+
+test("bwrap é obrigatório: ausente bloqueia o perfil minimal, porque o worker não sobe sem ele", () => {
+  const report = runDoctor(manifest, fakeProbe({ versions: { bwrap: null } }), "minimal");
+  assert.equal(byId(report, "bwrap").status, "missing");
+  assert.equal(report.missing > 0, true);
 });
 
 test("node abaixo de 22.18: missing", () => {

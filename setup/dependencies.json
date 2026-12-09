@@ -32,11 +32,19 @@
     },
     {
       "id": "herdr",
-      "label": "Herdr",
+      "label": "Herdr (opcional: backend de panes)",
       "check": { "type": "binary", "command": "herdr", "args": ["--version"], "minVersion": "0.9.0" },
-      "requiredIn": ["minimal", "complete"],
+      "requiredIn": [],
       "origin": "instalação oficial do Herdr (NOT VERIFIED: URL e licença não conferidas nesta auditoria)",
-      "fix": "instale o Herdr 0.9.x pela documentação oficial e confirme com `herdr --version`"
+      "fix": "opcional: instale o Herdr 0.9.x pela documentação oficial para usar o backend de panes; o padrão headless não precisa dele"
+    },
+    {
+      "id": "bwrap",
+      "label": "bubblewrap (bwrap, isolamento dos workers)",
+      "check": { "type": "binary", "command": "bwrap", "args": ["--version"] },
+      "requiredIn": ["minimal", "complete"],
+      "origin": "pacote bubblewrap da distribuição (NOT VERIFIED: versão mínima não fixada)",
+      "fix": "instale o bubblewrap pelo gerenciador de pacotes (ex.: `sudo apt install bubblewrap`) e confirme com `bwrap --version`"
     },
     {
       "id": "treehouse",
