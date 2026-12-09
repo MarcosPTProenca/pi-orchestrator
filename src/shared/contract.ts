@@ -107,6 +107,8 @@ export interface TaskRecord {
   dialogue?: DialogueRecord | null;
   // keep: correlação pergunta–resposta; uma resposta com o mesmo ask_id não é enviada duas vezes.
   last_answered_ask_id?: string | null;
+  // keep: PR já mergeada ou fechada; encerra o acompanhamento sem depender da aba do Herdr.
+  pr_watch_done?: boolean;
   source?: string | null;
   branch?: string | null;
   verification?: { verdict: "approved" | "rejected" | "not_applicable" | "unverified"; reason: string } | null;

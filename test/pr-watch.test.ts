@@ -96,8 +96,8 @@ test("instrução ao worker traz a PR, proíbe force-push e pede checks e push",
   assert.match(text, /push/);
 });
 
-test("só acompanha tarefa concluída, já entregue ao usuário, com PR e aba", () => {
-  const base = { status: "done", notified: true, source: "https://github.com/o/r/pull/1", tab_id: "t1" } as const;
+test("só acompanha tarefa concluída, já entregue ao usuário, com PR e sem encerramento", () => {
+  const base = { status: "done", notified: true, source: "https://github.com/o/r/pull/1" } as const;
   assert.equal(isPrWatched(base), true);
   assert.equal(
     isPrWatched({ ...base, notified: false }),
@@ -105,7 +105,8 @@ test("só acompanha tarefa concluída, já entregue ao usuário, com PR e aba", 
     "relatório não entregue: fechar/enviar marcaria como visto",
   );
   assert.equal(isPrWatched({ ...base, status: "running" }), false);
-  assert.equal(isPrWatched({ ...base, tab_id: "" }), false);
+  assert.equal(isPrWatched(base), true, "worker sem aba do Herdr continua acompanhado pela PR");
+  assert.equal(isPrWatched({ ...base, pr_watch_done: true }), false, "PR encerrada sai do acompanhamento");
 });
 
 test("PR da tarefa: a fonte se for PR, senão a PR entre os artefatos (tarefa de issue)", () => {

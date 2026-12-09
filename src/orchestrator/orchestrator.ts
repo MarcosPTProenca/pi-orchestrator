@@ -26,6 +26,7 @@ import {
   TICKET_FILE,
 } from "../shared/plan.ts";
 import { workerSandboxArgs } from "../shared/worker-sandbox.ts";
+import { HerdrWorkerBackend, type WorkerHandle } from "./worker-backend.ts";
 import { latestAsk } from "../shared/ask.ts";
 import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
 import { launchActionId, sendActionId, stableEventId, type OutboxEntry, type OutboxStatus } from "../shared/outbox.ts";
@@ -74,6 +75,8 @@ export interface OrchDeps {
   scopeHasLiveOwner?: (ownerKey: string) => boolean;
   inspectWorktree?: (task: TaskRecord) => LeaseFacts | null;
   herdr: HerdrPort;
+  // keep: backend do worker; o padrão preserva o Herdr atual. Injetável para trocar o transporte de mensagens.
+  workerBackend?: Pick<HerdrWorkerBackend, "send" | "open">;
   presentationSpaces?: boolean;
   store: Store;
   tasksDir: string;
@@ -307,8 +310,22 @@ export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
 
+  private readonly workerBackend: Pick<HerdrWorkerBackend, "send" | "open">;
+
   constructor(deps: OrchDeps) {
     this.d = deps;
+    this.workerBackend = deps.workerBackend ?? new HerdrWorkerBackend(deps.herdr);
+  }
+
+  // keep: o handle é reconstruído do registro da tarefa; pane e terminal são os que o lançamento gravou.
+  private handleOf(t: TaskRecord): WorkerHandle {
+    return {
+      backend: "herdr",
+      pane_id: t.pane_id,
+      tab_id: t.tab_id,
+      terminal_id: t.terminal_id,
+      workspace_id: t.workspace_id,
+    };
   }
 
   private sharedWith?: (projectPath: string) => boolean;
@@ -1035,6 +1052,7 @@ export class Orchestrator {
     else reason = "a pane da tarefa não existe mais no Herdr; nada foi fechado";
     this.update(taskId, (x) => {
       x.notified = true;
+      x.pr_watch_done = true;
       if (!isActive(t.status)) x.tab_id = "";
     });
     // keep: fechar a aba de tarefa terminal encerra o trabalho; a worktree volta ao pool sem aviso (o treehouse recusa a suja). Tarefa ativa não é tocada.
@@ -1799,7 +1817,7 @@ export class Orchestrator {
     });
     this.startSendOutbox(taskId, actionId, undefined);
     try {
-      await this.d.herdr.prompt(t.pane_id, body);
+      await this.workerBackend.send(this.handleOf(t), body);
     } catch (err) {
       const recovered = this.settleSendPromptFailure(t, actionId, undefined, err, () => {
         if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
@@ -1823,7 +1841,7 @@ export class Orchestrator {
     const answered = t.pending_ask?.id;
     this.startSendOutbox(taskId, actionId, answered);
     try {
-      await this.d.herdr.prompt(t.pane_id, body);
+      await this.workerBackend.send(this.handleOf(t), body);
     } catch (err) {
       if (this.settleSendPromptFailure(t, actionId, answered, err)) return this.get(taskId);
       this.recordSend(t, body, answered === undefined ? "mensagem" : "resposta", answered ?? null, "falhou");
@@ -1878,7 +1896,7 @@ export class Orchestrator {
     const resolvedAction = actionId ?? sendActionId(taskId, undefined, this.d.newHex());
     this.startSendOutbox(taskId, resolvedAction, undefined);
     try {
-      await this.d.herdr.prompt(t.pane_id, text);
+      await this.workerBackend.send(this.handleOf(t), text);
     } catch (err) {
       if (this.settleSendPromptFailure(t, resolvedAction, undefined, err)) return this.get(taskId);
       this.recordSend(t, text, "resposta", null, "falhou");
