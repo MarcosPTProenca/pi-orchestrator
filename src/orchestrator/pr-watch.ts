@@ -43,9 +43,9 @@ export function prUrlOf(t: { source?: string | null; artifacts?: string[] }): st
 }
 
 export function isPrWatched(
-  t: Pick<TaskRecord, "status" | "notified" | "tab_id"> & { source?: string | null; artifacts?: string[] },
+  t: Pick<TaskRecord, "status" | "notified" | "pr_watch_done"> & { source?: string | null; artifacts?: string[] },
 ): boolean {
-  return t.status === "done" && t.notified && prUrlOf(t) !== null && !!t.tab_id;
+  return t.status === "done" && t.notified && prUrlOf(t) !== null && t.pr_watch_done !== true;
 }
 
 export type PrAction = "conflict" | "ci";

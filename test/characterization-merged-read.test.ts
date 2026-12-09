@@ -7,8 +7,8 @@ import { PlanStore } from "../src/orchestrator/plans.ts";
 import { noMergeWrites, prSessionFixture, startPrSession } from "./fixtures/pr-session.ts";
 import { Store } from "../src/shared/store.ts";
 
-// keep: caracterização do 504 (isPrMerged) numa tarefa sem aba; sem tab_id, checkWatchedPrs não consulta a PR e só o reconcile lê.
-test("CARACTERIZAÇÃO: reconcile de plano sem aba consulta a PR pelo gateway (isPrMerged)", async () => {
+// keep: caracterização do 504 (isPrMerged) numa tarefa sem aba; sem tab_id, a PR continua sendo lida pelo gateway (checkWatchedPrs e reconcile).
+test("CARACTERIZAÇÃO: plano sem aba consulta a PR pelo gateway (isPrMerged)", async () => {
   const { root, stateDir, project } = prSessionFixture(200);
   new Store(join(stateDir, "state.json")).mutate((s) => {
     const t = s.tasks["t-abcd1234"];
@@ -47,8 +47,8 @@ test("CARACTERIZAÇÃO: reconcile de plano sem aba consulta a PR pelo gateway (i
     orchestratorExtension(session.pi, { github: gateway });
     await session.startSession(project);
     assert.ok(
-      calls.includes("fetchAt:200"),
-      `isPrMerged deve ler a PR pelo gateway; chamadas: ${calls.join(",") || "nenhuma"}`,
+      calls.includes("fetchAt:200") || calls.includes("fetch:200"),
+      `a PR deve ser lida pelo gateway; chamadas: ${calls.join(",") || "nenhuma"}`,
     );
   } finally {
     await session.endSession();
