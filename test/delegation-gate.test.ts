@@ -331,3 +331,29 @@ test("não faça force push na base é exceção legítima, com ou sem espaço (
     assert.equal(publicationConflict(implementation({ constraints: [constraint] })), null, constraint);
   }
 });
+
+test("#388: issue que cita outra só como contexto, em frase sem verbo de implementação, é aceita", () => {
+  const msg = checkIssueDelegation(
+    implementation({ request: "Implemente a #224. Contexto: o comportamento descrito na #229 é a base." }),
+    "exemplo/herdr",
+  );
+  assert.equal(msg, null);
+});
+
+test("#388: citação de outra issue na mesma frase de um verbo de implementação continua recusada", () => {
+  const msg = checkIssueDelegation(
+    implementation({ request: "Implemente a #224 com a correção da #229." }),
+    "exemplo/herdr",
+  );
+  assert.match(msg ?? "", /cita outra issue \(#229\)/);
+});
+
+test("#388: URL de outra issue na frase de um verbo de implementação continua recusada (o ponto do domínio não separa frases)", () => {
+  const msg = checkIssueDelegation(
+    implementation({
+      request: "Implemente a #224 e também https://github.com/exemplo/herdr/issues/229 no mesmo worker.",
+    }),
+    "exemplo/herdr",
+  );
+  assert.match(msg ?? "", /cita outra issue \(#229\)/);
+});
