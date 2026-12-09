@@ -163,3 +163,34 @@ test("cancelar tarefa headless viva encerra o processo do worker (fatia 2b)", as
   }
   assert.equal(alive, false, "processo do worker deve ter sido encerrado pelo cancel");
 });
+
+test("saída tardia do worker após close não derruba o processo (write after end)", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "late-state-"));
+  const taskDir = join(stateDir, "tasks", "t-late");
+  mkdirSync(taskDir, { recursive: true });
+  const backend = new HeadlessWorkerBackend();
+  const handle = await backend.open({
+    cwd: taskDir,
+    label: "w",
+    projected: false,
+    workspaceId: "w",
+    taskId: "t-late",
+    taskDir,
+    stateDir,
+    piArgs: ["--no-session"],
+    env: { PI_CODING_AGENT_DIR: mkdtempSync(join(tmpdir(), "late-agent-")) },
+  });
+  const pending = backend.command(handle, { type: "get_state" }).catch(() => undefined);
+  await backend.close(handle);
+  await pending;
+  await new Promise((r) => setTimeout(r, 1500));
+  const exited = await new Promise<boolean>((resolve) => {
+    try {
+      process.kill(handle.pid!, 0);
+      resolve(false);
+    } catch {
+      resolve(true);
+    }
+  });
+  assert.equal(exited, true, "processo do worker encerrado e sem exceção não tratada");
+});

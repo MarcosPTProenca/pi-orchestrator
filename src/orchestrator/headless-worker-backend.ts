@@ -28,10 +28,15 @@ export interface RpcAnswer {
   error?: string;
 }
 
+interface Pending {
+  resolve: (a: RpcAnswer) => void;
+  reject: (err: Error) => void;
+}
+
 interface Live {
   child: ChildProcessWithoutNullStreams;
   log: WriteStream;
-  pending: Map<string, (a: RpcAnswer) => void>;
+  pending: Map<string, Pending>;
   piPid: number;
 }
 
@@ -64,22 +69,38 @@ export class HeadlessWorkerBackend {
     const piPid = await waitForChild(child.pid);
     if (piPid === null) throw new Error("o pi do worker não iniciou sob o bwrap");
     const log = createWriteStream(join(input.taskDir, "worker.jsonl"), { flags: "a" });
-    const pending = new Map<string, (a: RpcAnswer) => void>();
+    // keep: erro de escrita no log não pode virar evento não tratado e derrubar o orquestrador.
+    log.on("error", () => undefined);
+    const pending = new Map<string, Pending>();
+    let closed = false;
+    const write = (text: string): void => {
+      // keep: depois do exit o log já foi fechado; escrever nele derruba o orquestrador com write after end.
+      if (!closed) log.write(text);
+    };
     const rl = createInterface({ input: child.stdout });
     rl.on("line", (line) => {
-      log.write(`${line}\n`);
+      write(`${line}\n`);
       try {
         const msg = JSON.parse(line) as { type?: string; id?: string };
         if (msg.type === "response" && msg.id) {
-          const resolve = pending.get(msg.id);
+          const waiter = pending.get(msg.id);
           pending.delete(msg.id);
-          resolve?.(msg as RpcAnswer);
+          waiter?.resolve(msg as RpcAnswer);
         }
       } catch {
         // keep: linha que não é JSON (ruído do processo) só vai para o log.
       }
     });
-    child.stderr.on("data", (chunk: Buffer) => log.write(`#stderr ${chunk.toString()}`));
+    child.stderr.on("data", (chunk: Buffer) => write(`#stderr ${chunk.toString()}`));
+    // keep: a saída do processo encerra os comandos pendentes; sem isso um command de worker morto espera para sempre.
+    child.on("exit", () => {
+      closed = true;
+      for (const waiter of pending.values()) waiter.reject(new Error("worker headless encerrou antes de responder"));
+      pending.clear();
+      rl.close();
+      log.end();
+      this.live.delete(piPid);
+    });
     this.live.set(piPid, { child, log, pending, piPid });
     return {
       backend: "headless",
@@ -95,7 +116,7 @@ export class HeadlessWorkerBackend {
     if (!live) return Promise.reject(new Error("worker headless não está ativo neste processo"));
     const id = randomUUID();
     return new Promise<RpcAnswer>((resolve, reject) => {
-      live.pending.set(id, resolve);
+      live.pending.set(id, { resolve, reject });
       live.child.stdin.write(`${JSON.stringify({ id, ...cmd })}\n`, (err) => {
         if (err) {
           live.pending.delete(id);
@@ -109,7 +130,6 @@ export class HeadlessWorkerBackend {
     const live = this.live.get(handle.pid ?? -1);
     if (!live) return Promise.resolve();
     this.live.delete(live.piPid);
-    live.log.end();
     // keep: o grupo inclui o bwrap e o pi; matar o grupo é o que encerra o worker, fechar o stdin sozinho não encerra.
     if (live.child.pid !== undefined) {
       try {

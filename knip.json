@@ -3,6 +3,7 @@
   "entry": [
     "evals/*.ts",
     "scripts/smoke-herdr.ts",
+    "scripts/smoke-headless.ts",
     "src/index.ts",
     "src/durable-ext.ts",
     "src/worker-ext.ts",
