@@ -7,6 +7,7 @@ export interface IdleSurface {
   project_id: string;
   updated_at: string;
   projected: boolean;
+  backend?: "herdr" | "headless";
   status?: TaskRecord["status"];
   idle_reason?: string;
 }
@@ -57,10 +58,7 @@ function prIdleReason(t: TaskRecord, pane: PaneInfo, opts?: IdleOptions): string
   if (opts?.prIdleAfterMs === undefined)
     return "aguarda merge da PR; o orquestrador fecha a aba quando ela for mergeada";
   if (pane.agent_status === "working") return "worker ainda ativo na PR";
-  const updated = Date.parse(t.updated_at);
-  const now = opts.now ?? Date.now();
-  if (Number.isFinite(updated) && now - updated >= opts.prIdleAfterMs) return null;
-  return "aguarda merge da PR; o orquestrador fecha a aba quando ela for mergeada";
+  return prIdleByAge(t, opts, "aguarda merge da PR; o orquestrador fecha a aba quando ela for mergeada");
 }
 
 function idleReasonFor(t: TaskRecord, pane: PaneInfo | null): string | undefined {
@@ -71,14 +69,17 @@ function idleReasonFor(t: TaskRecord, pane: PaneInfo | null): string | undefined
 
 const STALE_SURFACE_REASON = "tab ou pane não confere mais com a tarefa no Herdr";
 
-// keep: sem pane para checar agente, a PR ociosa segue o mesmo critério de tempo desde a última atualização.
-function prIdleReasonHeadless(t: TaskRecord, opts?: IdleOptions): string | null {
-  if (opts?.prIdleAfterMs === undefined)
-    return "aguarda merge da PR; o orquestrador fecha o worker quando ela for mergeada";
+// keep: a regra de tempo da PR ociosa é a mesma para os dois backends; só a checagem de pane é exclusiva do Herdr.
+function prIdleByAge(t: TaskRecord, opts: IdleOptions | undefined, texto: string): string | null {
+  if (opts?.prIdleAfterMs === undefined) return texto;
   const updated = Date.parse(t.updated_at);
   const now = opts.now ?? Date.now();
   if (Number.isFinite(updated) && now - updated >= opts.prIdleAfterMs) return null;
-  return "aguarda merge da PR; o orquestrador fecha o worker quando ela for mergeada";
+  return texto;
+}
+
+function prIdleReasonHeadless(t: TaskRecord, opts?: IdleOptions): string | null {
+  return prIdleByAge(t, opts, "aguarda merge da PR; o orquestrador fecha o worker quando ela for mergeada");
 }
 
 export function whyNotIdle(t: TaskRecord, live: LiveSurfaces, opts?: IdleOptions): string | null {
@@ -114,6 +115,8 @@ export function idleSurfaces(tasks: TaskRecord[], live: LiveSurfaces, opts?: Idl
         project_id: t.project_id,
         updated_at: t.updated_at,
         projected: t.projected === true,
+        // keep: o aviso escolhe o texto pelo backend; tarefa antiga sem o campo é Herdr.
+        ...(t.backend === "headless" ? { backend: "headless" as const } : {}),
         status: t.status,
         ...(idle_reason ? { idle_reason } : {}),
       };
