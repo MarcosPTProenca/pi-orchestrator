@@ -1052,8 +1052,10 @@ export class Orchestrator {
     else reason = "a pane da tarefa não existe mais no Herdr; nada foi fechado";
     this.update(taskId, (x) => {
       x.notified = true;
-      x.pr_watch_done = true;
-      if (!isActive(t.status)) x.tab_id = "";
+      if (!isActive(t.status)) {
+        x.pr_watch_done = true;
+        x.tab_id = "";
+      }
     });
     // keep: fechar a aba de tarefa terminal encerra o trabalho; a worktree volta ao pool sem aviso (o treehouse recusa a suja). Tarefa ativa não é tocada.
     if (!isActive(t.status)) this.noteWorktree(taskId);
