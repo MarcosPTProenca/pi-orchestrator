@@ -17,8 +17,10 @@ export function taskHeadline(
 }
 
 export function idleNoticeFor(
-  idle: { task_id: string; project_id: string; status?: string; idle_reason?: string }[],
+  idle: { task_id: string; project_id: string; status?: string; idle_reason?: string; backend?: string }[],
 ): string {
+  // keep: worker headless não tem aba; lote só de headless fala em worker e não oferece orch_close (que fecha aba).
+  const onlyHeadless = idle.length > 0 && idle.every((s) => s.backend === "headless");
   const items = idle
     .map((s) => {
       const details = [
@@ -29,6 +31,8 @@ export function idleNoticeFor(
       return `${s.task_id} (${details.join(", ")})`;
     })
     .join(", ");
+  if (onlyHeadless)
+    return `Workers encerrados sem aba (${idle.length}): ${items}. Não acumule workers parados: se houver PR pronta dê orch_merge, se precisar corrigir/delegar use orch_send; se precisar manter, diga o motivo.`;
   return `Workers encerrados com aba aberta (${idle.length}): ${items}. Não acumule chats parados: se houver PR pronta dê orch_merge, se precisar corrigir/delegar use orch_send, ou feche com orch_close; se precisar manter, diga o motivo.`;
 }
 

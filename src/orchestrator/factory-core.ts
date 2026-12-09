@@ -723,17 +723,25 @@ export class FactoryCore {
   async checkIdle(): Promise<void> {
     if (this.dryRun) return;
     const herdr = this.herdr;
-    let running: TaskRecord[] = [];
+    // keep: quem está em execução vem do estado da tarefa, não do Herdr; sem Herdr o travamento ainda é verificado.
+    const running = (): TaskRecord[] =>
+      this.orch.owned().filter((t) => t.status === "running" || t.status === "starting");
     await runIdlePass({
       readLive: async () => ({ tabIds: await herdr.tabIds(), panes: await herdr.panes() }),
       onHerdrFailure: () => this.reportIdleFailure(),
       onLive: (live) => {
         this.forgetDeadTabs(live);
         this.reportIdleSurfaces(live);
-        running = this.orch.owned().filter((t) => t.status === "running" || t.status === "starting");
-        this.stallWatch.prune(new Set(running.map((t) => t.task_id)));
       },
-      steps: [() => this.reportStalledWorkers(running), () => this.checkWatchedPrs(), () => this.reconcilePlans()],
+      steps: [
+        () => {
+          const list = running();
+          this.stallWatch.prune(new Set(list.map((t) => t.task_id)));
+          return this.reportStalledWorkers(list);
+        },
+        () => this.checkWatchedPrs(),
+        () => this.reconcilePlans(),
+      ],
     });
   }
   async startTask(input: DelegateInput): Promise<string> {
