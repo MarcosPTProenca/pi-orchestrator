@@ -6,6 +6,8 @@ export interface DelegateInput extends IntakeInput {
   // keep: perguntas operacionais que a tarefa pode gerar antes de o diálogo autônomo parar; omitido = PI_ORCH_DIALOGUE_BUDGET ou padrão.
   dialogue_budget?: number;
   acceptance?: string[];
+  // keep: backend do worker; omitido = herdr (padrão atual). headless lança pi --mode rpc sob bwrap, sem pane.
+  worker_backend?: "herdr" | "headless";
   replan_if?: string[];
   allowed_tools?: string[];
   auto_merge?: boolean;

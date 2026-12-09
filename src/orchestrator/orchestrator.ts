@@ -26,7 +26,8 @@ import {
   TICKET_FILE,
 } from "../shared/plan.ts";
 import { workerSandboxArgs } from "../shared/worker-sandbox.ts";
-import { HerdrWorkerBackend } from "./worker-backend.ts";
+import { HerdrWorkerBackend, type WorkerLauncher } from "./worker-backend.ts";
+import { HeadlessWorkerBackend } from "./headless-worker-backend.ts";
 import type { WorkerHandle } from "../shared/always-on-contracts.ts";
 import { latestAsk } from "../shared/ask.ts";
 import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
@@ -77,7 +78,9 @@ export interface OrchDeps {
   inspectWorktree?: (task: TaskRecord) => LeaseFacts | null;
   herdr: HerdrPort;
   // keep: backend do worker; o padrão preserva o Herdr atual. Injetável para trocar o transporte de mensagens.
-  workerBackend?: Pick<HerdrWorkerBackend, "send" | "open">;
+  workerBackend?: WorkerLauncher;
+  // keep: backend headless (pi --mode rpc sob bwrap); injetável para teste sem LLM.
+  headlessBackend?: HeadlessWorkerBackend;
   presentationSpaces?: boolean;
   store: Store;
   tasksDir: string;
@@ -307,6 +310,23 @@ function launchCommand(p: LaunchParts): string[] {
   ]);
 }
 
+// keep: último evento de turno no stream do worker headless; agent_settled é o único que indica ocioso.
+function headlessSettled(t: TaskRecord): boolean {
+  const file = join(t.task_dir, "worker.jsonl");
+  if (!existsSync(file)) return false;
+  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    try {
+      const type = (JSON.parse(lines[i]) as { type?: string }).type;
+      if (type === "agent_settled") return true;
+      if (type === "turn_start" || type === "agent_start") return false;
+    } catch {
+      // keep: linha que não é JSON não altera o estado.
+    }
+  }
+  return false;
+}
+
 // keep: sinal 0 só testa se o processo existe; pid ausente ou ESRCH é processo morto.
 function processAlive(pid: number | null | undefined): boolean {
   if (!pid) return false;
@@ -339,15 +359,33 @@ export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
 
-  private readonly workerBackend: Pick<HerdrWorkerBackend, "send" | "open">;
+  private readonly workerBackend: WorkerLauncher;
+  private readonly headlessBackend: HeadlessWorkerBackend;
 
   constructor(deps: OrchDeps) {
     this.d = deps;
     this.workerBackend = deps.workerBackend ?? new HerdrWorkerBackend(deps.herdr);
+    this.headlessBackend = deps.headlessBackend ?? new HeadlessWorkerBackend();
+  }
+
+  // keep: envio segue o backend da tarefa; headless usa o pid registrado, herdr usa o pane.
+  private sendVia(t: TaskRecord, text: string): Promise<void> {
+    if (t.worker_backend === "headless")
+      return this.headlessBackend.command(this.handleOf(t), { type: "prompt", message: text }).then(() => undefined);
+    return this.workerBackend.send(this.handleOf(t), text);
   }
 
   // keep: o handle é reconstruído do registro da tarefa; pane e terminal são os que o lançamento gravou.
   private handleOf(t: TaskRecord): WorkerHandle {
+    if (t.worker_backend === "headless") {
+      return {
+        backend: "headless",
+        task_id: t.task_id,
+        pid: t.worker_pid ?? null,
+        proc_start_ticks: t.worker_proc_start_ticks ?? null,
+        pane: null,
+      };
+    }
     return {
       backend: "herdr",
       task_id: t.task_id,
@@ -766,6 +804,9 @@ export class Orchestrator {
       });
       if (this.d.dryRun) return record;
 
+      if (input.worker_backend === "headless") {
+        return await this.launchHeadless({ input, worktree, taskId, taskDir, toolPolicy, model, releases });
+      }
       let tabId: string | undefined;
       let spaceId: string | undefined;
       try {
@@ -810,6 +851,48 @@ export class Orchestrator {
     } finally {
       this.startingTasks.delete(taskId);
     }
+  }
+
+  // keep: lançamento headless: sobe pi --mode rpc sob bwrap, grava o handle e envia o brief por prompt (nunca por argv).
+  private async launchHeadless(p: {
+    input: DelegateInput;
+    worktree: string;
+    taskId: string;
+    taskDir: string;
+    toolPolicy: string;
+    model: string | undefined;
+    releases: string[];
+  }): Promise<TaskRecord> {
+    const stateDir = dirname(this.d.tasksDir);
+    const piArgs = ["-e", this.d.workerExtPath];
+    if (p.model) piArgs.push("--model", p.model);
+    const handle = await this.headlessBackend.open({
+      cwd: p.worktree,
+      label: p.taskId,
+      projected: false,
+      workspaceId: "",
+      taskId: p.taskId,
+      taskDir: p.taskDir,
+      stateDir,
+      piArgs,
+      env: {
+        PI_ORCH_ROLE: "worker",
+        PI_ORCH_TASK_ID: p.taskId,
+        PI_ORCH_TASK_DIR: p.taskDir,
+        PI_ORCH_STATE_DIR: stateDir,
+        PI_ORCH_TOOL_POLICY: p.toolPolicy,
+      },
+    });
+    this.update(p.taskId, (t) => {
+      t.worker_backend = "headless";
+      t.worker_pid = handle.pid;
+      t.worker_proc_start_ticks = handle.proc_start_ticks;
+    });
+    const brief = `[action_id:launch-${p.taskId}] ${launchMessage(join(p.taskDir, "brief.md"), false, p.input.mode ?? "report")}`;
+    await this.headlessBackend.command(handle, { type: "prompt", message: brief });
+    return this.update(p.taskId, (t) => {
+      t.status = "running";
+    });
   }
 
   collect(taskId: string): boolean {
@@ -977,7 +1060,7 @@ export class Orchestrator {
       const reason = `pane ${owner === "missing" ? "não existe mais" : "trocou de agente"}`;
       return this.setTerminal(taskId, "lost", `${reason}. ${lostSummary(diagnosis)}`, diagnosis);
     }
-    return t.status === "running" ? this.failIfIdleWithoutReport(taskId, pane) : null;
+    return t.status === "running" ? this.failIfIdleWithoutReport(taskId, pane, t) : null;
   }
 
   forgetDeadTab(taskId: string): boolean {
@@ -1835,11 +1918,16 @@ export class Orchestrator {
   }
 
   private async sendToDone(t: TaskRecord, taskId: string, body: string, actionId: string): Promise<TaskRecord> {
-    const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
-    // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
-    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
-    if (!pane || pane.agent !== "pi" || !waiting)
-      throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    if (t.worker_backend === "headless") {
+      // keep: worker headless não tem pane; ocioso é o último evento do stream ser agent_settled.
+      if (!headlessSettled(t)) throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    } else {
+      const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
+      // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
+      const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+      if (!pane || pane.agent !== "pi" || !waiting)
+        throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    }
     if (t.delegate_input) this.assertNotActive(t.delegate_input as unknown as DelegateInput);
     const report = this.reportPath(t);
     const previous = join(t.task_dir, `report-${this.d.newHex()}.json`);
@@ -1853,7 +1941,7 @@ export class Orchestrator {
     });
     this.startSendOutbox(taskId, actionId, undefined);
     try {
-      await this.workerBackend.send(this.handleOf(t), body);
+      await this.sendVia(t, body);
     } catch (err) {
       const recovered = this.settleSendPromptFailure(t, actionId, undefined, err, () => {
         if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
@@ -1877,7 +1965,7 @@ export class Orchestrator {
     const answered = t.pending_ask?.id;
     this.startSendOutbox(taskId, actionId, answered);
     try {
-      await this.workerBackend.send(this.handleOf(t), body);
+      await this.sendVia(t, body);
     } catch (err) {
       if (this.settleSendPromptFailure(t, actionId, answered, err)) return this.get(taskId);
       this.recordSend(t, body, answered === undefined ? "mensagem" : "resposta", answered ?? null, "falhou");
@@ -1932,7 +2020,7 @@ export class Orchestrator {
     const resolvedAction = actionId ?? sendActionId(taskId, undefined, this.d.newHex());
     this.startSendOutbox(taskId, resolvedAction, undefined);
     try {
-      await this.workerBackend.send(this.handleOf(t), text);
+      await this.sendVia(t, text);
     } catch (err) {
       if (this.settleSendPromptFailure(t, resolvedAction, undefined, err)) return this.get(taskId);
       this.recordSend(t, text, "resposta", null, "falhou");
@@ -1974,8 +2062,12 @@ export class Orchestrator {
   }
 
   // keep: o relógio só corre com pane ocioso ou aguardando; qualquer trabalho zera a contagem.
-  private failIfIdleWithoutReport(taskId: string, pane: PaneInfo | null): WatchEvent | null {
-    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+  private failIfIdleWithoutReport(taskId: string, pane: PaneInfo | null, t?: TaskRecord): WatchEvent | null {
+    // keep: headless não tem pane; o sinal de espera é o último agent_settled do stream.
+    const waiting =
+      t?.worker_backend === "headless"
+        ? headlessSettled(t)
+        : pane?.agent_status === "idle" || pane?.agent_status === "done";
     if (!waiting) {
       this.idleSince.delete(taskId);
       return null;

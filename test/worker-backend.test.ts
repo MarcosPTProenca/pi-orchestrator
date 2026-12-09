@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -193,4 +194,89 @@ test("saída tardia do worker após close não derruba o processo (write after e
     }
   });
   assert.equal(exited, true, "processo do worker encerrado e sem exceção não tratada");
+});
+
+test("worker headless ocioso (último evento agent_settled) aceita envio sem pane do Herdr (fatia 2d)", async () => {
+  const backend = new HeadlessWorkerBackend();
+  const h = makeHarness({ extra: { headlessBackend: backend } });
+  const t = await h.orch.delegate({ project_path: h.project, role: "a", request: "x", objective: "y", mode: "report" });
+  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" }, "1");
+  await h.orch.refresh(t.task_id);
+  const handle = await backend.open({
+    cwd: t.task_dir,
+    label: "w",
+    projected: false,
+    workspaceId: "w",
+    taskId: t.task_id,
+    taskDir: t.task_dir,
+    stateDir: h.stateDir,
+    piArgs: ["--no-session"],
+    env: { PI_CODING_AGENT_DIR: mkdtempSync(join(tmpdir(), "idle-agent-")) },
+  });
+  new Store(join(h.stateDir, "state.json")).mutate((s) => {
+    const x = s.tasks[t.task_id];
+    x.worker_backend = "headless";
+    x.worker_pid = handle.pid;
+  });
+  writeFileSync(join(t.task_dir, "worker.jsonl"), '{"type":"turn_end"}\n{"type":"agent_settled"}\n');
+  h.herdr.panesList = [];
+  await assert.doesNotReject(() => h.orch.send(t.task_id, "corrija o teste"), "envio a worker ocioso não é recusado");
+  await backend.close(handle);
+});
+
+test("worker headless ainda em turno (último evento não é agent_settled) recusa envio (fatia 2d)", async () => {
+  const { h, t } = await headlessTask(process.pid, null);
+  writeReport(t.task_dir, t.task_id, { status: "done", result: "ok" }, "1");
+  await h.orch.refresh(t.task_id);
+  writeFileSync(join(t.task_dir, "worker.jsonl"), '{"type":"agent_settled"}\n{"type":"turn_start"}\n');
+  h.herdr.panesList = [];
+  await assert.rejects(() => h.orch.send(t.task_id, "corrija"), /não está disponível e ocioso/);
+});
+
+test("worker headless ocioso sem relatório vira failed após o limite (fatia 2d)", async () => {
+  const { h, t } = await headlessTask(process.pid, null);
+  writeFileSync(join(t.task_dir, "worker.jsonl"), '{"type":"agent_settled"}\n');
+  h.herdr.panesList = [];
+  h.clock.ms += 1 * 60_000;
+  await h.orch.refresh(t.task_id);
+  h.clock.ms += 15 * 60_000;
+  await h.orch.refresh(t.task_id);
+  assert.equal(h.orch.get(t.task_id).status, "failed", "ocioso sem relatório falha após o limite");
+});
+
+test("delegate com backend headless lança pelo WorkerBackend e não cria aba no Herdr (fatia 2d)", async () => {
+  const opened: { taskId: string }[] = [];
+  const sent: string[] = [];
+  const fake = {
+    open: (input: { taskId: string }) => {
+      opened.push({ taskId: input.taskId });
+      return Promise.resolve({
+        backend: "headless" as const,
+        task_id: input.taskId,
+        pid: process.pid,
+        proc_start_ticks: null,
+        pane: null,
+      });
+    },
+    command: (_handle: unknown, cmd: { message?: string }) => {
+      sent.push(cmd.message ?? "");
+      return Promise.resolve({ id: "x", type: "response", command: "prompt", success: true });
+    },
+    close: () => Promise.resolve(),
+  };
+  const h = makeHarness({ extra: { headlessBackend: fake } as never });
+  const t = await h.orch.delegate({
+    project_path: h.project,
+    role: "a",
+    request: "x",
+    objective: "y",
+    mode: "report",
+    worker_backend: "headless",
+  } as never);
+  assert.equal(opened.length, 1, "lançamento passou pelo backend headless");
+  assert.equal(h.herdr.opsOf("createTab").length, 0, "nenhuma aba do Herdr foi criada");
+  assert.equal(h.orch.get(t.task_id).worker_backend, "headless");
+  assert.equal(h.orch.get(t.task_id).worker_pid, process.pid);
+  assert.equal(sent.length, 1, "o brief foi enviado por prompt pós-start");
+  assert.match(sent[0], /brief\.md/);
 });

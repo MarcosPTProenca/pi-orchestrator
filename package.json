@@ -23,6 +23,7 @@
     "bench:durable": "node --import tsx scripts/bench-durable.ts",
     "herdr:sidebar": "node --import tsx scripts/herdr-sidebar.ts",
     "smoke:headless": "node --import tsx scripts/smoke-headless.ts",
+    "smoke:headless:delegate": "node --import tsx scripts/smoke-headless-delegate.ts",
     "cache:check": "node --import tsx scripts/cache-warming-check.ts",
     "lint": "eslint .",
     "format": "prettier --write .",

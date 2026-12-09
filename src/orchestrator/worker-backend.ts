@@ -9,6 +9,16 @@ export interface OpenWorkerInput {
   projected: boolean;
   workspaceId: string;
   taskId: string;
+  taskDir?: string;
+  stateDir?: string;
+  piArgs?: string[];
+  env?: Record<string, string>;
+}
+
+// keep: porta comum aos backends. open sobe o worker e devolve o handle; send entrega texto ao worker vivo.
+export interface WorkerLauncher {
+  open(input: OpenWorkerInput): Promise<WorkerHandle>;
+  send(handle: WorkerHandle, text: string): Promise<void>;
 }
 
 // keep: porta do worker. HerdrWorkerBackend preserva o comportamento atual; o headless entra em fatia própria.
