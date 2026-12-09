@@ -1,6 +1,7 @@
 import { isActive, type TaskRecord } from "../shared/contract.ts";
 import type { PaneInfo } from "../shared/herdr.ts";
 import { prUrlOf } from "./pr-watch.ts";
+import { headlessSettled, processAlive } from "../shared/headless-liveness.ts";
 
 export interface IdleSurface {
   task_id: string;
@@ -42,6 +43,13 @@ export function deadTabTaskIds(tasks: TaskRecord[], live: LiveSurfaces): string[
     .map((t) => t.task_id);
 }
 
+// keep: pane sintético para headless: só agent_status e agent são lidos por prIdleReason.
+function headlessPane(t: TaskRecord): PaneInfo | null {
+  if (!processAlive(t.worker_pid)) return null;
+  const settled = headlessSettled(t.task_dir);
+  return { agent: "pi", agent_status: settled ? "idle" : "working" } as unknown as PaneInfo;
+}
+
 function findConfirmedPane(t: TaskRecord, live: LiveSurfaces): PaneInfo | null {
   // keep: ids de tab são posicionais e podem ser reutilizados; sem conferir pane e terminal, a aba de outra tarefa seria tomada.
   if (!live.tabIds.has(t.tab_id)) return null;
@@ -77,6 +85,13 @@ export function whyNotIdle(t: TaskRecord, live: LiveSurfaces, opts?: IdleOptions
   if (t.status === "planned") return "ainda não iniciada";
   if (t.status === "cancelled") return "cancelada (a tab já foi fechada pelo cancelamento)";
   if (!t.notified) return "resultado ainda não entregue ao usuário";
+  if (t.worker_backend === "headless") {
+    // keep: headless não tem aba; a superfície é o processo, e ociosa é a última mensagem ter sido agent_settled.
+    const pane = headlessPane(t);
+    if (!pane) return STALE_SURFACE_REASON;
+    if (t.status === "done" && prUrlOf(t) !== null) return prIdleReason(t, pane, opts);
+    return null;
+  }
   if (!t.tab_id) return "sem tab registrada";
   const pane = findConfirmedPane(t, live);
   if (!pane) return STALE_SURFACE_REASON;

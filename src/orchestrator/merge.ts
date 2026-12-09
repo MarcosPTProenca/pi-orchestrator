@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import type { TaskRecord } from "../shared/contract.ts";
 import { ghEnvFor, originUrl, prFromUrl, verifyPr, type PrState } from "../shared/prs.ts";
 import { prUrlOf } from "./pr-watch.ts";
+import { processAlive } from "../shared/headless-liveness.ts";
 
 type MergeMethod = "squash" | "merge" | "rebase";
 
@@ -43,11 +44,20 @@ function samePr(left: { owner: string; name: string; number: number }, url: stri
   return parsed !== null && parsed.owner === left.owner && parsed.name === left.name && parsed.number === left.number;
 }
 
-function pickLatestPrTask(tasks: TaskRecord[], pr: { owner: string; name: string; number: number }): TaskRecord | null {
+function isLive(t: TaskRecord): boolean {
+  if (t.worker_backend === "headless") return processAlive(t.worker_pid);
+  return t.tab_id !== "";
+}
+
+export function pickLatestPrTask(
+  tasks: TaskRecord[],
+  pr: { owner: string; name: string; number: number },
+): TaskRecord | null {
   const matches = tasks.filter((t) => samePr(pr, prUrlOf(t)));
   matches.sort((a, b) => {
-    const tabDiff = Number(b.tab_id !== "") - Number(a.tab_id !== "");
-    return tabDiff !== 0 ? tabDiff : String(b.updated_at).localeCompare(String(a.updated_at));
+    // keep: prefere a tarefa cujo worker ainda vive (aba no herdr, processo no headless); depois a mais recente.
+    const liveDiff = Number(isLive(b)) - Number(isLive(a));
+    return liveDiff !== 0 ? liveDiff : String(b.updated_at).localeCompare(String(a.updated_at));
   });
   return matches[0] ?? null;
 }

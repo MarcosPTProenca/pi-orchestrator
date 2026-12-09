@@ -28,6 +28,7 @@ import {
 import { workerSandboxArgs } from "../shared/worker-sandbox.ts";
 import { HerdrWorkerBackend, type WorkerLauncher } from "./worker-backend.ts";
 import { HeadlessWorkerBackend } from "./headless-worker-backend.ts";
+import { headlessSettled, processAlive } from "../shared/headless-liveness.ts";
 import type { WorkerHandle } from "../shared/always-on-contracts.ts";
 import { latestAsk } from "../shared/ask.ts";
 import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
@@ -62,7 +63,13 @@ import { fetchPrStateAt, ghEnvFor, prFromUrl } from "../shared/prs.ts";
 import { attachmentNote, stageImages } from "../shared/attachments.ts";
 import { readPublishState, type PublishState } from "../shared/publish.ts";
 import type { LeaseFacts } from "../shared/worktrees.ts";
-import { diagnoseLostTask, lostSummary, type ReportFact, type WorktreeFact } from "./lost-diagnosis.ts";
+import {
+  diagnoseLostTask,
+  lostSummary,
+  type DiagnosisFacts,
+  type ReportFact,
+  type WorktreeFact,
+} from "./lost-diagnosis.ts";
 import { prUrlOf } from "./pr-watch.ts";
 import { belowFloor, PRESENTATION_FLOOR, type HerdrPort, type PaneInfo, type TabResult } from "../shared/herdr.ts";
 import type { Store } from "../shared/store.ts";
@@ -310,34 +317,6 @@ function launchCommand(p: LaunchParts): string[] {
   ]);
 }
 
-// keep: último evento de turno no stream do worker headless; agent_settled é o único que indica ocioso.
-function headlessSettled(t: TaskRecord): boolean {
-  const file = join(t.task_dir, "worker.jsonl");
-  if (!existsSync(file)) return false;
-  const lines = readFileSync(file, "utf8").split("\n").filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try {
-      const type = (JSON.parse(lines[i]) as { type?: string }).type;
-      if (type === "agent_settled") return true;
-      if (type === "turn_start" || type === "agent_start") return false;
-    } catch {
-      // keep: linha que não é JSON não altera o estado.
-    }
-  }
-  return false;
-}
-
-// keep: sinal 0 só testa se o processo existe; pid ausente ou ESRCH é processo morto.
-function processAlive(pid: number | null | undefined): boolean {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 // keep: o pid pode ser reaproveitado; o início do processo (campo 22 de /proc/<pid>/stat) identifica o worker original.
 function procStartTicks(pid: number): string | null {
   try {
@@ -353,6 +332,19 @@ function headlessAlive(t: TaskRecord): boolean {
   if (!processAlive(t.worker_pid)) return false;
   if (!t.worker_proc_start_ticks) return true;
   return procStartTicks(t.worker_pid as number) === t.worker_proc_start_ticks;
+}
+
+function headlessLogs(taskDir: string, lines: number): string {
+  const file = join(taskDir, "worker.jsonl");
+  if (!existsSync(file)) return "(sem registro do worker headless ainda)";
+  const tail = readFileSync(file, "utf8").split("\n").filter(Boolean).slice(-lines);
+  return maskSecrets(tail.join("\n"));
+}
+
+// keep: fato do diagnóstico: headless sem processo é processo_morto; herdr sem pane é ausente, e troca de agente é trocou.
+function lostKind(t: TaskRecord, owner: "owned" | "missing" | "mismatch"): DiagnosisFacts["pane"] {
+  if (owner === "mismatch") return "trocou";
+  return t.worker_backend === "headless" ? "processo_morto" : "ausente";
 }
 
 export class Orchestrator {
@@ -1055,7 +1047,7 @@ export class Orchestrator {
     const { owner, pane } = await this.paneOwnership(t);
     if (owner !== "owned") {
       // keep: diagnóstico antes de noteWorktree, que pode devolver a worktree e apagar o lease que ele lê.
-      const diagnosis = this.diagnoseLost(t, owner === "mismatch" ? "trocou" : "ausente");
+      const diagnosis = this.diagnoseLost(t, lostKind(t, owner));
       this.noteWorktree(taskId);
       const reason = `pane ${owner === "missing" ? "não existe mais" : "trocou de agente"}`;
       return this.setTerminal(taskId, "lost", `${reason}. ${lostSummary(diagnosis)}`, diagnosis);
@@ -1091,14 +1083,14 @@ export class Orchestrator {
     if (t.status !== "lost" || t.diagnosis) return;
     const { owner } = await this.paneOwnership(t);
     if (owner === "owned") return;
-    const diagnosis = this.diagnoseLost(t, owner === "mismatch" ? "trocou" : "ausente");
+    const diagnosis = this.diagnoseLost(t, lostKind(t, owner));
     this.update(taskId, (x) => {
       if (!x.diagnosis) x.diagnosis = diagnosis;
     });
   }
 
   // keep: só lê fontes locais (relatório, sessão, publish-state, worktree da própria tarefa); nunca fala com o pane.
-  private diagnoseLost(t: TaskRecord, pane: "ausente" | "trocou"): LostDiagnosis {
+  private diagnoseLost(t: TaskRecord, pane: DiagnosisFacts["pane"]): LostDiagnosis {
     return diagnoseLostTask({
       now: this.iso(),
       task: t,
@@ -1595,6 +1587,8 @@ export class Orchestrator {
 
   async logs(taskId: string, lines?: number): Promise<string> {
     const t = this.get(taskId);
+    // keep: worker headless não tem pane; o registro é o stream JSONL em worker.jsonl, mascarado como o pane.
+    if (t.worker_backend === "headless") return headlessLogs(t.task_dir, clampLines(lines));
     const owner = await this.ownership(t);
     if (owner === "missing") throw new Error("o painel da tarefa não existe mais; nada foi lido");
     if (owner === "mismatch") throw new Error("o painel trocou de agente; nada foi lido");
@@ -1920,7 +1914,7 @@ export class Orchestrator {
   private async sendToDone(t: TaskRecord, taskId: string, body: string, actionId: string): Promise<TaskRecord> {
     if (t.worker_backend === "headless") {
       // keep: worker headless não tem pane; ocioso é o último evento do stream ser agent_settled.
-      if (!headlessSettled(t)) throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+      if (!headlessSettled(t.task_dir)) throw new Error("o worker não está disponível e ocioso; nada foi enviado");
     } else {
       const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
       // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
@@ -2066,7 +2060,7 @@ export class Orchestrator {
     // keep: headless não tem pane; o sinal de espera é o último agent_settled do stream.
     const waiting =
       t?.worker_backend === "headless"
-        ? headlessSettled(t)
+        ? headlessSettled(t.task_dir)
         : pane?.agent_status === "idle" || pane?.agent_status === "done";
     if (!waiting) {
       this.idleSince.delete(taskId);

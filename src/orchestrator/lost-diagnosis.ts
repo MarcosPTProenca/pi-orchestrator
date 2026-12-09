@@ -27,7 +27,7 @@ export interface DiagnosisFacts {
   publishError: string | null;
   worktree: WorktreeFact;
   session: string | null;
-  pane: "ausente" | "trocou";
+  pane: "ausente" | "trocou" | "processo_morto";
   prUrl: string | null;
 }
 
@@ -47,10 +47,11 @@ interface Acc {
   pending: string[];
 }
 
+// keep: worker headless não tem pane; o diagnóstico fala do processo, não do Herdr.
 function paneTextOf(pane: DiagnosisFacts["pane"]): string {
-  return pane === "trocou"
-    ? "painel trocou de agente: nada lido"
-    : "painel não existe mais: leitura do Herdr indisponível";
+  if (pane === "trocou") return "painel trocou de agente: nada lido";
+  if (pane === "processo_morto") return "processo do worker não existe mais: nada lido";
+  return "painel não existe mais: leitura do Herdr indisponível";
 }
 
 function stateSource(f: DiagnosisFacts, acc: Acc): void {

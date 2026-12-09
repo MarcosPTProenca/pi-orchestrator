@@ -135,12 +135,14 @@ test("tarefa headless viva não vira lost no refresh, mesmo sem pane no Herdr (f
   assert.notEqual(h.orch.get(t.task_id).status, "lost", "worker headless vivo não é lost");
 });
 
-test("tarefa headless com processo morto vira lost no refresh (fatia 2b)", async () => {
+test("tarefa headless com processo morto vira lost sem citar Herdr (fatia 2b e 4)", async () => {
   const { h, t } = await headlessTask(2_147_483_646, null);
   h.herdr.panesList = [];
   h.clock.ms += 5 * 60_000;
   await h.orch.refresh(t.task_id);
-  assert.equal(h.orch.get(t.task_id).status, "lost", "processo headless morto é lost");
+  const lost = h.orch.get(t.task_id);
+  assert.equal(lost.status, "lost", "processo headless morto é lost");
+  assert.doesNotMatch(lost.error ?? "", /Herdr/, "worker headless perdido não deve citar Herdr");
 });
 
 test("pid reaproveitado por outro processo não conta como worker vivo (proc_start_ticks, fatia 2b)", async () => {
@@ -279,4 +281,71 @@ test("delegate com backend headless lança pelo WorkerBackend e não cria aba no
   assert.equal(h.orch.get(t.task_id).worker_pid, process.pid);
   assert.equal(sent.length, 1, "o brief foi enviado por prompt pós-start");
   assert.match(sent[0], /brief\.md/);
+});
+
+test("merge prefere tarefa headless viva sobre a morta mais recente, sem usar tab_id (fatia 4)", async () => {
+  const { pickLatestPrTask } = await import("../src/orchestrator/merge.ts");
+  const pr = "https://github.com/o/r/pull/9";
+  const base = {
+    source: pr,
+    artifacts: [],
+    project_path: "/p",
+    status: "done",
+    notified: true,
+    tab_id: "",
+    pane_id: "",
+    terminal_id: "",
+  };
+  const morta = {
+    ...base,
+    task_id: "t-morta",
+    updated_at: "2026-12-09T12:00:00Z",
+    worker_backend: "headless" as const,
+    worker_pid: 2_147_483_646,
+  };
+  const viva = {
+    ...base,
+    task_id: "t-viva",
+    updated_at: "2026-12-01T12:00:00Z",
+    worker_backend: "headless" as const,
+    worker_pid: process.pid,
+  };
+  const escolhida = pickLatestPrTask([morta, viva] as never, { owner: "o", name: "r", number: 9 });
+  assert.equal(escolhida?.task_id, "t-viva", "tarefa com processo vivo deve ser preferida");
+});
+
+test("tarefa headless em done sem aba não fica sem motivo de ociosidade (fatia 4)", async () => {
+  const { whyNotIdle } = await import("../src/orchestrator/idle.ts");
+  const headless = {
+    task_id: "t-h",
+    status: "done",
+    notified: true,
+    tab_id: "",
+    pane_id: "",
+    terminal_id: "",
+    source: "https://github.com/o/r/pull/9",
+    artifacts: [],
+    worker_backend: "headless" as const,
+    worker_pid: 2_147_483_646,
+  };
+  const reason = whyNotIdle(headless as never, { tabIds: new Set(), panes: [] });
+  assert.notEqual(reason, "sem tab registrada", "tarefa headless não se explica pela ausência de aba");
+});
+
+test("critério de vida e ociosidade headless vive em um único módulo compartilhado (fatia 4)", async () => {
+  const mod = await import("../src/shared/headless-liveness.ts");
+  assert.equal(typeof mod.processAlive, "function");
+  assert.equal(typeof mod.headlessSettled, "function");
+});
+
+test("orch_logs de worker headless lê worker.jsonl com máscara de segredo, sem pane (fatia 4)", async () => {
+  const { h, t } = await headlessTask(process.pid, null);
+  writeFileSync(
+    join(t.task_dir, "worker.jsonl"),
+    '{"type":"message_end","text":"ola"}\n{"type":"x","token":"sk-abcdef1234567890abcdef"}\n',
+  );
+  h.herdr.panesList = [];
+  const out = await h.orch.logs(t.task_id, 10);
+  assert.match(out, /message_end/, "lê o stream do worker headless");
+  assert.doesNotMatch(out, /sk-abcdef1234567890abcdef/, "segredo do stream é mascarado");
 });
