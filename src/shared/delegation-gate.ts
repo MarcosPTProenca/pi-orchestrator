@@ -95,6 +95,16 @@ export function isIssueWork(input: Pick<DelegateInput, "mode" | "source" | "requ
   return !isPullRequest || ISSUE_WORD.test(text);
 }
 
+// keep: #388, citar outra issue só como contexto, em frase sem verbo de implementação, não é troca de escopo; a mesma regra de issueSendScope vale na delegação.
+// shortcut: a separação é por frase (ponto, ponto e vírgula, quebra de linha); uma dependência escrita na mesma frase de um verbo de implementação continua recusada mesmo sendo só contexto.
+function refsInImplementSentences(text: string): Set<string> {
+  const refs = new Set<string>();
+  for (const sentence of text.split(/[.;\n!?]+/)) {
+    if (IMPLEMENT_CUE.test(sentence)) for (const ref of issueRefs(sentence)) refs.add(ref);
+  }
+  return refs;
+}
+
 export function checkIssueDelegation(input: DelegateInput, originRepo: string | null): string | null {
   if (!isIssueWork(input)) return null;
   const problems: string[] = [];
@@ -107,7 +117,7 @@ export function checkIssueDelegation(input: DelegateInput, originRepo: string | 
         : `source (${source}) não é URL canônica de issue do GitHub ou Plane: use GitHub (/issues/<n>) ou Plane (/projects/<id>/issues/<id> ou /browse/<KEY>-<N>)`,
     );
   } else {
-    const others = [...issueRefs(`${input.request}\n${input.objective ?? ""}`)].filter((n) => n !== own);
+    const others = [...refsInImplementSentences(`${input.request}\n${input.objective ?? ""}`)].filter((n) => n !== own);
     if (others.length > 0)
       problems.push(
         `o pedido cita outra issue (#${others.join(", #")}); um worker executa uma issue só: delegue cada uma separadamente`,
