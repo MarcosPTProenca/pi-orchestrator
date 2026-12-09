@@ -347,3 +347,13 @@ test("#388: citação de outra issue na mesma frase de um verbo de implementaç�
   );
   assert.match(msg ?? "", /cita outra issue \(#229\)/);
 });
+
+test("#388: URL de outra issue na frase de um verbo de implementação continua recusada (o ponto do domínio não separa frases)", () => {
+  const msg = checkIssueDelegation(
+    implementation({
+      request: "Implemente a #224 e também https://github.com/exemplo/herdr/issues/229 no mesmo worker.",
+    }),
+    "exemplo/herdr",
+  );
+  assert.match(msg ?? "", /cita outra issue \(#229\)/);
+});
