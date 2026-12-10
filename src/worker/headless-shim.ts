@@ -1,8 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { existsSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface HeadlessShimOptions {
   socketPath: string;
@@ -27,6 +27,13 @@ export function piBinary(): string {
   return existsSync(local) ? local : "pi";
 }
 
+// keep: escrita atômica (tmp + rename) para o orquestrador nunca ler o pid pela metade.
+function writePidFile(file: string, pid: number | undefined): void {
+  if (pid === undefined) return;
+  writeFileSync(`${file}.tmp`, `${pid}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
 export class HeadlessShim {
   private pi: ChildProcessWithoutNullStreams | null = null;
   private server: Server | null = null;
@@ -38,6 +45,8 @@ export class HeadlessShim {
   async start(): Promise<void> {
     if (existsSync(this.opts.socketPath)) rmSync(this.opts.socketPath);
     this.pi = spawn(piBinary(), this.opts.piArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    // keep: o pid do pi fica na pasta da tarefa; o orquestrador confere a vida por ele, e não pelo bwrap nem pelo runner.
+    writePidFile(join(dirname(this.opts.socketPath), "worker.pid"), this.pi.pid);
     this.pi.stdout.setEncoding("utf8");
     this.pi.stdout.on("data", (d: string) => this.onPiData(d));
     this.pi.stderr.resume();

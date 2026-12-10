@@ -26,7 +26,8 @@ function readOwner(file: string): Owner | null {
   }
 }
 
-function procStartTicks(pid: number): string | null {
+// keep: campo 22 de /proc/<pid>/stat (início do processo). Mesma leitura usada pelo lock do orquestrador.
+export function procStartTicks(pid: number): string | null {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const close = stat.lastIndexOf(")");

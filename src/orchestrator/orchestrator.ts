@@ -1,3 +1,4 @@
+import { procStartTicks } from "../shared/lock.ts";
 import { workerSessionFile } from "../shared/session-file.ts";
 import { quotaReasonFromSession } from "../shared/worker-session-error.ts";
 import { resolveModel } from "../shared/models.ts";
@@ -346,6 +347,20 @@ function launchCommand(p: LaunchParts): string[] {
     `PI_ORCH_TOOL_POLICY=${p.toolPolicy}`,
     ...launch,
   ]);
+}
+
+// keep: o shim grava worker.pid logo ao subir o pi; espera curta e limitada, sem timer solto.
+async function readWorkerPid(taskDir: string, timeoutMs = 10_000): Promise<number | null> {
+  const file = join(taskDir, "worker.pid");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(file)) {
+      const pid = Number(readFileSync(file, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) return pid;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return null;
 }
 
 export class Orchestrator {
@@ -805,9 +820,13 @@ export class Orchestrator {
             stateDir: dirname(this.d.tasksDir),
           });
           const handle = await this.requireLauncher().launch({ taskId, taskDir, piArgs: cmd, command: cmd });
+          // keep: o pid do lançamento é o do bwrap; o pi é o que o shim grava em worker.pid. Sem o arquivo, o worker não é conferível.
+          const piPid = await readWorkerPid(taskDir);
+          const workerPid = piPid ?? handle.pid;
           this.update(taskId, (t) => {
             t.backend = "headless";
-            t.worker_pid = handle.pid;
+            t.worker_pid = workerPid;
+            t.worker_proc_start_ticks = workerPid ? procStartTicks(workerPid) : null;
             t.status = "running";
           });
           return this.get(taskId);

@@ -66,6 +66,8 @@ export interface TaskRecord {
   backend?: "herdr" | "headless";
   // keep: pid do pi quando o backend é headless; o daemon (F3a) usa para acompanhar o processo.
   worker_pid?: number | null;
+  // keep: início do processo (campo 22 de /proc/<pid>/stat); sem ele um pid reaproveitado parece o worker vivo.
+  worker_proc_start_ticks?: string | null;
   status: TaskStatus;
   task_dir: string;
   brief_path: string;

@@ -7,6 +7,9 @@ import { join } from "node:path";
 import { HeadlessWorkerBackend } from "../src/worker/headless-backend.ts";
 import { headlessLaunchCommand } from "../src/orchestrator/orchestrator.ts";
 import { sendToShim } from "./fixtures/shim-client.ts";
+import { isolatePiAgentDir } from "./fixtures/pi-agent-dir.ts";
+
+isolatePiAgentDir("e2e");
 
 // keep: E2E com bwrap real do worker headless: o comando é o que o orquestrador monta (headlessLaunchCommand), e o pi dentro do sandbox responde pelo socket.
 // keep: pula só se o bwrap não funciona na máquina (ausência do binário); não há fake de bwrap.
