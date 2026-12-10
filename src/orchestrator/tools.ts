@@ -23,6 +23,7 @@ import { planItemsFromTickets } from "./ticket-plan.ts";
 import type { TicketDraft } from "../shared/ticket-gate.ts";
 import { EVENT_POLICY, emitEvent, type EventSink } from "../policy/event-policy.ts";
 import { capError } from "../policy/cap.ts";
+import { dirtyOriginNotice } from "../shared/origin-dirty.ts";
 import { summarizeUsage } from "./usage-report.ts";
 import { buildStatus, compactStatus, oldHoursFrom } from "./status.ts";
 import { tailLog } from "../shared/logs.ts";
@@ -861,8 +862,14 @@ async function executePlanAction(
     action === "approve" && typeof raw.operations === "object" && raw.operations !== null ? raw.operations : undefined,
     authorization,
   );
+  const dirty =
+    action === "approve"
+      ? dirtyOriginNotice(
+          plan.items.map((item) => item.delegate?.project_path).filter((p): p is string => typeof p === "string"),
+        )
+      : null;
   return (action === "approve" ? launchReady(id) : Promise.resolve()).then(() =>
-    asText({ id: plan.id, state: planStore.show(id).state }),
+    asText({ id: plan.id, state: planStore.show(id).state, ...(dirty ? { notices: [dirty] } : {}) }),
   );
 }
 
