@@ -44,6 +44,11 @@ if [ "${PI_ORCH_NO_SYNC:-}" != "1" ]; then
     echo "pi-factory: não foi possível verificar origin/master (rede); seguindo com a cópia atual" >&2
   fi
 fi
+# Aviso independente da branch e do sync: alterações não commitadas entram na versão carregada (#377).
+if [ -n "$(git -C "$HERE" status --porcelain --untracked-files=no 2>/dev/null)" ]; then
+  dirty_branch="$(git -C "$HERE" symbolic-ref --short -q HEAD 2>/dev/null || echo '(detached)')"
+  echo "pi-factory: aviso: há alterações não commitadas em $HERE (branch $dirty_branch); o orquestrador sobe com esse código" >&2
+fi
 echo "pi-factory: versão $(git -C "$HERE" rev-parse --short=7 HEAD 2>/dev/null || echo desconhecida)" >&2
 export PI_ORCH_WORKER_EXT="$HERE/src/worker-ext.ts"
 # Papel da sessão: as extensões globais (ex.: pr-review-hook) leem isto para não rodar no orquestrador. Workers definem o próprio papel no comando.
