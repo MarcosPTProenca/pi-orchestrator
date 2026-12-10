@@ -58,6 +58,7 @@ import { EVENT_POLICY, emitEvent, statusKind, wakesLlm, type EventSink } from ".
 import { orchestratorUsage } from "../shared/usage.ts";
 import { NoticeBatcher } from "./notices.ts";
 import { notificationFor, notifyArgs, notifyEnabled } from "../policy/notify.ts";
+import { deliveryModeFor } from "../policy/event-policy.ts";
 import { chainDepth, classifyFailure, failureHintFor, MAX_AUTO_RELAUNCH, nextModelFor } from "../policy/failure.ts";
 import { maxActiveFrom } from "../policy/cap.ts";
 import { isActive, type TaskRecord } from "../shared/contract.ts";
@@ -246,7 +247,10 @@ export class FactoryCore {
           display: false,
           details: batch.map((b) => b.event),
         },
-        { triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))), deliverAs: "followUp" },
+        {
+          triggerTurn: batch.some((b) => wakesLlm(statusKind(b.event.status))),
+          deliverAs: deliveryModeFor(batch.map((b) => b.event)),
+        },
       );
       // keep: confirma só após o envio; se sendMessage lançar, o batcher tenta de novo e o pendente persiste.
       for (const b of batch) this.orch.markEventDelivered(b.event);
