@@ -125,7 +125,12 @@ export async function runIdlePass<TLive>(opts: {
     opts.onHerdrFailure();
   }
   if (live !== undefined) opts.onLive(live);
-  for (const step of opts.steps) await step().catch(() => undefined);
+  // keep: falha de passo vai para o log com a causa; não para no passo seguinte (PR, planos) e não some em silêncio.
+  for (const step of opts.steps) {
+    await step().catch((err: unknown) => {
+      console.error(`pi-orch: passo do ciclo ocioso falhou: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
 }
 const IDLE_CHECK_MS = envPositive(process.env.PI_ORCH_IDLE_MS, 60_000);
 const IDLE_REMIND_MS = envPositive(process.env.PI_ORCH_IDLE_REMIND_MIN, 15) * 60_000;
@@ -429,7 +434,8 @@ export class FactoryCore {
     } catch {}
   }
   private readonly idleWatch = new IdleWatch();
-  private readonly stallWatch = new StallWatch();
+  // keep: o marco do travamento é durável; reiniciar o orquestrador não recomeça a contagem.
+  private readonly stallWatch = new StallWatch(join(defaultStateDir(), "stall-watch.json"));
   private readonly prWatch = new PrActionWatch();
   private readonly fixMaxAttempts = envPositive(process.env.PI_ORCH_FIX_ATTEMPTS, 2);
   private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
