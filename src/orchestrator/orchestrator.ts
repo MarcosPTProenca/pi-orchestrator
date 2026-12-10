@@ -1,4 +1,4 @@
-import { procStartTicks } from "../shared/lock.ts";
+import { isHolderAlive, procStartTicks } from "../shared/lock.ts";
 import { workerSessionFile } from "../shared/session-file.ts";
 import { quotaReasonFromSession } from "../shared/worker-session-error.ts";
 import { resolveModel } from "../shared/models.ts";
@@ -2028,6 +2028,11 @@ export class Orchestrator {
   private async paneOwnership(
     t: TaskRecord,
   ): Promise<{ owner: "owned" | "missing" | "mismatch"; pane: PaneInfo | null }> {
+    // keep: worker headless não tem pane; a vida é a do processo registrado (pid + proc_start_ticks), pela mesma regra do lock.
+    if (t.backend === "headless") {
+      const alive = isHolderAlive({ pid: t.worker_pid ?? 0, proc_start_ticks: t.worker_proc_start_ticks ?? null });
+      return { owner: alive ? "owned" : "missing", pane: null };
+    }
     const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id) ?? null;
     if (!pane) return { owner: "missing", pane: null };
     return { owner: pane.terminal_id === t.terminal_id ? "owned" : "mismatch", pane };

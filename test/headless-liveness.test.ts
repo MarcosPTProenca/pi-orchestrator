@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { makeHarness } from "./fakes.ts";
+import { Store } from "../src/shared/store.ts";
+import { join } from "node:path";
 
 type Launch = (input: {
   taskDir: string;
@@ -49,4 +51,53 @@ test("worker_pid registrado é o do pi (lido de worker.pid), não o do launcher 
   assert.equal(rec.worker_pid, piStandIn.pid, "pid registrado é o do pi, não o do launcher");
   piStandIn.kill();
   launcherPid.kill();
+});
+
+// keep: monta um worker headless com o pid dado, deixa o relógio passar e devolve o status depois do refresh.
+async function statusAfterRefresh(pid: number | null, mutate?: (t: string, store: Store) => void): Promise<string> {
+  const h = makeHarness({
+    extra: {
+      launcher: {
+        launch: () => Promise.resolve({ backend: "headless" as const, task_id: "x", pid, proc_start_ticks: null }),
+      },
+    },
+  });
+  const t = await h.orch.delegate({
+    project_path: h.project,
+    role: "impl",
+    request: "x",
+    objective: "x",
+    mode: "report",
+  });
+  if (mutate) mutate(t.task_id, new Store(join(h.stateDir, "state.json")));
+  h.herdr.panesList = [];
+  h.clock.ms += 5 * 60_000;
+  await h.orch.refresh(t.task_id);
+  return h.orch.get(t.task_id).status;
+}
+
+// keep: RED do passo 3: a vida de um worker headless vem do processo registrado (pid + proc_start_ticks), não do pane do Herdr.
+test("worker headless vivo não vira lost no refresh, mesmo sem pane no Herdr", async () => {
+  const worker = spawn("sleep", ["60"], { stdio: "ignore" });
+  const status = await statusAfterRefresh(worker.pid ?? null);
+  assert.notEqual(status, "lost", "worker headless vivo não é lost");
+  worker.kill();
+});
+
+test("worker headless com pid morto vira lost no refresh", async () => {
+  const worker = spawn("sleep", ["0"], { stdio: "ignore" });
+  await new Promise((r) => worker.on("exit", r));
+  assert.equal(await statusAfterRefresh(worker.pid ?? null), "lost", "processo morto é lost");
+});
+
+test("pid reaproveitado (start_ticks diferente) conta como worker morto", async () => {
+  const worker = spawn("sleep", ["60"], { stdio: "ignore" });
+  // keep: simula reaproveitamento de pid: o registro guarda ticks de um processo que já não é este.
+  const status = await statusAfterRefresh(worker.pid ?? null, (taskId, store) => {
+    store.mutate((s) => {
+      s.tasks[taskId].worker_proc_start_ticks = "1";
+    });
+  });
+  assert.equal(status, "lost", "pid reaproveitado é outro processo");
+  worker.kill();
 });
