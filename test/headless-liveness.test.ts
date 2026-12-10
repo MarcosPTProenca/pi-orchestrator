@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { makeHarness } from "./fakes.ts";
-import { launchedHeadless, launcherFor } from "./fixtures/headless-worker.ts";
+import { procStartTicks } from "../src/shared/lock.ts";
+import { launchedHeadless, launcherFor, processGone } from "./fixtures/headless-worker.ts";
 import { Store } from "../src/shared/store.ts";
 import { join } from "node:path";
 
@@ -13,7 +14,7 @@ type Launch = (input: {
 
 // keep: monta o orquestrador com um launcher falso; o teste não gasta LLM e não depende do pi real.
 async function delegateWith(launch: Launch) {
-  const h = makeHarness({ extra: { launcher: { launch } } });
+  const h = makeHarness({ extra: { launcher: { launch, stop: () => Promise.resolve() } } });
   const t = await h.orch.delegate({
     project_path: h.project,
     role: "impl",
@@ -131,4 +132,59 @@ test("worker headless em turno (último evento agent_start) não falha por ocios
     "running",
     "trabalhando não é ocioso",
   );
+});
+
+// keep: RED do passo 6: cancelar uma tarefa headless viva encerra o processo do worker (pi), não só a tarefa.
+test("cancelar tarefa headless viva encerra o processo do worker", async () => {
+  const { worker, h, t } = await launchedHeadless();
+  assert.equal(h.orch.get(t.task_id).status, "running");
+  await h.orch.cancel(t.task_id);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(processGone(worker.pid!), true, "o processo do worker deve ter sido encerrado pelo cancel");
+});
+
+// keep: RED do passo 6, caminho após reinício: o backend do orquestrador não tem o processo em memória (Map vazio), mas o pid registrado ainda é o do worker; o cancel tem que encerrá-lo.
+test("cancelar após reinício encerra o worker pelo pid registrado, mesmo sem o processo em memória", async () => {
+  const worker = spawn("sleep", ["60"], { stdio: "ignore" });
+  const { HeadlessWorkerBackend } = await import("../src/worker/headless-backend.ts");
+  const h = makeHarness({ extra: { launcher: new HeadlessWorkerBackend() } });
+  const t = await h.orch.delegate({
+    project_path: h.project,
+    role: "impl",
+    request: "x",
+    objective: "x",
+    mode: "report",
+  });
+  new Store(join(h.stateDir, "state.json")).mutate((s) => {
+    s.tasks[t.task_id].backend = "headless";
+    s.tasks[t.task_id].worker_pid = worker.pid ?? null;
+    s.tasks[t.task_id].worker_proc_start_ticks = procStartTicks(worker.pid!);
+  });
+  await h.orch.cancel(t.task_id);
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(processGone(worker.pid!), true, "o worker registrado deve ser encerrado mesmo sem o Map do backend");
+});
+
+// keep: caminho com o processo em memória: o backend real lançou o worker, então o stop do backend é o que o encerra.
+test("cancelar com o processo em memória usa o stop do backend", async () => {
+  const { HeadlessWorkerBackend } = await import("../src/worker/headless-backend.ts");
+  const backend = new HeadlessWorkerBackend(true);
+  const stops: string[] = [];
+  const spy = {
+    launch: backend.launch.bind(backend),
+    stop: (taskId: string) => {
+      stops.push(taskId);
+      return backend.stop(taskId);
+    },
+  };
+  const h = makeHarness({ extra: { launcher: spy } });
+  const t = await h.orch.delegate({
+    project_path: h.project,
+    role: "impl",
+    request: "x",
+    objective: "x",
+    mode: "report",
+  });
+  await h.orch.cancel(t.task_id);
+  assert.deepEqual(stops, [t.task_id], "o cancel chama o stop do backend para a tarefa");
 });

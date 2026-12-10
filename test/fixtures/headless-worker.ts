@@ -12,6 +12,8 @@ export function launcherFor(pid: number | null) {
       if (pid) writeFileSync(join(input.taskDir, "worker.pid"), `${pid}\n`);
       return Promise.resolve({ backend: "headless" as const, task_id: "x", pid, proc_start_ticks: null });
     },
+    // keep: o processo é do teste, não do backend; stop não tem o que encerrar.
+    stop: () => Promise.resolve(),
   };
 }
 
@@ -39,4 +41,14 @@ export async function headlessDoneWorker(turns?: string) {
   });
   if (turns !== undefined) writeFileSync(join(t.task_dir, "turns.jsonl"), turns);
   return { worker, h, t };
+}
+
+// keep: verdadeiro se o processo já não existe (sinal 0 falha com ESRCH).
+export function processGone(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch {
+    return true;
+  }
 }

@@ -568,8 +568,17 @@ export class Orchestrator {
   }
 
   private async closeSurface(t: TaskRecord): Promise<void> {
+    if (t.backend === "headless") return this.stopHeadless(t);
     if (t.projected) await this.d.herdr.closeWorkspace(t.workspace_id);
     else await this.d.herdr.closeTab(t.tab_id);
+  }
+
+  // keep: encerra o worker headless pelo backend; se o backend não tem o processo (reinício), mata o pid registrado só se ele ainda for o worker (regra do lock).
+  private async stopHeadless(t: TaskRecord): Promise<void> {
+    await this.requireLauncher().stop(t.task_id);
+    if (t.worker_pid && isHolderAlive({ pid: t.worker_pid, proc_start_ticks: t.worker_proc_start_ticks ?? null })) {
+      process.kill(t.worker_pid, "SIGTERM");
+    }
   }
 
   private async assertSpacesFloor(): Promise<void> {
