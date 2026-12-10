@@ -91,7 +91,6 @@ case "$runtime" in
     if [ "$has_model" -eq 0 ]; then
       model_args=(--model "${rec_model:-pi-orch-durable/orchestrator}")
     fi
-    export PI_ORCH_LAUNCH_MODEL="${rec_model:-pi-orch-durable/orchestrator}"
     exec pi -e "$HERE/src/index.ts" -e "$HERE/src/durable-ext.ts" "${model_args[@]}" "$@"
     ;;
   *)
