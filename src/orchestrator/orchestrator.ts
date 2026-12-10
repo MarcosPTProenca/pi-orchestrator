@@ -1,4 +1,5 @@
 import { isHolderAlive, procStartTicks } from "../shared/lock.ts";
+import { headlessIdle } from "../shared/headless-idle.ts";
 import { workerSessionFile } from "../shared/session-file.ts";
 import { quotaReasonFromSession } from "../shared/worker-session-error.ts";
 import { resolveModel } from "../shared/models.ts";
@@ -1040,7 +1041,7 @@ export class Orchestrator {
       const reason = `pane ${owner === "missing" ? "não existe mais" : "trocou de agente"}`;
       return this.setTerminal(taskId, "lost", `${reason}. ${lostSummary(diagnosis)}`, diagnosis);
     }
-    return t.status === "running" ? this.failIfIdleWithoutReport(taskId, pane) : null;
+    return t.status === "running" ? this.failIfIdleWithoutReport(taskId, pane, t) : null;
   }
 
   forgetDeadTab(taskId: string): boolean {
@@ -2039,8 +2040,12 @@ export class Orchestrator {
   }
 
   // keep: o relógio só corre com pane ocioso ou aguardando; qualquer trabalho zera a contagem.
-  private failIfIdleWithoutReport(taskId: string, pane: PaneInfo | null): WatchEvent | null {
-    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+  private failIfIdleWithoutReport(taskId: string, pane: PaneInfo | null, t?: TaskRecord): WatchEvent | null {
+    // keep: worker headless não tem pane; ociosidade é o último evento de turno agent_settled gravado pelo shim.
+    const waiting =
+      t?.backend === "headless"
+        ? headlessIdle(t.task_dir)
+        : pane?.agent_status === "idle" || pane?.agent_status === "done";
     if (!waiting) {
       this.idleSince.delete(taskId);
       return null;

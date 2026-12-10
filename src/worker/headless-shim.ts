@@ -2,11 +2,14 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
-import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface HeadlessShimOptions {
   socketPath: string;
   piArgs: string[];
+  // keep: comando do pi; omitido = o pi do projeto ou do PATH. Injetável só para teste sem LLM.
+  piCommand?: string;
+  piCommandArgs?: string[];
 }
 
 function parseRecord(line: string): { id?: unknown; type?: unknown } | null {
@@ -44,7 +47,9 @@ export class HeadlessShim {
 
   async start(): Promise<void> {
     if (existsSync(this.opts.socketPath)) rmSync(this.opts.socketPath);
-    this.pi = spawn(piBinary(), this.opts.piArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    const command = this.opts.piCommand ?? piBinary();
+    const args = [...(this.opts.piCommandArgs ?? []), ...this.opts.piArgs];
+    this.pi = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
     // keep: o pid do pi fica na pasta da tarefa; o orquestrador confere a vida por ele, e não pelo bwrap nem pelo runner.
     writePidFile(join(dirname(this.opts.socketPath), "worker.pid"), this.pi.pid);
     this.pi.stdout.setEncoding("utf8");
@@ -86,6 +91,10 @@ export class HeadlessShim {
       if (!line) continue;
       // keep: saída do pi que não é JSON (log solto) não pode derrubar o shim.
       const rec = parseRecord(line);
+      // keep: o orquestrador sabe se o worker está ocioso pelo último evento de turno gravado em turns.jsonl.
+      if (rec?.type === "agent_start" || rec?.type === "agent_settled") {
+        appendFileSync(join(dirname(this.opts.socketPath), "turns.jsonl"), `${line}\n`);
+      }
       if (rec?.type === "response" && typeof rec.id === "string") {
         const client = this.clients.get(rec.id);
         this.clients.delete(rec.id);

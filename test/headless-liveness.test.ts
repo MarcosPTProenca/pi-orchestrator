@@ -53,13 +53,22 @@ test("worker_pid registrado é o do pi (lido de worker.pid), não o do launcher 
   launcherPid.kill();
 });
 
+// keep: o shim grava worker.pid ao subir o pi; o launcher falso faz o mesmo, para o lançamento não esperar o timeout.
+function launcherFor(pid: number | null) {
+  return {
+    launch: (input: { taskDir: string }) => {
+      mkdirSync(input.taskDir, { recursive: true });
+      if (pid) writeFileSync(join(input.taskDir, "worker.pid"), `${pid}\n`);
+      return Promise.resolve({ backend: "headless" as const, task_id: "x", pid, proc_start_ticks: null });
+    },
+  };
+}
+
 // keep: monta um worker headless com o pid dado, deixa o relógio passar e devolve o status depois do refresh.
 async function statusAfterRefresh(pid: number | null, mutate?: (t: string, store: Store) => void): Promise<string> {
   const h = makeHarness({
     extra: {
-      launcher: {
-        launch: () => Promise.resolve({ backend: "headless" as const, task_id: "x", pid, proc_start_ticks: null }),
-      },
+      launcher: launcherFor(pid),
     },
   });
   const t = await h.orch.delegate({
@@ -100,4 +109,44 @@ test("pid reaproveitado (start_ticks diferente) conta como worker morto", async 
   });
   assert.equal(status, "lost", "pid reaproveitado é outro processo");
   worker.kill();
+});
+
+// keep: worker headless com o stream de turnos dado; o relógio passa do limite de ociosidade e devolve o status.
+async function idleStatusAfter(turns: string): Promise<string> {
+  const worker = spawn("sleep", ["60"], { stdio: "ignore" });
+  const h = makeHarness({ extra: { launcher: launcherFor(worker.pid ?? null) } });
+  const t = await h.orch.delegate({
+    project_path: h.project,
+    role: "impl",
+    request: "x",
+    objective: "x",
+    mode: "report",
+  });
+  writeFileSync(join(t.task_dir, "turns.jsonl"), turns);
+  h.herdr.panesList = [];
+  h.clock.ms += 1 * 60_000;
+  await h.orch.refresh(t.task_id);
+  h.clock.ms += 15 * 60_000;
+  await h.orch.refresh(t.task_id);
+  const status = h.orch.get(t.task_id).status;
+  worker.kill();
+  return status;
+}
+
+// keep: RED do passo 4: o relógio ocioso de worker headless corre pelo agent_settled do stream, não pelo pane (que não existe).
+test("worker headless ocioso (último evento agent_settled) sem relatório vira failed após o limite", async () => {
+  assert.equal(
+    await idleStatusAfter('{"type":"agent_settled"}\n'),
+    "failed",
+    "ocioso sem relatório falha após o limite",
+  );
+});
+
+// keep: o lado oposto do passo 4: worker ainda em turno (último evento agent_start) não pode falhar por ociosidade.
+test("worker headless em turno (último evento agent_start) não falha por ociosidade", async () => {
+  assert.equal(
+    await idleStatusAfter('{"type":"agent_settled"}\n{"type":"agent_start"}\n'),
+    "running",
+    "trabalhando não é ocioso",
+  );
 });
