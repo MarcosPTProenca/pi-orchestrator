@@ -1,7 +1,10 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
 
 // keep: escrita atômica: grava num .tmp único do processo e renomeia; um crash no meio deixa o arquivo anterior intacto.
 export function writeJsonAtomic(file: string, value: unknown): void {
+  // keep: o diretório pai pode não existir no primeiro uso; criá-lo aqui evita ENOENT silencioso no ciclo ocioso.
+  mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmp, JSON.stringify(value));
   renameSync(tmp, file);
