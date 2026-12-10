@@ -1,5 +1,6 @@
 import { isHolderAlive, procStartTicks } from "../shared/lock.ts";
 import { headlessIdle } from "../shared/headless-idle.ts";
+import { sendPromptToWorker } from "./headless-send.ts";
 import { workerSessionFile } from "../shared/session-file.ts";
 import { quotaReasonFromSession } from "../shared/worker-session-error.ts";
 import { resolveModel } from "../shared/models.ts";
@@ -378,6 +379,12 @@ export class Orchestrator {
   constructor(deps: OrchDeps) {
     this.d = deps;
     this.workerBackend = deps.workerBackend ?? new HerdrWorkerBackend(deps.herdr);
+  }
+
+  // keep: envio segue o backend da tarefa. headless fala com o socket do shim; herdr segue pelo pane.
+  private sendVia(t: TaskRecord, text: string): Promise<void> {
+    if (t.backend === "headless") return sendPromptToWorker(t.task_dir, text);
+    return this.workerBackend.send(this.handleOf(t), text);
   }
 
   // keep: o handle é reconstruído do registro da tarefa; pane e terminal são os que o lançamento gravou.
@@ -1899,11 +1906,16 @@ export class Orchestrator {
   }
 
   private async sendToDone(t: TaskRecord, taskId: string, body: string, actionId: string): Promise<TaskRecord> {
-    const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
-    // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
-    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
-    if (!pane || pane.agent !== "pi" || !waiting)
-      throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    if (t.backend === "headless") {
+      // keep: headless não tem pane; ocioso é o último turno gravado pelo shim ser agent_settled.
+      if (!headlessIdle(t.task_dir)) throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    } else {
+      const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
+      // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
+      const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+      if (!pane || pane.agent !== "pi" || !waiting)
+        throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    }
     if (t.delegate_input) this.assertNotActive(t.delegate_input as unknown as DelegateInput);
     const report = this.reportPath(t);
     const previous = join(t.task_dir, `report-${this.d.newHex()}.json`);
@@ -1917,7 +1929,7 @@ export class Orchestrator {
     });
     this.startSendOutbox(taskId, actionId, undefined);
     try {
-      await this.workerBackend.send(this.handleOf(t), body);
+      await this.sendVia(t, body);
     } catch (err) {
       const recovered = this.settleSendPromptFailure(t, actionId, undefined, err, () => {
         if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
@@ -1941,7 +1953,7 @@ export class Orchestrator {
     const answered = t.pending_ask?.id;
     this.startSendOutbox(taskId, actionId, answered);
     try {
-      await this.workerBackend.send(this.handleOf(t), body);
+      await this.sendVia(t, body);
     } catch (err) {
       if (this.settleSendPromptFailure(t, actionId, answered, err)) return this.get(taskId);
       this.recordSend(t, body, answered === undefined ? "mensagem" : "resposta", answered ?? null, "falhou");
@@ -1996,7 +2008,7 @@ export class Orchestrator {
     const resolvedAction = actionId ?? sendActionId(taskId, undefined, this.d.newHex());
     this.startSendOutbox(taskId, resolvedAction, undefined);
     try {
-      await this.workerBackend.send(this.handleOf(t), text);
+      await this.sendVia(t, text);
     } catch (err) {
       if (this.settleSendPromptFailure(t, resolvedAction, undefined, err)) return this.get(taskId);
       this.recordSend(t, text, "resposta", null, "falhou");

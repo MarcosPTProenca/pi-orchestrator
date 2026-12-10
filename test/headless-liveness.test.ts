@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { makeHarness } from "./fakes.ts";
+import { launchedHeadless, launcherFor } from "./fixtures/headless-worker.ts";
 import { Store } from "../src/shared/store.ts";
 import { join } from "node:path";
 
@@ -53,17 +54,6 @@ test("worker_pid registrado é o do pi (lido de worker.pid), não o do launcher 
   launcherPid.kill();
 });
 
-// keep: o shim grava worker.pid ao subir o pi; o launcher falso faz o mesmo, para o lançamento não esperar o timeout.
-function launcherFor(pid: number | null) {
-  return {
-    launch: (input: { taskDir: string }) => {
-      mkdirSync(input.taskDir, { recursive: true });
-      if (pid) writeFileSync(join(input.taskDir, "worker.pid"), `${pid}\n`);
-      return Promise.resolve({ backend: "headless" as const, task_id: "x", pid, proc_start_ticks: null });
-    },
-  };
-}
-
 // keep: monta um worker headless com o pid dado, deixa o relógio passar e devolve o status depois do refresh.
 async function statusAfterRefresh(pid: number | null, mutate?: (t: string, store: Store) => void): Promise<string> {
   const h = makeHarness({
@@ -113,15 +103,7 @@ test("pid reaproveitado (start_ticks diferente) conta como worker morto", async 
 
 // keep: worker headless com o stream de turnos dado; o relógio passa do limite de ociosidade e devolve o status.
 async function idleStatusAfter(turns: string): Promise<string> {
-  const worker = spawn("sleep", ["60"], { stdio: "ignore" });
-  const h = makeHarness({ extra: { launcher: launcherFor(worker.pid ?? null) } });
-  const t = await h.orch.delegate({
-    project_path: h.project,
-    role: "impl",
-    request: "x",
-    objective: "x",
-    mode: "report",
-  });
+  const { worker, h, t } = await launchedHeadless();
   writeFileSync(join(t.task_dir, "turns.jsonl"), turns);
   h.herdr.panesList = [];
   h.clock.ms += 1 * 60_000;
