@@ -80,6 +80,8 @@ export interface TaskRecord {
   error: string | null;
   worktree_note?: string | null;
   reopened_from?: string | null;
+  // keep: #381, momento da última resposta do operador a blocked; some quando um relatório novo é aplicado.
+  answered_at?: string | null;
   deadline_notified?: boolean;
   // keep: status pego para aviso e ainda não entregue ao LLM/tela; sobrevive a queda do processo e é reenviado no início.
   delivery_pending?: string | null;
