@@ -57,7 +57,25 @@ if [ -z "${approver_override//[[:space:]]/}" ]; then
   fi
 fi
 # Orquestrador = agente Pi normal, com todas as ferramentas (inclusive subagents de pesquisa). O agente worker do pi-subagents está desabilitado em settings.json.
-runtime="${PI_ORCH_RUNTIME:-durable}"
+# keep: #392, reabrir com --session usa o runtime e o modelo gravados ao lado da sessão (<sessão>.launch); env explícita e --model prevalecem.
+session_file=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--session" ]; then session_file="$arg"; fi
+  prev="$arg"
+done
+rec_runtime=""
+rec_model=""
+if [ -n "$session_file" ] && [ -f "$session_file.launch" ]; then
+  rec_runtime="$(sed -n 's/^runtime=//p' "$session_file.launch" | head -1)"
+  rec_model="$(sed -n 's/^model=//p' "$session_file.launch" | head -1)"
+fi
+if [ -z "${PI_ORCH_RUNTIME+x}" ] && [ -n "$rec_runtime" ]; then
+  runtime="$rec_runtime"
+else
+  runtime="${PI_ORCH_RUNTIME:-durable}"
+fi
+export PI_ORCH_LAUNCH_RUNTIME="$runtime"
 case "$runtime" in
   legacy)
     exec pi -e "$HERE/src/index.ts" "$@"
@@ -71,7 +89,7 @@ case "$runtime" in
     done
     model_args=()
     if [ "$has_model" -eq 0 ]; then
-      model_args=(--model pi-orch-durable/orchestrator)
+      model_args=(--model "${rec_model:-pi-orch-durable/orchestrator}")
     fi
     exec pi -e "$HERE/src/index.ts" -e "$HERE/src/durable-ext.ts" "${model_args[@]}" "$@"
     ;;
