@@ -902,6 +902,7 @@ export class Orchestrator {
       x.last_report_key = key;
       x.notified = samePendingQuestion ? t.notified : false;
       x.reopened_from = reopened;
+      x.answered_at = null;
       x.error = null;
     });
     this.record(t, {
@@ -1991,6 +1992,7 @@ export class Orchestrator {
       x.status = "running";
       x.question = null;
       x.notified = true;
+      x.answered_at = this.iso();
     });
   }
 
@@ -2028,11 +2030,14 @@ export class Orchestrator {
     const ask = this.get(taskId).pending_ask;
     // keep: #394, cota esgotada não aparece no pane: o motivo real está no errorMessage da sessão do worker, então o erro de cota substitui a mensagem genérica de ociosidade.
     const quota = quotaReasonFromSession(workerSessionFile(this.get(taskId).task_dir));
+    const answered = this.get(taskId).answered_at;
     const error = quota
       ? `worker parou por cota: ${quota.slice(0, 240)}. Relance com outro modelo (orch_relaunch).`
-      : ask
-        ? `worker ficou ocioso por ${min} min aguardando resposta à pergunta "${ask.question.slice(0, 160)}"; a resposta não chegou. Responda com orch_send ou relance se necessário.`
-        : `worker ficou ocioso por ${min} min sem chamar orch_report; a tarefa não entregou relatório. Veja orch_logs e relance se necessário.`;
+      : answered
+        ? `resposta enviada em ${answered}, mas o worker ficou ocioso por ${min} min sem novo relatório (aguardando novo relatório); responda de novo, relance ou cancele.`
+        : ask
+          ? `worker ficou ocioso por ${min} min aguardando resposta à pergunta "${ask.question.slice(0, 160)}"; a resposta não chegou. Responda com orch_send ou relance se necessário.`
+          : `worker ficou ocioso por ${min} min sem chamar orch_report; a tarefa não entregou relatório. Veja orch_logs e relance se necessário.`;
     return this.setTerminal(taskId, "failed", error);
   }
 
