@@ -19,7 +19,7 @@ import {
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Api, CacheRetention, Message, Model, Models, Tool } from "@earendil-works/pi-ai";
 import { defaultStateDir, Store } from "../shared/store.ts";
-import { recordTurnTimeoutNotice } from "../shared/notices.ts";
+import { recordTurnTimeoutNotice, resolveTurnTimeoutNotices } from "../shared/notices.ts";
 import { createNativeToolBridge, type BridgeRound } from "./native-tool-bridge.ts";
 import {
   createNativeProviderStream,
@@ -391,7 +391,12 @@ export default function piDurableNativeChat(pi: ExtensionAPI): void {
         hosts.set(request.sessionId, hostPromise);
       }
       const host = await hostPromise;
-      return host.runRequest(request);
+      const response = await host.runRequest(request);
+      // keep: #383, resposta de um turno encerra os avisos de turno sem resposta.
+      try {
+        resolveTurnTimeoutNotices(new Store(join(defaultStateDir(), "state.json")), Date.now());
+      } catch {}
+      return response;
     },
     undefined,
     recordTurnFailure,

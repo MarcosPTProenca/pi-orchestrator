@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { withTurnTimeout } from "../src/durable/native-provider.ts";
 import { Store } from "../src/shared/store.ts";
-import { recordTurnTimeoutNotice, openNotices, resolveNotice } from "../src/shared/notices.ts";
+import {
+  recordTurnTimeoutNotice,
+  openNotices,
+  resolveNotice,
+  resolveTurnTimeoutNotices,
+} from "../src/shared/notices.ts";
 import { makeHarness } from "./fakes.ts";
 
 // keep: #383, o limite do turno do modelo precisa avisar o operador: o erro não pode ficar só no provider.
@@ -56,4 +61,26 @@ test("#383: aviso de turno aparece na inbox e no chat, e só sai quando resolvid
   resolveNotice(store, "turn-1", h.clock.ms);
   const afterResolve = await h.orch.inboxPage({ consume: true });
   assert.ok(!afterResolve.items.some((e) => e.kind === "notice"), "resolvido sai da inbox");
+});
+
+// keep: #383, o aviso de turno é informativo: some sozinho quando o orquestrador volta a responder, sem ação do operador.
+test("#383: aviso de turno some da inbox quando um turno posterior responde", async () => {
+  const h = makeHarness({});
+  const store = new Store(join(h.stateDir, "state.json"));
+  recordTurnTimeoutNotice(store, {
+    id: "turn-timeout-1",
+    message: "Turno do modelo sem resposta após 600000 ms",
+    now: h.clock.ms,
+  });
+  assert.ok(
+    (await h.orch.inboxPage({ consume: true })).items.some((e) => e.kind === "notice"),
+    "aberto antes da resposta",
+  );
+
+  resolveTurnTimeoutNotices(store, h.clock.ms);
+  assert.ok(
+    !(await h.orch.inboxPage({ consume: true })).items.some((e) => e.kind === "notice"),
+    "resolvido sozinho após resposta",
+  );
+  assert.equal(openNotices(store.load()).length, 0);
 });

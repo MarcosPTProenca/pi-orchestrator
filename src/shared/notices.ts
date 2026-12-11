@@ -46,3 +46,14 @@ export function markNoticeDelivered(store: Store, id: string): void {
     return true;
   });
 }
+
+// keep: #383, o aviso de turno se resolve sozinho quando um turno do modelo volta a responder; o operador não precisa agir.
+export function resolveTurnTimeoutNotices(store: Store, now: number): void {
+  if (!openNotices(store.load()).some((n) => n.id.startsWith("turn-timeout-"))) return;
+  store.mutate((state) => {
+    for (const n of Object.values(state.notices ?? {})) {
+      if (n.id.startsWith("turn-timeout-") && n.resolved_at === null) n.resolved_at = new Date(now).toISOString();
+    }
+    return true;
+  });
+}
