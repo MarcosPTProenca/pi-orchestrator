@@ -36,6 +36,10 @@ const CACHE_RETENTIONS = new Set<string>(["none", "short", "long"]);
 // keep: #422, o cancelamento de uma conversa tem prazo; um modelo que ignora o sinal não pode prender o abort do usuário.
 // shortcut: prazo fixo de 2 s; subir se um cancelamento legítimo de provider real passar disso.
 const CONVERSATION_ABORT_MS = 2_000;
+// keep: #422, o provider encerra um turno em 600 s (withTurnTimeout); pendente além disso no restart é turno travado.
+const TURN_LIMIT_MS = 600_000;
+// shortcut: 3 s para host.close; o processo segue saindo sem esperar a conversa travada, sem fechar o storage.
+const CLOSE_MS = 3_000;
 
 function settleWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
@@ -79,6 +83,7 @@ export interface DurableHostOptions {
   systemPrompt: string;
   stateDir?: string;
   retry?: HarnessSettings["retry"];
+  recoveryTimeoutMs?: number;
 }
 
 function configSignature(tools: readonly Tool[], systemPrompt: string): string {
@@ -129,7 +134,7 @@ type TurnOutcome = { kind: "settled"; settled: SettledSubmissionRecord } | { kin
 async function raceSubmissionTurn(
   sub: Submission,
   bridge: ReturnType<typeof createNativeToolBridge>,
-  abortConversation: () => Promise<void>,
+  abortTurn: (sub: Submission) => Promise<void>,
   signal: AbortSignal | undefined,
   onClearActive: () => void,
 ): Promise<TurnOutcome> {
@@ -152,13 +157,11 @@ async function raceSubmissionTurn(
     racers.push(
       new Promise<never>((_, reject) => {
         abortListener = () => {
-          abortInFlight = Promise.all([sub.abort(BACKGROUND_CONTEXT).catch(() => undefined), abortConversation()]).then(
-            () => {
-              bridge.cancelAll("Request aborted");
-              raceAbort.abort();
-              onClearActive();
-            },
-          );
+          abortInFlight = abortTurn(sub).then(() => {
+            bridge.cancelAll("Request aborted");
+            raceAbort.abort();
+            onClearActive();
+          });
           void abortInFlight.finally(() => reject(new Error("Request aborted")));
         };
         signal.addEventListener("abort", abortListener, { once: true });
@@ -218,6 +221,16 @@ export async function openDurableHost(opts: DurableHostOptions) {
   let recoveredAnswer: string | undefined;
   let conversationStuck = false;
 
+  // keep: #422, o abort do submission também pode não resolver; ambos os abortes têm prazo para o usuário não ficar preso.
+  const abortTurn = async (sub: Submission): Promise<void> => {
+    const subSettled = await settleWithin(
+      sub.abort(BACKGROUND_CONTEXT).catch(() => undefined),
+      CONVERSATION_ABORT_MS,
+    );
+    if (!subSettled) conversationStuck = true;
+    await abortConversation();
+  };
+
   const abortConversation = async (): Promise<void> => {
     const settled = await settleWithin(
       conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined),
@@ -238,12 +251,11 @@ export async function openDurableHost(opts: DurableHostOptions) {
   const awaitTurn = async (sub: Submission, signal: AbortSignal | undefined): Promise<NativeDurableResponse> => {
     if (signal?.aborted) {
       bridge.cancelAll("Request aborted");
-      await sub.abort(BACKGROUND_CONTEXT).catch(() => undefined);
-      await abortConversation();
+      await abortTurn(sub);
       activeSubmission = undefined;
       throw new Error("Request aborted");
     }
-    const winner = await raceSubmissionTurn(sub, bridge, abortConversation, signal, () => {
+    const winner = await raceSubmissionTurn(sub, bridge, abortTurn, signal, () => {
       activeSubmission = undefined;
     });
     if (winner.kind === "round") {
@@ -262,11 +274,19 @@ export async function openDurableHost(opts: DurableHostOptions) {
     const pendingSub = firstId !== undefined ? await harness.submission(firstId, BACKGROUND_CONTEXT) : undefined;
     harness.resume();
     if (pendingSub) {
+      const recovery = new AbortController();
+      // keep: #422, o turno pendente que passou do limite fica na fila da conversa mesmo com abort resolvido; a conversa tem de ser substituída.
+      const recoveryTimer = setTimeout(() => {
+        conversationStuck = true;
+        recovery.abort();
+      }, opts.recoveryTimeoutMs ?? TURN_LIMIT_MS);
       try {
-        const res = await awaitTurn(pendingSub, undefined);
+        const res = await awaitTurn(pendingSub, recovery.signal);
         if (res.kind === "text") recoveredAnswer = res.text;
       } catch {
         activeSubmission = undefined;
+      } finally {
+        clearTimeout(recoveryTimer);
       }
     } else {
       await harness.waitForIdle(BACKGROUND_CONTEXT);
@@ -316,7 +336,7 @@ export async function openDurableHost(opts: DurableHostOptions) {
       activeSubmission = sub;
       return awaitTurn(sub, request.signal);
     },
-    close: () => harness.close(BACKGROUND_CONTEXT),
+    close: () => settleWithin(harness.close(BACKGROUND_CONTEXT), CLOSE_MS).then(() => undefined),
   };
 }
 
