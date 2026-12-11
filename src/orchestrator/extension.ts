@@ -33,6 +33,18 @@ export default function orchestratorExtension(
   });
   pi.on("session_start", (_event, ctx) => core.refreshUsage(ctx.sessionManager.getEntries()));
   pi.on("agent_end", (_event, ctx) => core.refreshUsage(ctx.sessionManager.getEntries()));
+  // keep: trava de fim de turno; falha não derruba a sessão do operador.
+  pi.on("agent_end", () => {
+    core
+      .onTurnEnd()
+      .catch((err: unknown) =>
+        console.error(`pi-orch: trava de fim de turno falhou: ${err instanceof Error ? err.message : String(err)}`),
+      );
+  });
+  pi.on("input", (event) => {
+    if (event.source !== "extension") core.onUserInput();
+    return undefined;
+  });
   pi.on("session_start", (_event, ctx) => core.startSession(ctx.cwd));
   // keep: #392, grava runtime e modelo ao lado da sessão; falha de escrita não derruba a sessão do operador.
   pi.on("session_start", (_event, ctx) => {

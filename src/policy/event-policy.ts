@@ -33,6 +33,8 @@ export const EVENT_POLICY = {
   "tracker-closed": "routine",
   "tracker-close-pending": "decision",
   "worker-cleaned": "routine",
+  // keep: trava de fim de turno: aviso pendente que sobreviveu a um turno inteiro acorda o LLM para fechar o próximo passo (máx. 2 seguidos).
+  "turn-end-nudge": "decision",
 } as const satisfies Record<string, EventKind>;
 
 export function wakesLlm(kind: EventKind): boolean {
