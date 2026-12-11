@@ -459,7 +459,7 @@ export class FactoryCore {
   private readonly idleWatch = new IdleWatch();
   // keep: o marco do travamento é durável; reiniciar o orquestrador não recomeça a contagem.
   private readonly stallWatch = new StallWatch(join(defaultStateDir(), "stall-watch.json"));
-  private readonly prWatch = new PrActionWatch();
+  private readonly prWatch = new PrActionWatch(join(defaultStateDir(), "pr-actions.json"));
   private readonly fixMaxAttempts = envPositive(process.env.PI_ORCH_FIX_ATTEMPTS, 2);
   private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
     maxAttempts: this.fixMaxAttempts,
