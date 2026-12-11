@@ -27,6 +27,8 @@ export function sendPromptToWorker(taskDir: string, message: string): Promise<vo
       if (done || written) return;
       const c = connect(sock);
       client = c;
+      // keep: `error` e `close` da mesma tentativa chamam fail; só a primeira agenda a próxima, senão as tentativas dobram a cada 200 ms.
+      let retryScheduled = false;
       c.on("connect", () => {
         if (written) {
           c.destroy();
@@ -40,7 +42,10 @@ export function sendPromptToWorker(taskDir: string, message: string): Promise<vo
       const fail = (err: Error): void => {
         if (done || (c !== writer && writer !== null)) return;
         if (writer === null) {
-          setTimeout(attempt, 200);
+          if (!retryScheduled) {
+            retryScheduled = true;
+            setTimeout(attempt, 200);
+          }
           return;
         }
         done = true;

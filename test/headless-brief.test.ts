@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createServer, type Server } from "node:net";
 import { spawn } from "node:child_process";
@@ -230,4 +230,26 @@ test("cancelar worker headless done com pi ainda vivo encerra o processo", async
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(processGone(worker.pid!), true, "o pi de um worker done ainda vivo deve ser encerrado pelo cancel");
   (server as Server | null)?.close();
+});
+
+// keep: RED da revisão: `error` e `close` da mesma tentativa agendavam uma nova tentativa cada; as tentativas dobravam a cada 200 ms enquanto o socket não existia.
+test("espera pelo socket sem multiplicar tentativas de conexão", async () => {
+  const { sendPromptToWorker } = await import("../src/orchestrator/headless-send.ts");
+  const dir = mkdtempSync(join(tmpdir(), "retry-"));
+  const server = createServer((c) => {
+    c.once("data", (d) => {
+      const { id } = JSON.parse(String(d).trim()) as { id: string };
+      c.end(`${JSON.stringify({ id, type: "response", success: true })}\n`);
+    });
+  });
+  const sent = sendPromptToWorker(dir, "brief");
+  try {
+    await new Promise((r) => setTimeout(r, 3500));
+    const handles = (process as unknown as { _getActiveHandles(): unknown[] })._getActiveHandles().length;
+    assert.ok(handles < 50, `${handles} handles ativos: tentativas se multiplicaram`);
+  } finally {
+    await new Promise<void>((r) => server.listen(join(dir, "worker.sock"), () => r()));
+    await sent;
+    server.close();
+  }
 });
