@@ -33,6 +33,12 @@ import { latestAsk } from "../shared/ask.ts";
 import { formatActionBody, hasDurableAck } from "../shared/ack.ts";
 import { launchActionId, sendActionId, stableEventId, type OutboxEntry, type OutboxStatus } from "../shared/outbox.ts";
 import {
+  markNoticeDelivered,
+  openNotices,
+  resolveNotice as resolveOrchNotice,
+  type OrchNotice,
+} from "../shared/notices.ts";
+import {
   DIALOGUE_BUDGET_DEFAULT,
   judgeAsk,
   newDialogue,
@@ -932,6 +938,25 @@ export class Orchestrator {
     return best?.report ?? null;
   }
 
+  // keep: #383, aviso do orquestrador não é tarefa: task_id fica como marcador fixo.
+  private noticeEvent(n: OrchNotice): WatchEvent {
+    return {
+      event_id: n.id,
+      task_id: "orquestrador",
+      project_id: "orquestrador",
+      status: "failed",
+      result: null,
+      question: null,
+      artifacts: [],
+      error: n.message,
+      kind: "notice",
+    };
+  }
+
+  resolveNotice(id: string): boolean {
+    return resolveOrchNotice(this.d.store, id, this.d.now());
+  }
+
   private toEvent(t: TaskRecord): WatchEvent {
     return {
       event_id: stableEventId({ task_id: t.task_id, status: t.status }, t.last_report_key),
@@ -1277,7 +1302,12 @@ export class Orchestrator {
     ];
     const shown = ordered.slice(0, opts.limit ?? ordered.length);
     for (const t of shown) if (consume && t.status !== "blocked") this.takeNotice(t.task_id);
-    return { items: shown.map((t) => this.toEvent(t)), omitted: ordered.length - shown.length };
+    // keep: #383, avisos do orquestrador ficam na inbox até o operador resolver, antes das tarefas.
+    const notices = openNotices(this.d.store.load()).map((n) => this.noticeEvent(n));
+    return {
+      items: [...notices, ...shown.map((t) => this.toEvent(t))],
+      omitted: ordered.length - shown.length,
+    };
   }
 
   private takePending(taskId: string): WatchEvent | null {
@@ -1436,7 +1466,8 @@ export class Orchestrator {
   }
 
   markEventDelivered(e: WatchEvent): void {
-    if (e.kind === "ask" && e.ask_id !== undefined) this.markAskDelivered(e.task_id, e.ask_id);
+    if (e.kind === "notice" && e.event_id !== undefined) markNoticeDelivered(this.d.store, e.event_id);
+    else if (e.kind === "ask" && e.ask_id !== undefined) this.markAskDelivered(e.task_id, e.ask_id);
     else if (e.kind === "replan" && e.replan_id !== undefined) {
       this.d.store.mutate((state) => {
         const t = state.tasks[e.task_id];
@@ -1512,6 +1543,10 @@ export class Orchestrator {
       if (!p || p.delivered || asked.has(t.task_id) || t.status !== "running") continue;
       if (this.hasBlockedSendOutbox(outboxMap, t.task_id, p.id)) continue;
       out.push(this.toAskEvent(t, p));
+    }
+    // keep: #383, aviso do orquestrador vai ao chat uma vez; a inbox o mantém até resolver.
+    for (const n of openNotices(this.d.store.load())) {
+      if (!n.delivered) out.push(this.noticeEvent(n));
     }
     for (const t of this.owned()) {
       const rp = t.pending_replan;

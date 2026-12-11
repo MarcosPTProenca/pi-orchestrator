@@ -28,7 +28,7 @@ export interface WatchEvent {
   error: string | null;
   correction?: string | null;
   // keep: aviso de pergunta operacional ou hand-back PLAN_REVIEW do worker; não encerra a tarefa.
-  kind?: "ask" | "replan";
+  kind?: "ask" | "replan" | "notice";
   ask_id?: string;
   replan_id?: string;
   hint?: string | null;

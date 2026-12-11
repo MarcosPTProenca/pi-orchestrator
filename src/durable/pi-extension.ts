@@ -18,7 +18,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { Api, CacheRetention, Message, Model, Models, Tool } from "@earendil-works/pi-ai";
-import { defaultStateDir } from "../shared/store.ts";
+import { defaultStateDir, Store } from "../shared/store.ts";
+import { recordTurnTimeoutNotice, resolveTurnTimeoutNotices } from "../shared/notices.ts";
 import { createNativeToolBridge, type BridgeRound } from "./native-tool-bridge.ts";
 import {
   createNativeProviderStream,
@@ -348,34 +349,58 @@ function parseModelRef(selected: string): { provider: string; modelId: string } 
   return { provider: selected.slice(0, slash), modelId: selected.slice(slash + 1) };
 }
 
+// keep: #383, o limite de turno vira aviso no estado do orquestrador; falha ao gravar não derruba o provider.
+function recordTurnFailure(err: Error): void {
+  try {
+    recordTurnTimeoutNotice(new Store(join(defaultStateDir(), "state.json")), {
+      id: `turn-timeout-${Date.now()}`,
+      message: err.message,
+      now: Date.now(),
+    });
+  } catch (recordErr) {
+    console.error(
+      `pi-orch: aviso de turno não gravado: ${recordErr instanceof Error ? recordErr.message : String(recordErr)}`,
+    );
+  }
+}
+
 export default function piDurableNativeChat(pi: ExtensionAPI): void {
   let modelsPromise: Promise<ModelRuntime> | undefined;
   const hosts = new Map<string, Promise<Awaited<ReturnType<typeof openDurableHost>>>>();
-  const run = createNativeProviderStream(async (request) => {
-    const dir = join(
-      resolveDurableStateDir(process.env),
-      createHash("sha256").update(request.sessionId).digest("hex").slice(0, 24),
-    );
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    modelsPromise ??= ModelRuntime.create({ refreshOnCreate: false });
-    const models = await modelsPromise;
-    const modelRef = parseModelRef(process.env.PI_ORCH_DURABLE_MODEL ?? DEFAULT_MODEL);
-    let hostPromise = hosts.get(request.sessionId);
-    if (!hostPromise) {
-      hostPromise = openDurableHost({
-        dbPath: join(dir, SQLITE_FILE),
-        models,
-        modelRef,
-        cacheRetention: resolveCacheRetention(process.env, Boolean(process.stdin.isTTY)),
-        tools: request.tools,
-        systemPrompt: request.systemPrompt,
-        stateDir: process.env.PI_ORCH_STATE_DIR,
-      });
-      hosts.set(request.sessionId, hostPromise);
-    }
-    const host = await hostPromise;
-    return host.runRequest(request);
-  });
+  const run = createNativeProviderStream(
+    async (request) => {
+      const dir = join(
+        resolveDurableStateDir(process.env),
+        createHash("sha256").update(request.sessionId).digest("hex").slice(0, 24),
+      );
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      modelsPromise ??= ModelRuntime.create({ refreshOnCreate: false });
+      const models = await modelsPromise;
+      const modelRef = parseModelRef(process.env.PI_ORCH_DURABLE_MODEL ?? DEFAULT_MODEL);
+      let hostPromise = hosts.get(request.sessionId);
+      if (!hostPromise) {
+        hostPromise = openDurableHost({
+          dbPath: join(dir, SQLITE_FILE),
+          models,
+          modelRef,
+          cacheRetention: resolveCacheRetention(process.env, Boolean(process.stdin.isTTY)),
+          tools: request.tools,
+          systemPrompt: request.systemPrompt,
+          stateDir: process.env.PI_ORCH_STATE_DIR,
+        });
+        hosts.set(request.sessionId, hostPromise);
+      }
+      const host = await hostPromise;
+      const response = await host.runRequest(request);
+      // keep: #383, resposta de um turno encerra os avisos de turno sem resposta.
+      try {
+        resolveTurnTimeoutNotices(new Store(join(defaultStateDir(), "state.json")), Date.now());
+      } catch {}
+      return response;
+    },
+    undefined,
+    recordTurnFailure,
+  );
   const model: Model<Api> = {
     id: MODEL_ID,
     name: "Orchestrator via Pi Durable",
