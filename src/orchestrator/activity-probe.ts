@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { rpcSilenceMs } from "../shared/rpc-activity.ts";
 
 const SKIP = new Set(["node_modules", ".git"]);
 const MAX_ENTRIES = 2000;
@@ -52,9 +53,16 @@ export function activityOf(
   pid: number | null | undefined,
   path: string | null | undefined,
   now: number,
-): { childAlive: boolean; worktreeAgeMs: number | null } {
+  taskDir?: string | null,
+): { childAlive: boolean; worktreeAgeMs: number | null; rpcSilenceMs: number | null } {
   let alive = false;
   let age: number | null = null;
+  let rpc: number | null = null;
+  try {
+    rpc = rpcSilenceMs(taskDir, now);
+  } catch {
+    rpc = null;
+  }
   try {
     alive = pid ? childAlive(pid) : false;
   } catch {
@@ -65,5 +73,5 @@ export function activityOf(
   } catch {
     age = null;
   }
-  return { childAlive: alive, worktreeAgeMs: age };
+  return { childAlive: alive, worktreeAgeMs: age, rpcSilenceMs: rpc };
 }

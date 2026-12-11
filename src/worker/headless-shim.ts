@@ -1,3 +1,4 @@
+import { markRpcActivity } from "../shared/rpc-activity.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -69,6 +70,7 @@ export class HeadlessShim {
   }
 
   private onPiData(chunk: string): void {
+    markRpcActivity(dirname(this.opts.socketPath), Date.now());
     this.buf += chunk;
     let i: number;
     while ((i = this.buf.indexOf("\n")) >= 0) {
