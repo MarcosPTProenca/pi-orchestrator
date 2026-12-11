@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { maskSecrets } from "../shared/logs.ts";
 
-export const FINAL_MESSAGE_FILE = "final-message.txt";
+const FINAL_MESSAGE_FILE = "final-message.txt";
 // keep: #387, limite para o texto final não virar log; o relatório oficial continua sendo o orch_report.
 // shortcut: texto acima de 4000 caracteres é cortado no fim; quem precisar da íntegra lê a sessão. Subir se o corte esconder pendência.
 const MAX_CHARS = 4000;
