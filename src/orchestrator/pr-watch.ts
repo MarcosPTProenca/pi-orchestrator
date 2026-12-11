@@ -12,17 +12,27 @@ export function prVerdict(s: PrState): PrVerdict {
 }
 
 // keep: uma chave por evento lógico (tarefa+PR+head+tipo); a claim é síncrona, então a primeira checagem vence.
+// keep: reivindicação de aviso é durável; depois de restart, um aviso já enviado não é reenviado. Falha libera a chave para nova tentativa.
 export class NoticeClaims {
-  private claimed = new Set<string>();
+  private claimed: Set<string>;
+
+  constructor(private readonly file?: string) {
+    this.claimed = new Set(this.file ? readJsonOr<string[]>(this.file, []) : []);
+  }
 
   claim(key: string): boolean {
     if (this.claimed.has(key)) return false;
     this.claimed.add(key);
+    this.save();
     return true;
   }
 
   release(key: string): void {
-    this.claimed.delete(key);
+    if (this.claimed.delete(key)) this.save();
+  }
+
+  private save(): void {
+    if (this.file) writeJsonAtomic(this.file, [...this.claimed]);
   }
 }
 
