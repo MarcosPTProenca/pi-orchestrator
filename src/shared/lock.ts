@@ -26,7 +26,8 @@ function readOwner(file: string): Owner | null {
   }
 }
 
-function procStartTicks(pid: number): string | null {
+// keep: campo 22 de /proc/<pid>/stat (início do processo). Mesma leitura usada pelo lock do orquestrador.
+export function procStartTicks(pid: number): string | null {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const close = stat.lastIndexOf(")");
@@ -50,7 +51,8 @@ function alive(pid: number): boolean {
   }
 }
 
-function isHolderAlive(holder: Owner): boolean {
+// keep: mesma regra de vida para o lock do orquestrador e para o worker headless: pid vivo e, se gravado, o início do processo igual.
+export function isHolderAlive(holder: Pick<Owner, "pid" | "proc_start_ticks">): boolean {
   if (!alive(holder.pid)) return false;
   if (!holder.proc_start_ticks) return true;
   const currentTicks = procStartTicks(holder.pid);

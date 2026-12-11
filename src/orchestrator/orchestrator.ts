@@ -1,9 +1,13 @@
+import { isHolderAlive, procStartTicks } from "../shared/lock.ts";
+import { headlessIdle } from "../shared/headless-idle.ts";
+import { sendPromptToWorker } from "./headless-send.ts";
 import { workerSessionFile } from "../shared/session-file.ts";
 import { quotaReasonFromSession } from "../shared/worker-session-error.ts";
 import { resolveModel } from "../shared/models.ts";
 import { workerAgentName, workerTabName } from "../shared/label.ts";
 import { workerPresentation } from "../shared/presentation.ts";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -313,12 +317,20 @@ export function headlessLaunchCommand(p: {
     ...env,
     "node",
     "--import",
-    "tsx",
+    tsxLoaderPath(),
     headlessRunnerPath(),
     socket,
+    // keep: o pi do worker headless precisa do modo rpc; sem ele sobe em modo interativo, lê o terminal e nenhum comando JSONL é respondido. O modo fica aqui, não em piArgs, que é compartilhado com o Herdr.
     "pi",
+    "--mode",
+    "rpc",
     ...p.piArgs,
   ]);
+}
+
+// keep: o tsx é resolvido pelo módulo do projeto, não pelo cwd: a worktree da tarefa não tem node_modules.
+function tsxLoaderPath(): string {
+  return createRequire(import.meta.url).resolve("tsx");
 }
 
 // keep: o runner fica no mesmo pacote; resolve pelo módulo atual, como o worker-ext.
@@ -354,6 +366,20 @@ function launchCommand(p: LaunchParts): string[] {
   ]);
 }
 
+// keep: o shim grava worker.pid logo ao subir o pi; espera curta e limitada, sem timer solto.
+async function readWorkerPid(taskDir: string, timeoutMs = 10_000): Promise<number | null> {
+  const file = join(taskDir, "worker.pid");
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (existsSync(file)) {
+      const pid = Number(readFileSync(file, "utf8").trim());
+      if (Number.isInteger(pid) && pid > 0) return pid;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return null;
+}
+
 export class Orchestrator {
   private readonly d: OrchDeps;
   private scope?: string;
@@ -368,6 +394,12 @@ export class Orchestrator {
   constructor(deps: OrchDeps) {
     this.d = deps;
     this.workerBackend = deps.workerBackend ?? new HerdrWorkerBackend(deps.herdr);
+  }
+
+  // keep: envio segue o backend da tarefa. headless fala com o socket do shim; herdr segue pelo pane.
+  private sendVia(t: TaskRecord, text: string): Promise<void> {
+    if (t.backend === "headless") return sendPromptToWorker(t.task_dir, text);
+    return this.workerBackend.send(this.handleOf(t), text);
   }
 
   // keep: o handle é reconstruído do registro da tarefa; pane e terminal são os que o lançamento gravou.
@@ -551,8 +583,17 @@ export class Orchestrator {
   }
 
   private async closeSurface(t: TaskRecord): Promise<void> {
+    if (t.backend === "headless") return this.stopHeadless(t);
     if (t.projected) await this.d.herdr.closeWorkspace(t.workspace_id);
     else await this.d.herdr.closeTab(t.tab_id);
+  }
+
+  // keep: encerra o worker headless pelo backend; se o backend não tem o processo (reinício), mata o pid registrado só se ele ainda for o worker (regra do lock).
+  private async stopHeadless(t: TaskRecord): Promise<void> {
+    await this.requireLauncher().stop(t.task_id);
+    if (t.worker_pid && isHolderAlive({ pid: t.worker_pid, proc_start_ticks: t.worker_proc_start_ticks ?? null })) {
+      process.kill(t.worker_pid, "SIGTERM");
+    }
   }
 
   private async assertSpacesFloor(): Promise<void> {
@@ -810,12 +851,29 @@ export class Orchestrator {
             }),
             stateDir: dirname(this.d.tasksDir),
           });
-          const handle = await this.requireLauncher().launch({ taskId, taskDir, piArgs: cmd, command: cmd });
+          const handle = await this.requireLauncher().launch({
+            taskId,
+            taskDir,
+            piArgs: cmd,
+            command: cmd,
+            cwd: worktree,
+          });
+          // keep: o pid do lançamento é o do bwrap; o pi é o que o shim grava em worker.pid. Sem o arquivo, o worker não é conferível.
+          const piPid = await readWorkerPid(taskDir);
+          const workerPid = piPid ?? handle.pid;
           this.update(taskId, (t) => {
             t.backend = "headless";
-            t.worker_pid = handle.pid;
+            t.worker_pid = workerPid;
+            t.worker_proc_start_ticks = workerPid ? procStartTicks(workerPid) : null;
             t.status = "running";
           });
+          // keep: em rpc o argumento posicional do pi é descartado e nenhum turno começa; o brief vai por prompt no socket, com a mesma mensagem do modo Herdr.
+          // keep: o brief leva o marcador action_id; a extensão grava o ack quando o turno começa, e o orquestrador reconcilia por ele.
+          const launchAction = sendActionId(taskId, undefined, this.d.newHex());
+          await sendPromptToWorker(
+            taskDir,
+            formatActionBody(launchMessage(join(taskDir, "brief.md"), false, intake.mode, false), launchAction),
+          );
           return this.get(taskId);
         }
         const surface = await this.openSurface({ input, projected, projectId, worktree, taskId, taskDir, toolPolicy });
@@ -1046,7 +1104,7 @@ export class Orchestrator {
       const reason = `pane ${owner === "missing" ? "não existe mais" : "trocou de agente"}`;
       return this.setTerminal(taskId, "lost", `${reason}. ${lostSummary(diagnosis)}`, diagnosis);
     }
-    return t.status === "running" ? this.failIfIdleWithoutReport(taskId, pane) : null;
+    return t.status === "running" ? this.failIfIdleWithoutReport(taskId, pane, t) : null;
   }
 
   forgetDeadTab(taskId: string): boolean {
@@ -1914,11 +1972,16 @@ export class Orchestrator {
   }
 
   private async sendToDone(t: TaskRecord, taskId: string, body: string, actionId: string): Promise<TaskRecord> {
-    const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
-    // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
-    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
-    if (!pane || pane.agent !== "pi" || !waiting)
-      throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    if (t.backend === "headless") {
+      // keep: headless não tem pane; ocioso é o último turno gravado pelo shim ser agent_settled.
+      if (!headlessIdle(t.task_dir)) throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    } else {
+      const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id && p.terminal_id === t.terminal_id);
+      // keep: o Herdr reporta "done" no painel de quem já terminou a vez; é o mesmo estado de espera por mensagem que "idle".
+      const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+      if (!pane || pane.agent !== "pi" || !waiting)
+        throw new Error("o worker não está disponível e ocioso; nada foi enviado");
+    }
     if (t.delegate_input) this.assertNotActive(t.delegate_input as unknown as DelegateInput);
     const report = this.reportPath(t);
     const previous = join(t.task_dir, `report-${this.d.newHex()}.json`);
@@ -1932,7 +1995,7 @@ export class Orchestrator {
     });
     this.startSendOutbox(taskId, actionId, undefined);
     try {
-      await this.workerBackend.send(this.handleOf(t), body);
+      await this.sendVia(t, body);
     } catch (err) {
       const recovered = this.settleSendPromptFailure(t, actionId, undefined, err, () => {
         if (existsSync(previous) && !existsSync(report)) renameSync(previous, report);
@@ -1956,7 +2019,7 @@ export class Orchestrator {
     const answered = t.pending_ask?.id;
     this.startSendOutbox(taskId, actionId, answered);
     try {
-      await this.workerBackend.send(this.handleOf(t), body);
+      await this.sendVia(t, body);
     } catch (err) {
       if (this.settleSendPromptFailure(t, actionId, answered, err)) return this.get(taskId);
       this.recordSend(t, body, answered === undefined ? "mensagem" : "resposta", answered ?? null, "falhou");
@@ -2011,7 +2074,7 @@ export class Orchestrator {
     const resolvedAction = actionId ?? sendActionId(taskId, undefined, this.d.newHex());
     this.startSendOutbox(taskId, resolvedAction, undefined);
     try {
-      await this.workerBackend.send(this.handleOf(t), text);
+      await this.sendVia(t, text);
     } catch (err) {
       if (this.settleSendPromptFailure(t, resolvedAction, undefined, err)) return this.get(taskId);
       this.recordSend(t, text, "resposta", null, "falhou");
@@ -2044,14 +2107,23 @@ export class Orchestrator {
   private async paneOwnership(
     t: TaskRecord,
   ): Promise<{ owner: "owned" | "missing" | "mismatch"; pane: PaneInfo | null }> {
+    // keep: worker headless não tem pane; a vida é a do processo registrado (pid + proc_start_ticks), pela mesma regra do lock.
+    if (t.backend === "headless") {
+      const alive = isHolderAlive({ pid: t.worker_pid ?? 0, proc_start_ticks: t.worker_proc_start_ticks ?? null });
+      return { owner: alive ? "owned" : "missing", pane: null };
+    }
     const pane = (await this.d.herdr.panes()).find((p) => p.pane_id === t.pane_id) ?? null;
     if (!pane) return { owner: "missing", pane: null };
     return { owner: pane.terminal_id === t.terminal_id ? "owned" : "mismatch", pane };
   }
 
   // keep: o relógio só corre com pane ocioso ou aguardando; qualquer trabalho zera a contagem.
-  private failIfIdleWithoutReport(taskId: string, pane: PaneInfo | null): WatchEvent | null {
-    const waiting = pane?.agent_status === "idle" || pane?.agent_status === "done";
+  private failIfIdleWithoutReport(taskId: string, pane: PaneInfo | null, t?: TaskRecord): WatchEvent | null {
+    // keep: worker headless não tem pane; ociosidade é o último evento de turno agent_settled gravado pelo shim.
+    const waiting =
+      t?.backend === "headless"
+        ? headlessIdle(t.task_dir)
+        : pane?.agent_status === "idle" || pane?.agent_status === "done";
     if (!waiting) {
       this.idleSince.delete(taskId);
       return null;
@@ -2083,7 +2155,16 @@ export class Orchestrator {
   private async cancelLocked(taskId: string): Promise<TaskRecord> {
     this.assertCanEnd(taskId);
     const t = this.get(taskId);
-    if (!isActive(t.status)) return t;
+    // keep: worker headless concluído pode ter o pi ainda vivo (ele sai só depois do turno); cancelar encerra o processo mesmo com a tarefa terminal, sem reabrir o status.
+    if (!isActive(t.status)) {
+      if (
+        t.backend === "headless" &&
+        isHolderAlive({ pid: t.worker_pid ?? 0, proc_start_ticks: t.worker_proc_start_ticks ?? null })
+      ) {
+        await this.stopHeadless(t);
+      }
+      return t;
+    }
     const owner = await this.ownership(t);
     if (owner === "mismatch") {
       throw new Error(`pane ${t.pane_id} não corresponde mais à tarefa ${taskId}; nada foi encerrado`);

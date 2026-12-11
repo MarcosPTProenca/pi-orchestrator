@@ -5,7 +5,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeadlessShim } from "../src/worker/headless-shim.ts";
+
+isolatePiAgentDir("shim");
 import { sendToShim } from "./fixtures/shim-client.ts";
+import { isolatePiAgentDir } from "./fixtures/pi-agent-dir.ts";
 
 // keep: RED da sobrevivência (passo 3 da F1): o shim mantém o pi vivo quando o cliente (orquestrador) cai, e um novo cliente reconecta no mesmo socket.
 // keep: o pi real roda aqui (sem bwrap); o teste mede o protocolo e o ciclo de vida, não o isolamento.

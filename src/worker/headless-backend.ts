@@ -10,6 +10,8 @@ export interface HeadlessLaunch {
   readonly taskDir: string;
   readonly piArgs: string[];
   readonly command: string[];
+  // keep: pasta de trabalho do worker (a worktree da tarefa); sem ela o pi herda o cwd do orquestrador.
+  readonly cwd?: string;
 }
 
 // keep: comando registrado para o teste enxergar o lançamento exato sem subir o pi.
@@ -32,7 +34,7 @@ export class HeadlessWorkerBackend implements WorkerBackend {
     if (!bin) throw new Error("comando de lançamento vazio");
     // keep: a saída do lançamento vai para runner.log na pasta da tarefa; sem isso um worker que não sobe fica sem motivo visível.
     const log = openSync(join(launch.taskDir, "runner.log"), "a");
-    const child = spawn(bin, args, { detached: true, stdio: ["ignore", log, log] });
+    const child = spawn(bin, args, { detached: true, cwd: launch.cwd, stdio: ["ignore", log, log] });
     closeSync(log);
     const pid = await new Promise<number>((resolve, reject) => {
       child.once("error", reject);

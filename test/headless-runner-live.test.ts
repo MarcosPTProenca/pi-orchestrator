@@ -5,6 +5,9 @@ import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeadlessWorkerBackend } from "../src/worker/headless-backend.ts";
+import { isolatePiAgentDir } from "./fixtures/pi-agent-dir.ts";
+
+isolatePiAgentDir("live");
 
 // keep: fim a fim sem bwrap: o backend executa o runner com o comando montado no mesmo formato do orquestrador; um cliente no socket recebe get_state do pi real.
 const runner = join(process.cwd(), "src/worker/headless-runner.ts");

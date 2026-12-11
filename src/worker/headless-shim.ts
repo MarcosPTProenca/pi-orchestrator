@@ -2,12 +2,15 @@ import { markRpcActivity } from "../shared/rpc-activity.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createServer, type Server, type Socket } from "node:net";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
-import { existsSync, rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { appendFileSync, existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
 export interface HeadlessShimOptions {
   socketPath: string;
   piArgs: string[];
+  // keep: comando do pi; omitido = o pi do projeto ou do PATH. Injetável só para teste sem LLM.
+  piCommand?: string;
+  piCommandArgs?: string[];
 }
 
 function parseRecord(line: string): { id?: unknown; type?: unknown } | null {
@@ -28,17 +31,32 @@ export function piBinary(): string {
   return existsSync(local) ? local : "pi";
 }
 
+// keep: escrita atômica (tmp + rename) para o orquestrador nunca ler o pid pela metade.
+function writePidFile(file: string, pid: number | undefined): void {
+  if (pid === undefined) return;
+  writeFileSync(`${file}.tmp`, `${pid}\n`);
+  renameSync(`${file}.tmp`, file);
+}
+
 export class HeadlessShim {
   private pi: ChildProcessWithoutNullStreams | null = null;
   private server: Server | null = null;
   private readonly clients = new Map<string, Socket>();
+  private readonly exitCallbacks: Array<() => void> = [];
   private buf = "";
 
   constructor(private readonly opts: HeadlessShimOptions) {}
 
   async start(): Promise<void> {
     if (existsSync(this.opts.socketPath)) rmSync(this.opts.socketPath);
-    this.pi = spawn(piBinary(), this.opts.piArgs, { stdio: ["pipe", "pipe", "pipe"] });
+    const command = this.opts.piCommand ?? piBinary();
+    const args = [...(this.opts.piCommandArgs ?? []), ...this.opts.piArgs];
+    this.pi = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.pi.on("exit", () => {
+      for (const cb of this.exitCallbacks) cb();
+    });
+    // keep: o pid do pi fica na pasta da tarefa; o orquestrador confere a vida por ele, e não pelo bwrap nem pelo runner.
+    writePidFile(join(dirname(this.opts.socketPath), "worker.pid"), this.pi.pid);
     this.pi.stdout.setEncoding("utf8");
     this.pi.stdout.on("data", (d: string) => this.onPiData(d));
     this.pi.stderr.resume();
@@ -79,12 +97,21 @@ export class HeadlessShim {
       if (!line) continue;
       // keep: saída do pi que não é JSON (log solto) não pode derrubar o shim.
       const rec = parseRecord(line);
+      // keep: o orquestrador sabe se o worker está ocioso pelo último evento de turno gravado em turns.jsonl.
+      if (rec?.type === "agent_start" || rec?.type === "agent_settled") {
+        appendFileSync(join(dirname(this.opts.socketPath), "turns.jsonl"), `${line}\n`);
+      }
       if (rec?.type === "response" && typeof rec.id === "string") {
         const client = this.clients.get(rec.id);
         this.clients.delete(rec.id);
         client?.write(`${line}\n`);
       }
     }
+  }
+
+  // keep: avisa quando o pi termina, para o runner sair junto e não deixar o sandbox aberto.
+  onExit(cb: () => void): void {
+    this.exitCallbacks.push(cb);
   }
 
   pid(): number | null {

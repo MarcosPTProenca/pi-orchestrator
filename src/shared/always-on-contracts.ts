@@ -56,5 +56,14 @@ export function isCard(value: unknown): value is Card {
 
 // keep: contrato do backend do worker; o orquestrador depende só desta interface, e a implementação (herdr ou headless) é injetada pela borda.
 export interface WorkerBackend {
-  launch(launch: { taskId: string; taskDir: string; command: string[]; piArgs: string[] }): Promise<WorkerHandle>;
+  // keep: cwd é a worktree da tarefa; o worker não pode herdar o cwd do orquestrador.
+  launch(launch: {
+    taskId: string;
+    taskDir: string;
+    command: string[];
+    piArgs: string[];
+    cwd?: string;
+  }): Promise<WorkerHandle>;
+  // keep: encerra o worker lançado por taskId; se o processo não está mais em memória (reinício), não faz nada e o chamador usa o pid registrado.
+  stop(taskId: string): Promise<void>;
 }
