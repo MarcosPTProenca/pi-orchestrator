@@ -22,6 +22,7 @@ import { REPORT_STATUSES, validateReport } from "../shared/contract.ts";
 import { appendAsk, askRefusal, ASK_KINDS, readAsks } from "../shared/ask.ts";
 import { appendAck, parseIncomingAckMarkers } from "../shared/ack.ts";
 import { fallbackReportFor, lastModelError } from "./fallback.ts";
+import { saveFinalMessage } from "./final-message.ts";
 import { STALL_IDLE_MS, STALL_MAX_RETRIES, StallWatchdog } from "./stall-watchdog.ts";
 import { postToHook } from "../shared/hook.ts";
 import { addCacheWarmUsage, addNewUsage, newUsage, turnsFromState, type UsageState } from "../shared/usage.ts";
@@ -397,6 +398,12 @@ class WorkerRuntime {
   private readonly taskId = process.env.PI_ORCH_TASK_ID;
   private readonly taskDir = process.env.PI_ORCH_TASK_DIR;
   private async finish(messages: unknown[], invalidReason: string | null): Promise<void> {
+    // keep: #387, o texto final do turno vai para a pasta da tarefa, lido pelo orquestrador; não é entregue ao operador por este caminho.
+    try {
+      saveFinalMessage(this.taskDir!, messages);
+    } catch {
+      // keep: falha de gravação do texto final não pode impedir o relatório.
+    }
     const file = join(this.taskDir!, "report.json");
     if (!existsSync(file)) {
       const report = {
