@@ -7,6 +7,7 @@ import { resolveModel } from "../shared/models.ts";
 import { workerAgentName, workerTabName } from "../shared/label.ts";
 import { workerPresentation } from "../shared/presentation.ts";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -310,12 +311,20 @@ export function headlessLaunchCommand(p: {
     ...env,
     "node",
     "--import",
-    "tsx",
+    tsxLoaderPath(),
     headlessRunnerPath(),
     socket,
+    // keep: o pi do worker headless precisa do modo rpc; sem ele sobe em modo interativo, lê o terminal e nenhum comando JSONL é respondido. O modo fica aqui, não em piArgs, que é compartilhado com o Herdr.
     "pi",
+    "--mode",
+    "rpc",
     ...p.piArgs,
   ]);
+}
+
+// keep: o tsx é resolvido pelo módulo do projeto, não pelo cwd: a worktree da tarefa não tem node_modules.
+function tsxLoaderPath(): string {
+  return createRequire(import.meta.url).resolve("tsx");
 }
 
 // keep: o runner fica no mesmo pacote; resolve pelo módulo atual, como o worker-ext.
@@ -836,7 +845,13 @@ export class Orchestrator {
             }),
             stateDir: dirname(this.d.tasksDir),
           });
-          const handle = await this.requireLauncher().launch({ taskId, taskDir, piArgs: cmd, command: cmd });
+          const handle = await this.requireLauncher().launch({
+            taskId,
+            taskDir,
+            piArgs: cmd,
+            command: cmd,
+            cwd: worktree,
+          });
           // keep: o pid do lançamento é o do bwrap; o pi é o que o shim grava em worker.pid. Sem o arquivo, o worker não é conferível.
           const piPid = await readWorkerPid(taskDir);
           const workerPid = piPid ?? handle.pid;
@@ -846,6 +861,13 @@ export class Orchestrator {
             t.worker_proc_start_ticks = workerPid ? procStartTicks(workerPid) : null;
             t.status = "running";
           });
+          // keep: em rpc o argumento posicional do pi é descartado e nenhum turno começa; o brief vai por prompt no socket, com a mesma mensagem do modo Herdr.
+          // keep: o brief leva o marcador action_id; a extensão grava o ack quando o turno começa, e o orquestrador reconcilia por ele.
+          const launchAction = sendActionId(taskId, undefined, this.d.newHex());
+          await sendPromptToWorker(
+            taskDir,
+            formatActionBody(launchMessage(join(taskDir, "brief.md"), false, intake.mode, false), launchAction),
+          );
           return this.get(taskId);
         }
         const surface = await this.openSurface({ input, projected, projectId, worktree, taskId, taskDir, toolPolicy });
@@ -2098,7 +2120,16 @@ export class Orchestrator {
   private async cancelLocked(taskId: string): Promise<TaskRecord> {
     this.assertCanEnd(taskId);
     const t = this.get(taskId);
-    if (!isActive(t.status)) return t;
+    // keep: worker headless concluído pode ter o pi ainda vivo (ele sai só depois do turno); cancelar encerra o processo mesmo com a tarefa terminal, sem reabrir o status.
+    if (!isActive(t.status)) {
+      if (
+        t.backend === "headless" &&
+        isHolderAlive({ pid: t.worker_pid ?? 0, proc_start_ticks: t.worker_proc_start_ticks ?? null })
+      ) {
+        await this.stopHeadless(t);
+      }
+      return t;
+    }
     const owner = await this.ownership(t);
     if (owner === "mismatch") {
       throw new Error(`pane ${t.pane_id} não corresponde mais à tarefa ${taskId}; nada foi encerrado`);

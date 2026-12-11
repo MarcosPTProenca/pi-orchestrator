@@ -1,20 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { makeHarness } from "./fakes.ts";
 import { procStartTicks } from "../src/shared/lock.ts";
-import { launchedHeadless, launcherFor, processGone } from "./fixtures/headless-worker.ts";
+import { launchedHeadless, launcherFor, launcherWithPids, processGone } from "./fixtures/headless-worker.ts";
 import { Store } from "../src/shared/store.ts";
 import { join } from "node:path";
 
-type Launch = (input: {
-  taskDir: string;
-}) => Promise<{ backend: "headless"; task_id: string; pid: number | null; proc_start_ticks: null }>;
-
 // keep: monta o orquestrador com um launcher falso; o teste não gasta LLM e não depende do pi real.
-async function delegateWith(launch: Launch) {
-  const h = makeHarness({ extra: { launcher: { launch, stop: () => Promise.resolve() } } });
+async function delegateWith(launch: ReturnType<typeof launcherFor>) {
+  const h = makeHarness({ extra: { launcher: launch } });
   const t = await h.orch.delegate({
     project_path: h.project,
     role: "impl",
@@ -22,15 +18,16 @@ async function delegateWith(launch: Launch) {
     objective: "x",
     mode: "report",
   });
-  return { rec: h.orch.get(t.task_id), taskDir: t.task_dir };
+  // keep: o socket falso fica aberto até o launcher ser parado; sem isso o arquivo de teste não termina.
+  const rec = h.orch.get(t.task_id);
+  await launch.stop(t.task_id);
+  return { rec, taskDir: t.task_dir };
 }
 
 // keep: RED do passo 2: o registro guarda o pid do processo do worker e os ticks dele (reaproveitamento de pid).
 test("lançamento headless grava o pid do worker real e proc_start_ticks", async () => {
   const worker = spawn("sleep", ["60"], { stdio: "ignore" });
-  const { rec } = await delegateWith(() =>
-    Promise.resolve({ backend: "headless", task_id: "x", pid: worker.pid ?? null, proc_start_ticks: null }),
-  );
+  const { rec } = await delegateWith(launcherFor(worker.pid ?? null));
   assert.equal(rec.backend, "headless");
   assert.equal(rec.worker_pid, worker.pid, "pid registrado é o do worker");
   assert.ok(rec.worker_proc_start_ticks, "proc_start_ticks gravado no lançamento");
@@ -45,11 +42,7 @@ test("lançamento headless grava o pid do worker real e proc_start_ticks", async
 test("worker_pid registrado é o do pi (lido de worker.pid), não o do launcher bwrap", async () => {
   const piStandIn = spawn("sleep", ["60"], { stdio: "ignore" });
   const launcherPid = spawn("sleep", ["60"], { stdio: "ignore" });
-  const { rec } = await delegateWith((input) => {
-    mkdirSync(input.taskDir, { recursive: true });
-    writeFileSync(`${input.taskDir}/worker.pid`, `${piStandIn.pid}\n`);
-    return Promise.resolve({ backend: "headless", task_id: "x", pid: launcherPid.pid ?? null, proc_start_ticks: null });
-  });
+  const { rec } = await delegateWith(launcherWithPids(piStandIn.pid ?? 0, launcherPid.pid ?? 0));
   assert.equal(rec.worker_pid, piStandIn.pid, "pid registrado é o do pi, não o do launcher");
   piStandIn.kill();
   launcherPid.kill();
@@ -57,9 +50,10 @@ test("worker_pid registrado é o do pi (lido de worker.pid), não o do launcher 
 
 // keep: monta um worker headless com o pid dado, deixa o relógio passar e devolve o status depois do refresh.
 async function statusAfterRefresh(pid: number | null, mutate?: (t: string, store: Store) => void): Promise<string> {
+  const launcher = launcherFor(pid);
   const h = makeHarness({
     extra: {
-      launcher: launcherFor(pid),
+      launcher,
     },
   });
   const t = await h.orch.delegate({
@@ -73,7 +67,9 @@ async function statusAfterRefresh(pid: number | null, mutate?: (t: string, store
   h.herdr.panesList = [];
   h.clock.ms += 5 * 60_000;
   await h.orch.refresh(t.task_id);
-  return h.orch.get(t.task_id).status;
+  const status = h.orch.get(t.task_id).status;
+  await launcher.stop(t.task_id);
+  return status;
 }
 
 // keep: RED do passo 3: a vida de um worker headless vem do processo registrado (pid + proc_start_ticks), não do pane do Herdr.
@@ -104,16 +100,18 @@ test("pid reaproveitado (start_ticks diferente) conta como worker morto", async 
 
 // keep: worker headless com o stream de turnos dado; o relógio passa do limite de ociosidade e devolve o status.
 async function idleStatusAfter(turns: string): Promise<string> {
-  const { worker, h, t } = await launchedHeadless();
-  writeFileSync(join(t.task_dir, "turns.jsonl"), turns);
-  h.herdr.panesList = [];
-  h.clock.ms += 1 * 60_000;
-  await h.orch.refresh(t.task_id);
-  h.clock.ms += 15 * 60_000;
-  await h.orch.refresh(t.task_id);
-  const status = h.orch.get(t.task_id).status;
-  worker.kill();
-  return status;
+  const { h, t, close } = await launchedHeadless();
+  try {
+    writeFileSync(join(t.task_dir, "turns.jsonl"), turns);
+    h.herdr.panesList = [];
+    h.clock.ms += 1 * 60_000;
+    await h.orch.refresh(t.task_id);
+    h.clock.ms += 15 * 60_000;
+    await h.orch.refresh(t.task_id);
+    return h.orch.get(t.task_id).status;
+  } finally {
+    await close();
+  }
 }
 
 // keep: RED do passo 4: o relógio ocioso de worker headless corre pelo agent_settled do stream, não pelo pane (que não existe).
@@ -136,18 +134,22 @@ test("worker headless em turno (último evento agent_start) não falha por ocios
 
 // keep: RED do passo 6: cancelar uma tarefa headless viva encerra o processo do worker (pi), não só a tarefa.
 test("cancelar tarefa headless viva encerra o processo do worker", async () => {
-  const { worker, h, t } = await launchedHeadless();
-  assert.equal(h.orch.get(t.task_id).status, "running");
-  await h.orch.cancel(t.task_id);
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(processGone(worker.pid!), true, "o processo do worker deve ter sido encerrado pelo cancel");
+  const { worker, h, t, close } = await launchedHeadless();
+  try {
+    assert.equal(h.orch.get(t.task_id).status, "running");
+    await h.orch.cancel(t.task_id);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(processGone(worker.pid!), true, "o processo do worker deve ter sido encerrado pelo cancel");
+  } finally {
+    await close();
+  }
 });
 
 // keep: RED do passo 6, caminho após reinício: o backend do orquestrador não tem o processo em memória (Map vazio), mas o pid registrado ainda é o do worker; o cancel tem que encerrá-lo.
 test("cancelar após reinício encerra o worker pelo pid registrado, mesmo sem o processo em memória", async () => {
   const worker = spawn("sleep", ["60"], { stdio: "ignore" });
-  const { HeadlessWorkerBackend } = await import("../src/worker/headless-backend.ts");
-  const h = makeHarness({ extra: { launcher: new HeadlessWorkerBackend() } });
+  // keep: o lançamento é um fake (não spawna bwrap); o que o teste prova é o cancel depois de um reinício, com o worker registrado.
+  const h = makeHarness({ extra: { launcher: launcherFor(null) } });
   const t = await h.orch.delegate({
     project_path: h.project,
     role: "impl",
@@ -167,14 +169,14 @@ test("cancelar após reinício encerra o worker pelo pid registrado, mesmo sem o
 
 // keep: caminho com o processo em memória: o backend real lançou o worker, então o stop do backend é o que o encerra.
 test("cancelar com o processo em memória usa o stop do backend", async () => {
-  const { HeadlessWorkerBackend } = await import("../src/worker/headless-backend.ts");
-  const backend = new HeadlessWorkerBackend(true);
+  // keep: o lançamento é um fake com socket (o brief precisa ser aceito); o que o teste prova é o stop chamado pelo cancel.
+  const fake = launcherFor(null);
   const stops: string[] = [];
   const spy = {
-    launch: backend.launch.bind(backend),
+    launch: (input: Parameters<typeof fake.launch>[0]) => fake.launch(input),
     stop: (taskId: string) => {
       stops.push(taskId);
-      return backend.stop(taskId);
+      return fake.stop(taskId);
     },
   };
   const h = makeHarness({ extra: { launcher: spy } });
@@ -185,6 +187,10 @@ test("cancelar com o processo em memória usa o stop do backend", async () => {
     objective: "x",
     mode: "report",
   });
-  await h.orch.cancel(t.task_id);
-  assert.deepEqual(stops, [t.task_id], "o cancel chama o stop do backend para a tarefa");
+  try {
+    await h.orch.cancel(t.task_id);
+    assert.deepEqual(stops, [t.task_id], "o cancel chama o stop do backend para a tarefa");
+  } finally {
+    await fake.stop(t.task_id);
+  }
 });

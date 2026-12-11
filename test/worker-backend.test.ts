@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { makeHarness, writeReport, FakeHerdr } from "./fakes.ts";
+import { launcherFor } from "./fixtures/headless-worker.ts";
 import { HerdrWorkerBackend, type WorkerHandle } from "../src/orchestrator/worker-backend.ts";
-import { HeadlessWorkerBackend } from "../src/worker/headless-backend.ts";
 
 test("HerdrWorkerBackend abre a superfície do worker e devolve o handle com pane e tab", async () => {
   const herdr = new FakeHerdr();
@@ -56,10 +56,17 @@ const input = (project: string) => ({
   mode: "report" as const,
 });
 
-test("backend headless: delegate lança sem chamar o Herdr para criar aba ou rodar comando", async () => {
-  const headlessBackend = new HeadlessWorkerBackend(true);
-  const h = makeHarness({ extra: { launcher: headlessBackend } });
+// keep: o lançamento headless envia o brief pelo socket; o fixture sobe esse socket sem subir um pi real.
+async function delegateOnFixture() {
+  const fixture = launcherFor(null);
+  const h = makeHarness({ extra: { launcher: fixture } });
   const t = await h.orch.delegate(input(h.project));
+  await fixture.stop(t.task_id);
+  return { h, t };
+}
+
+test("backend headless: delegate lança sem chamar o Herdr para criar aba ou rodar comando", async () => {
+  const { h, t } = await delegateOnFixture();
   assert.equal(h.herdr.opsOf("createTab").length, 0, "headless não cria aba no Herdr");
   assert.equal(h.herdr.opsOf("runInPane").length, 0, "headless não roda comando em pane");
   assert.equal(t.status, "running");
@@ -67,9 +74,7 @@ test("backend headless: delegate lança sem chamar o Herdr para criar aba ou rod
 });
 
 test("backend headless grava o WorkerHandle com pid na tarefa", async () => {
-  const headlessBackend = new HeadlessWorkerBackend(true);
-  const h = makeHarness({ extra: { launcher: headlessBackend } });
-  const t = await h.orch.delegate(input(h.project));
+  const { t } = await delegateOnFixture();
   // keep: em dry-run não há pi real; o pid fica null, e só um lançamento real grava número.
   assert.equal(t.worker_pid, null, "dry-run do headless não tem pid real");
   assert.equal(t.backend, "headless");

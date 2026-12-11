@@ -41,6 +41,7 @@ export class HeadlessShim {
   private pi: ChildProcessWithoutNullStreams | null = null;
   private server: Server | null = null;
   private readonly clients = new Map<string, Socket>();
+  private readonly exitCallbacks: Array<() => void> = [];
   private buf = "";
 
   constructor(private readonly opts: HeadlessShimOptions) {}
@@ -50,6 +51,9 @@ export class HeadlessShim {
     const command = this.opts.piCommand ?? piBinary();
     const args = [...(this.opts.piCommandArgs ?? []), ...this.opts.piArgs];
     this.pi = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    this.pi.on("exit", () => {
+      for (const cb of this.exitCallbacks) cb();
+    });
     // keep: o pid do pi fica na pasta da tarefa; o orquestrador confere a vida por ele, e não pelo bwrap nem pelo runner.
     writePidFile(join(dirname(this.opts.socketPath), "worker.pid"), this.pi.pid);
     this.pi.stdout.setEncoding("utf8");
@@ -101,6 +105,11 @@ export class HeadlessShim {
         client?.write(`${line}\n`);
       }
     }
+  }
+
+  // keep: avisa quando o pi termina, para o runner sair junto e não deixar o sandbox aberto.
+  onExit(cb: () => void): void {
+    this.exitCallbacks.push(cb);
   }
 
   pid(): number | null {

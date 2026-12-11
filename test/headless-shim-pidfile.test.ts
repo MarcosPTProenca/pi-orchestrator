@@ -46,3 +46,28 @@ test("o shim grava agent_start e agent_settled em turns.jsonl (pi falso, sem LLM
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// keep: RED do passo 7: o shim sai quando o pi sai; sem isso o runner e o sandbox ficam vivos depois do pi morrer (vazamento).
+test("o shim termina quando o pi termina", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shim-exit-"));
+  const sock = join(dir, "worker.sock");
+  const shim = new HeadlessShim({
+    socketPath: sock,
+    piArgs: ["--mode", "rpc"],
+    piCommand: process.execPath,
+    piCommandArgs: ["-e", "setTimeout(()=>{}, 300)"],
+  });
+  let exited = false;
+  shim.onExit(() => {
+    exited = true;
+  });
+  try {
+    await shim.start();
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline && !exited) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(exited, true, "o shim sinaliza saída quando o pi termina");
+  } finally {
+    await shim.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

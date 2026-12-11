@@ -9,7 +9,8 @@ if (!parsed.socketPath) {
 }
 const shim = new HeadlessShim({ socketPath: parsed.socketPath, piArgs: parsed.piArgs });
 await shim.start();
-// keep: o runner só sai quando o shim para (sinal do orquestrador ou pi encerrado).
+// keep: o runner sai quando o orquestrador manda parar (sinal) ou quando o pi termina; sem o segundo caso o sandbox fica aberto depois do pi morrer.
 const stop = () => void shim.stop().then(() => process.exit(0));
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
+shim.onExit(stop);
