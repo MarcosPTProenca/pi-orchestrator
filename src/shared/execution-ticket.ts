@@ -11,6 +11,8 @@ export interface ValidationPolicy {
   schema_version: number;
   commands: string[];
   exceptions: { check: string; reason: string }[];
+  // keep: #382, contagem de testes passando no master; ausente = sem exigência (tickets antigos seguem iguais).
+  baseline_tests?: number | null;
 }
 
 interface AcceptanceCriterion {
@@ -199,7 +201,20 @@ export function parseValidationPolicy(raw: unknown, allowEmpty = false): Validat
     if (reason === "") throw new Error(`exceção sem justificativa: ${check}`);
     return { check, reason };
   });
-  return { schema_version: POLICY_SCHEMA_VERSION, commands, exceptions };
+  const rawBaseline = o.baseline_tests;
+  if (
+    rawBaseline !== undefined &&
+    rawBaseline !== null &&
+    (!Number.isInteger(rawBaseline) || (rawBaseline as number) < 0)
+  )
+    throw new Error("baseline_tests precisa ser inteiro não negativo");
+  const baseline = typeof rawBaseline === "number" ? rawBaseline : null;
+  return {
+    schema_version: POLICY_SCHEMA_VERSION,
+    commands,
+    exceptions,
+    ...(baseline === null ? {} : { baseline_tests: baseline }),
+  };
 }
 
 export function validationFromScripts(
