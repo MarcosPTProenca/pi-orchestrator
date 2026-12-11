@@ -141,7 +141,7 @@ const PR_CHECK_MS = envPositive(process.env.PI_ORCH_PR_CHECK_MIN, 5) * 60_000;
 const here = dirname(fileURLToPath(import.meta.url));
 
 // keep: no escopo do módulo, não da instância: o mesmo arquivo pode ser carregado 2x no processo (-e + .pi/extensions), e cada instância tem estado próprio.
-const mergeNotices = new NoticeClaims();
+const mergeNotices = new NoticeClaims(join(defaultStateDir(), "notice-claims.json"));
 
 function readFailedCheckLog(runId: number | undefined, cwd: string, remote: string): Promise<string | null> {
   if (!runId) return Promise.resolve(null);
