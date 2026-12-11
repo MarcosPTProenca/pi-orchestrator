@@ -50,12 +50,12 @@ test("aviso que persiste ao segundo fim de turno recebe nudge", async () => {
   }
 });
 
-// keep: teto de 2 nudges seguidos sem entrada do operador: o núcleo tem que respeitar o teto, não só o backstop isolado.
-test("sem entrada do operador, nunca passa de 2 nudges seguidos", async () => {
+// keep: decisão do operador: um nudge por aviso. Nudgeado, o aviso é marcado como entregue e não volta a ser cutucado, mesmo com seis fins de turno presos.
+test("aviso preso recebe exatamente um nudge em seis fins de turno", async () => {
   const { env, sent, core } = setup();
   try {
     for (let i = 0; i < 6; i++) await core.onTurnEnd();
-    assert.ok(sent.length <= 2, `esperado no máximo 2 nudges, saíram ${sent.length}`);
+    assert.equal(sent.length, 1, `esperado 1 nudge por aviso, saíram ${sent.length}`);
   } finally {
     env.restore();
   }
