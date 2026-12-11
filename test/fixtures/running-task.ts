@@ -5,6 +5,7 @@ import { HerdrCli } from "../../src/shared/herdr.ts";
 import { join } from "node:path";
 import { Store } from "../../src/shared/store.ts";
 import { scopeKey } from "../../src/shared/lock.ts";
+import { markRpcActivity } from "../../src/shared/rpc-activity.ts";
 
 // keep: grava uma tarefa em execução no estado temporário; extra leva campos como worker_pid e worktree_path.
 export function seedRunningTask(
@@ -67,4 +68,10 @@ export function tempOrchState(prefix: string): {
       rmSync(root, { recursive: true, force: true });
     },
   };
+}
+
+// keep: marca o stream RPC recente numa tarefa headless: o shim gravaria isso a cada linha do pi.
+export function seedRpcActivity(taskDir: string, now: number): void {
+  mkdirSync(taskDir, { recursive: true });
+  markRpcActivity(taskDir, now);
 }

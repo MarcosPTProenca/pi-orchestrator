@@ -1,7 +1,7 @@
 import { connect } from "node:net";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HeadlessShim } from "../src/worker/headless-shim.ts";
@@ -52,6 +52,23 @@ test("linha não JSON enviada ao socket não derruba o shim", async () => {
     });
     const ok = parseResponse(await sendToShim(sock, { id: "c", type: "get_state" }));
     assert.equal(ok.success, true, "o shim segue respondendo depois de uma linha inválida");
+  } finally {
+    await shim.stop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// keep: o shim grava a atividade do stream RPC na pasta da tarefa (a pasta do socket): o orquestrador lê isso para não confundir worker ativo com travado.
+test("o shim grava a hora da última linha do pi na pasta da tarefa", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shim-act-"));
+  const sock = join(dir, "worker.sock");
+  const shim = new HeadlessShim({ socketPath: sock, piArgs: ["--mode", "rpc", "--no-session"] });
+  try {
+    await shim.start();
+    const before = Date.now();
+    parseResponse(await sendToShim(sock, { id: "act", type: "get_state" }));
+    const marked = Number(readFileSync(join(dir, "rpc-activity"), "utf8").trim());
+    assert.ok(marked >= before - 1000, "a marca tem que ser recente");
   } finally {
     await shim.stop();
     rmSync(dir, { recursive: true, force: true });
