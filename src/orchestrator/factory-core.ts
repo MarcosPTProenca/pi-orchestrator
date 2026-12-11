@@ -10,6 +10,7 @@ import { DEFAULT_PRIORITY, pickModel, checkRequestedQuota, readQuota, type Provi
 import { HerdrCli } from "../shared/herdr.ts";
 import { availableModels, resolveModel } from "../shared/models.ts";
 import { Orchestrator, type DelegateInput, type WatchEvent } from "./orchestrator.ts";
+import { TurnEndBackstop } from "./turn-end-backstop.ts";
 import {
   prFromUrl,
   fetchPrState,
@@ -125,7 +126,12 @@ export async function runIdlePass<TLive>(opts: {
     opts.onHerdrFailure();
   }
   if (live !== undefined) opts.onLive(live);
-  for (const step of opts.steps) await step().catch(() => undefined);
+  // keep: falha de passo vai para o log com a causa; não para no passo seguinte (PR, planos) e não some em silêncio.
+  for (const step of opts.steps) {
+    await step().catch((err: unknown) => {
+      console.error(`pi-orch: passo do ciclo ocioso falhou: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
 }
 const IDLE_CHECK_MS = envPositive(process.env.PI_ORCH_IDLE_MS, 60_000);
 const IDLE_REMIND_MS = envPositive(process.env.PI_ORCH_IDLE_REMIND_MIN, 15) * 60_000;
@@ -261,6 +267,28 @@ export class FactoryCore {
       console.error(`pi-orch: aviso ${item.key} não entregue após 3 tentativas; fica pendente para o próximo início`);
     },
   );
+  private readonly backstop = new TurnEndBackstop();
+  // keep: chave estável do aviso para a trava de fim de turno; event_id quando existe, senão tarefa+tipo+status.
+  private noticeKeyOf(e: WatchEvent): string {
+    return e.event_id ?? `${e.task_id}:${e.kind ?? "status"}:${e.status}`;
+  }
+  // keep: no fim do turno, aviso que sobreviveu a um turno inteiro vira nudge com triggerTurn; a entrega confirmada tira o pendente.
+  async onTurnEnd(): Promise<void> {
+    if (!this.lifecycle.canDeliver()) return;
+    const pending = await this.orch.pendingNotices();
+    const toNudge = this.backstop.onTurnEnd(pending.map((event) => ({ key: this.noticeKeyOf(event), event })));
+    if (toNudge.length === 0) return;
+    emitEvent(this.eventSink, EVENT_POLICY["turn-end-nudge"], {
+      customType: "orch-event",
+      content: toNudge.map((b) => this.eventTextFor(b.event)).join("\n\n---\n\n"),
+      display: false,
+      details: toNudge.map((b) => b.event),
+    });
+    for (const b of toNudge) this.orch.markEventDelivered(b.event);
+  }
+  onUserInput(): void {
+    this.backstop.onUserInput();
+  }
   askTextFor(event: WatchEvent): string {
     return event.kind === "replan" ? replanMessageFor(event) : askMessageFor(event);
   }
@@ -429,7 +457,8 @@ export class FactoryCore {
     } catch {}
   }
   private readonly idleWatch = new IdleWatch();
-  private readonly stallWatch = new StallWatch();
+  // keep: o marco do travamento é durável; reiniciar o orquestrador não recomeça a contagem.
+  private readonly stallWatch = new StallWatch(join(defaultStateDir(), "stall-watch.json"));
   private readonly prWatch = new PrActionWatch();
   private readonly fixMaxAttempts = envPositive(process.env.PI_ORCH_FIX_ATTEMPTS, 2);
   private readonly fixLoop = new FixLoopStore(join(defaultStateDir(), "fix-loop.json"), {
