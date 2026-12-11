@@ -68,6 +68,7 @@ const CHANNEL: Record<string, "tela" | "acorda"> = {
   "tracker-closed": "tela",
   "tracker-close-pending": "acorda",
   "worker-cleaned": "tela",
+  "turn-end-nudge": "acorda",
 };
 
 test("tabela da política: todo tipo de evento tem canal explícito, e rotineiros nunca vão ao contexto", () => {
