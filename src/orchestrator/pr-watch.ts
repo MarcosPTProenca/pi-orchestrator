@@ -1,3 +1,4 @@
+import { readJsonOr, writeJsonAtomic } from "../shared/atomic-json.ts";
 import { FAILING, type PrState } from "../shared/prs.ts";
 import type { TaskRecord } from "../shared/contract.ts";
 
@@ -74,13 +75,18 @@ export function failingChecks(s: PrState): string[] {
   ];
 }
 
+// keep: a marca de ação por head é durável; depois de restart, a mesma ação para o mesmo head não é enviada de novo.
 export class PrActionWatch {
-  private acted = new Map<string, string>();
+  private acted: Map<string, string>;
+
+  constructor(private readonly file?: string) {
+    this.acted = new Map(Object.entries(this.file ? readJsonOr<Record<string, string>>(this.file, {}) : {}));
+  }
 
   shouldAct(taskId: string, headOid: string, active: boolean, kind: PrAction): boolean {
     const key = `${taskId}|${kind}`;
     if (!active) {
-      this.acted.delete(key);
+      if (this.acted.delete(key)) this.save();
       return false;
     }
     return this.acted.get(key) !== headOid;
@@ -88,10 +94,16 @@ export class PrActionWatch {
 
   markActed(taskId: string, headOid: string, kind: PrAction): void {
     this.acted.set(`${taskId}|${kind}`, headOid);
+    this.save();
   }
 
   forget(taskId: string): void {
     for (const kind of ["conflict", "ci"] as const) this.acted.delete(`${taskId}|${kind}`);
+    this.save();
+  }
+
+  private save(): void {
+    if (this.file) writeJsonAtomic(this.file, Object.fromEntries(this.acted));
   }
 }
 
