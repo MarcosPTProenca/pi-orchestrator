@@ -1021,7 +1021,10 @@ export class FactoryCore {
       const now = Date.now();
       if (text !== null && this.stallWatch.observe(task.task_id, text, now, STALL_MIN * 60_000)) {
         // keep: antes de declarar travamento, processo filho vivo ou worktree gravada na janela contam como atividade.
-        const verdict = workerLooksActive(activityOf(task.worker_pid, task.worktree_path, now), STALL_MIN * 60_000);
+        const verdict = workerLooksActive(
+          activityOf(task.worker_pid, task.worktree_path, now, task.task_dir),
+          STALL_MIN * 60_000,
+        );
         if (verdict.active) continue;
         stalled.push({
           task_id: task.task_id,
