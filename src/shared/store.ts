@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import type { TaskRecord } from "./contract.ts";
 import type { OutboxEntry } from "./outbox.ts";
+import type { OrchNotice } from "./notices.ts";
 
 export interface WorkspaceRecord {
   workspace_id: string;
@@ -15,6 +16,8 @@ export interface State {
   tasks: Record<string, TaskRecord>;
   workspaces: Record<string, WorkspaceRecord>;
   outbox?: Record<string, OutboxEntry>;
+  // keep: #383, avisos do próprio orquestrador (ex.: turno do modelo sem resposta); não pertencem a tarefa.
+  notices?: Record<string, OrchNotice>;
 }
 
 const ARCHIVE_AGE_MS = 14 * 24 * 60 * 60 * 1000;

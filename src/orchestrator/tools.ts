@@ -336,11 +336,18 @@ function toolOrchInbox(ctx: OrchestratorToolContext) {
       "Mostra decisões abertas (bloqueadas) e tarefas concluídas, falhas ou expiradas ainda não avisadas: até 40 itens, decisões primeiro. `omitted` conta os que ficaram para a próxima leitura (só os exibidos são marcados como entregues). Por padrão cada aviso terminal aparece uma vez (consume=true). consume=false é leitura pura: não coleta relatórios prontos nem marca avisos como entregues; mostra só o estado já gravado. Resultado truncado a 300 caracteres; links traz as URLs do texto completo; texto completo em orch_status com task_id.",
     parameters: {
       type: "object",
-      properties: { consume: { type: "boolean", description: "Marcar avisos terminais como entregues. Padrão true." } },
+      properties: {
+        consume: { type: "boolean", description: "Marcar avisos terminais como entregues. Padrão true." },
+        resolve_notice: {
+          type: "string",
+          description: "Id de um aviso do orquestrador (ex.: turno sem resposta) a dar por resolvido.",
+        },
+      },
       additionalProperties: false,
     },
-    async execute(_id: string, params: { consume?: boolean }) {
+    async execute(_id: string, params: { consume?: boolean; resolve_notice?: string }) {
       assertWritable();
+      if (params.resolve_notice !== undefined) orch.resolveNotice(params.resolve_notice);
       const page = await orch.inboxPage({ consume: params.consume !== false, limit: INBOX_MAX_ITEMS });
       return asText({ items: page.items.map((ev) => compactEvent(ev)), omitted: page.omitted });
     },

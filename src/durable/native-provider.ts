@@ -40,10 +40,14 @@ const EVENT_ID_RE = /\[event_id:([^\]]+)\]/;
 
 const MODEL_TURN_TIMEOUT_MS = 10 * 60_000;
 
-export function createNativeProviderStream(run: NativeDurableRun, turnTimeoutMs = MODEL_TURN_TIMEOUT_MS) {
+export function createNativeProviderStream(
+  run: NativeDurableRun,
+  turnTimeoutMs = MODEL_TURN_TIMEOUT_MS,
+  onTurnTimeout?: (err: Error) => void,
+) {
   return (model: Model<Api>, context: TranscriptContext, options: SimpleStreamOptions = {}) => {
     const stream = createAssistantMessageEventStream();
-    void produce(stream, model, context, options, withTurnTimeout(run, turnTimeoutMs));
+    void produce(stream, model, context, options, withTurnTimeout(run, turnTimeoutMs, onTurnTimeout));
     return stream;
   };
 }
@@ -85,11 +89,16 @@ function pushToolCallsResponse(
   stream.push({ type: "done", reason: "toolUse", message });
 }
 
-function withTurnTimeout(run: NativeDurableRun, ms: number): NativeDurableRun {
+// keep: #383, o aviso ao operador é chamado no mesmo ponto em que o erro é criado, antes de o erro seguir para o provider.
+export function withTurnTimeout(run: NativeDurableRun, ms: number, onTimeout?: (err: Error) => void): NativeDurableRun {
   return (request) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`Turno do modelo sem resposta após ${ms} ms`)), ms);
+      timer = setTimeout(() => {
+        const err = new Error(`Turno do modelo sem resposta após ${ms} ms`);
+        onTimeout?.(err);
+        reject(err);
+      }, ms);
     });
     return Promise.race([run(request), deadline]).finally(() => clearTimeout(timer));
   };
