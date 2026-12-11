@@ -1,3 +1,4 @@
+import { testCountProblems } from "../shared/test-count.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { prFromUrl } from "../shared/prs.ts";
@@ -21,12 +22,13 @@ export interface VerifyEnv {
 interface EvidenceCommand {
   command?: unknown;
   exit_code?: unknown;
+  excerpt?: unknown;
 }
 
 interface TicketShape {
   task_id?: unknown;
   attempt_id?: unknown;
-  validation?: { commands?: unknown };
+  validation?: { commands?: unknown; baseline_tests?: unknown };
 }
 
 interface EvidenceShape {
@@ -139,9 +141,18 @@ function verifyExecutionEvidence(taskDir: string | undefined): string[] {
     const ticket = JSON.parse(readFileSync(ticketPath, "utf8")) as TicketShape;
     const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as EvidenceShape;
     const commands = Array.isArray(evidence.commands) ? (evidence.commands as EvidenceCommand[]) : [];
+    const baseline = typeof ticket.validation?.baseline_tests === "number" ? ticket.validation.baseline_tests : null;
     return [
       ...headerProblems(ticket, evidence),
       ...commandProblems(ticket, commands),
+      ...testCountProblems(
+        baseline,
+        commands.map((c) => ({
+          command: typeof c.command === "string" ? c.command : "",
+          exit_code: typeof c.exit_code === "number" ? c.exit_code : null,
+          excerpt: typeof c.excerpt === "string" ? c.excerpt : "",
+        })),
+      ),
       ...tddProblems(taskDir, evidence, commands),
     ];
   } catch (err) {
