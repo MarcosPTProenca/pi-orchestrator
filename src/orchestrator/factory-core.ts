@@ -11,6 +11,8 @@ import { HerdrCli } from "../shared/herdr.ts";
 import { availableModels, resolveModel } from "../shared/models.ts";
 import { Orchestrator, type DelegateInput, type WatchEvent } from "./orchestrator.ts";
 import { TurnEndBackstop } from "./turn-end-backstop.ts";
+import { workerLooksActive } from "./stall-classifier.ts";
+import { activityOf } from "./activity-probe.ts";
 import {
   prFromUrl,
   fetchPrState,
@@ -1017,12 +1019,16 @@ export class FactoryCore {
     for (const task of running) {
       const text = await this.orch.logs(task.task_id, 30).catch(() => null);
       const now = Date.now();
-      if (text !== null && this.stallWatch.observe(task.task_id, text, now, STALL_MIN * 60_000))
+      if (text !== null && this.stallWatch.observe(task.task_id, text, now, STALL_MIN * 60_000)) {
+        // keep: antes de declarar travamento, processo filho vivo ou worktree gravada na janela contam como atividade.
+        const verdict = workerLooksActive(activityOf(task.worker_pid, task.worktree_path, now), STALL_MIN * 60_000);
+        if (verdict.active) continue;
         stalled.push({
           task_id: task.task_id,
           project_id: task.project_id,
           stalled_min: this.stallWatch.stalledMinutes(task.task_id, now) ?? STALL_MIN,
         });
+      }
     }
     if (stalled.length > 0)
       emitEvent(this.eventSink, EVENT_POLICY["worker-stalled"], {
