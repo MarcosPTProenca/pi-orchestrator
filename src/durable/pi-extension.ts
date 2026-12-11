@@ -33,6 +33,17 @@ const MODEL_ID = "orchestrator";
 const DEFAULT_MODEL = "openai-codex/gpt-6-luna";
 const SQLITE_FILE = "conversation.sqlite";
 const CACHE_RETENTIONS = new Set<string>(["none", "short", "long"]);
+// keep: #422, o cancelamento de uma conversa tem prazo; um modelo que ignora o sinal não pode prender o abort do usuário.
+// shortcut: prazo fixo de 2 s; subir se um cancelamento legítimo de provider real passar disso.
+const CONVERSATION_ABORT_MS = 2_000;
+
+function settleWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  return Promise.race([p.then(() => true), timeout]).finally(() => clearTimeout(timer));
+}
 
 export function resolveCacheRetention(env: NodeJS.ProcessEnv, isTty: boolean): CacheRetention {
   const configured = env.PI_ORCH_DURABLE_CACHE_RETENTION;
@@ -118,7 +129,7 @@ type TurnOutcome = { kind: "settled"; settled: SettledSubmissionRecord } | { kin
 async function raceSubmissionTurn(
   sub: Submission,
   bridge: ReturnType<typeof createNativeToolBridge>,
-  conversation: Awaited<ReturnType<Harness["root"]>>,
+  abortConversation: () => Promise<void>,
   signal: AbortSignal | undefined,
   onClearActive: () => void,
 ): Promise<TurnOutcome> {
@@ -141,14 +152,13 @@ async function raceSubmissionTurn(
     racers.push(
       new Promise<never>((_, reject) => {
         abortListener = () => {
-          abortInFlight = Promise.all([
-            sub.abort(BACKGROUND_CONTEXT).catch(() => undefined),
-            conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined),
-          ]).then(() => {
-            bridge.cancelAll("Request aborted");
-            raceAbort.abort();
-            onClearActive();
-          });
+          abortInFlight = Promise.all([sub.abort(BACKGROUND_CONTEXT).catch(() => undefined), abortConversation()]).then(
+            () => {
+              bridge.cancelAll("Request aborted");
+              raceAbort.abort();
+              onClearActive();
+            },
+          );
           void abortInFlight.finally(() => reject(new Error("Request aborted")));
         };
         signal.addEventListener("abort", abortListener, { once: true });
@@ -197,7 +207,7 @@ export async function openDurableHost(opts: DurableHostOptions) {
     },
     BACKGROUND_CONTEXT,
   );
-  const conversation = await harness.root(BACKGROUND_CONTEXT, {
+  let conversation = await harness.root(BACKGROUND_CONTEXT, {
     agent: { model: opts.modelRef, instructions: opts.systemPrompt },
   });
 
@@ -206,16 +216,34 @@ export async function openDurableHost(opts: DurableHostOptions) {
   let lastPrompt = opts.systemPrompt;
   let activeSubmission: Submission | undefined;
   let recoveredAnswer: string | undefined;
+  let conversationStuck = false;
+
+  const abortConversation = async (): Promise<void> => {
+    const settled = await settleWithin(
+      conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined),
+      CONVERSATION_ABORT_MS,
+    );
+    if (!settled) conversationStuck = true;
+  };
+
+  // keep: a conversa travada fica ocupada no storage; o próximo input vai para uma conversa nova, com o mesmo agente.
+  const replaceStuckConversation = async (prompt: string): Promise<void> => {
+    conversation = await harness.createConversation(
+      { ownership: { kind: "ownerless" }, agent: { model: opts.modelRef, instructions: prompt } },
+      BACKGROUND_CONTEXT,
+    );
+    conversationStuck = false;
+  };
 
   const awaitTurn = async (sub: Submission, signal: AbortSignal | undefined): Promise<NativeDurableResponse> => {
     if (signal?.aborted) {
       bridge.cancelAll("Request aborted");
       await sub.abort(BACKGROUND_CONTEXT).catch(() => undefined);
-      await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined);
+      await abortConversation();
       activeSubmission = undefined;
       throw new Error("Request aborted");
     }
-    const winner = await raceSubmissionTurn(sub, bridge, conversation, signal, () => {
+    const winner = await raceSubmissionTurn(sub, bridge, abortConversation, signal, () => {
       activeSubmission = undefined;
     });
     if (winner.kind === "round") {
@@ -259,7 +287,9 @@ export async function openDurableHost(opts: DurableHostOptions) {
 
   return {
     harness,
-    conversation,
+    get conversation() {
+      return conversation;
+    },
     bridge,
     get configureCount(): number {
       return configureCount;
@@ -281,6 +311,7 @@ export async function openDurableHost(opts: DurableHostOptions) {
         return awaitTurn(activeSubmission, request.signal);
       }
       if (request.signal?.aborted) throw new Error("Request aborted");
+      if (conversationStuck) await replaceStuckConversation(request.systemPrompt);
       const sub = await conversation.submit(nativeInputSubmission(request), BACKGROUND_CONTEXT);
       activeSubmission = sub;
       return awaitTurn(sub, request.signal);
